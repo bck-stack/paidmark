@@ -8,7 +8,7 @@ import { useMode } from "../mode";
 const SCOPE: { feature: string; testnet: string; mainnet: string }[] = [
   { feature: "Contracts", testnet: "All 4 Waybill contracts deployed and exercised (this page)", mainnet: "Not deployed. Needs an external audit first." },
   { feature: "Reflector FX", testnet: "Live Reflector external CEX and DEX feed (Testnet oracle)", mainnet: "Same SEP-40 interface; Mainnet oracle id is configured, not used" },
-  { feature: "Settlement assets", testnet: "Native XLM end to end; Testnet USDC SAC registered and quotable", mainnet: "Circle USDC and EURC SACs would be registered by the admin" },
+  { feature: "Settlement assets", testnet: "Native XLM and Circle Testnet USDC end to end (live SDEX top-up, Proofs #12 and #13)", mainnet: "Circle USDC and EURC SACs would be registered by the admin" },
   { feature: "Passkeys", testnet: "WebAuthn ES256 and WebCrypto P-256, verified by secp256r1_verify, RP ID hash pinned per account", mainnet: "Identical contract code; production needs a hosted relying party domain" },
   { feature: "Gas sponsor", testnet: "Friendbot-funded sponsor and relayer, per-IP rate limits", mainnet: "Needs a funded sponsor, abuse controls and fee budgets" },
   { feature: "Demo payer", testnet: "Server-held Testnet passkey so judges can pay without a wallet", mainnet: "Removed. Payers always sign with their own passkey" },
@@ -24,8 +24,8 @@ export function ProofsTab({ state }: { state: AppState | null }) {
     { name: "waybill-escrow", c: d.contracts.escrow },
   ];
   return (
-    <div className="space-y-6">
-      <Card>
+    <div className="min-w-0 space-y-6">
+      <Card className="min-w-0">
         <CardHeader title={copy.proofsContractsTitle} subtitle={`Stellar Testnet, deployed ${d.deployedAt.slice(0, 10)} by ${d.deployer.slice(0, 6)}...`} />
         <div className="overflow-x-auto">
           <table className="w-full text-[13px]">
@@ -64,7 +64,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
         </div>
       </Card>
 
-      <Card>
+      <Card className="min-w-0">
         <CardHeader title="Live proof transactions" subtitle={`${d.proofs.length} real Testnet transactions recorded by scripts/deploy-testnet.mjs`} />
         <div className="overflow-x-auto">
           <table className="w-full text-[13px]" data-testid="proofs-table">
@@ -79,7 +79,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
               </tr>
             </thead>
             <tbody>
-              {d.proofs.map((p) => (
+              {[...d.proofs].sort((a, b) => a.step - b.step).map((p) => (
                 <tr key={p.step} className="border-t border-line align-top">
                   <td className="num px-5 py-2.5 text-ink-faint">{p.step}</td>
                   <td className="max-w-[520px] px-3 py-2.5 break-anywhere">{p.title}</td>
@@ -104,29 +104,29 @@ export function ProofsTab({ state }: { state: AppState | null }) {
         </div>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+      <div className="grid min-w-0 gap-6 lg:grid-cols-2">
+        <Card className="min-w-0">
           <CardHeader title="RP ID pinning and address binding" subtitle="Both former accepted risks, fixed on-chain" />
           <div className="divide-y divide-line px-5 py-2 text-[13px]" data-testid="rp-pinning">
             {d.rpIdPinning ? (
               <>
-                <div className="flex items-center justify-between gap-3 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <span className="text-ink-faint">Pinned RP ID</span>
-                  <span className="mono text-[12px]">
+                  <span className="mono break-anywhere text-[12px]">
                     {d.rpIdPinning.rpId} (sha256 {d.rpIdPinning.rpIdHash.slice(0, 10)}...)
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-3 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <span className="text-ink-faint">Wrong-origin assertion ({d.rpIdPinning.wrongOriginRpId})</span>
                   <Badge tone="forest">Rejected: {d.rpIdPinning.wrongOriginRejection} #26</Badge>
                 </div>
-                <div className="flex items-center justify-between gap-3 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <span className="text-ink-faint">Pinned verification tx</span>
                   <TxLink hash={d.rpIdPinning.proofTx} />
                 </div>
-                <div className="flex items-center justify-between gap-3 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <span className="text-ink-faint">Factory account salt</span>
-                  <span className="mono text-[12px]">{d.rpIdPinning.accountSalt}</span>
+                  <span className="mono break-anywhere text-[12px]">{d.rpIdPinning.accountSalt}</span>
                 </div>
               </>
             ) : (
@@ -134,7 +134,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
             )}
           </div>
         </Card>
-        <Card>
+        <Card className="min-w-0">
           <CardHeader title="Ledger entry TTL" subtitle={d.ttl ? `Extended ${d.ttl.extendedAt.slice(0, 10)} by scripts/extend-ttl.mjs` : "Not extended yet"} />
           <div className="max-h-[220px] divide-y divide-line overflow-y-auto px-5 py-2 text-[12px]" data-testid="ttl-table">
             {d.ttl?.entries.map((e) => (
@@ -180,8 +180,8 @@ export function ProofsTab({ state }: { state: AppState | null }) {
 
       <SignedWebhooksCard refreshKey={state.fetchedAt} />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+      <div className="grid min-w-0 gap-6 lg:grid-cols-2">
+        <Card className="min-w-0">
           <CardHeader title="Accounts and references" />
           <div className="divide-y divide-line px-5 py-2 text-[13px]">
             {[
@@ -195,14 +195,14 @@ export function ProofsTab({ state }: { state: AppState | null }) {
               ["Fee-bump sponsor (deploy)", d.accounts.deployerAndFeeSponsor],
               ["Relayer channel", d.accounts.relayer],
             ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between gap-3 py-1.5">
+              <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                 <span className="text-ink-faint">{k}</span>
                 <AddressLink address={v!} head={8} tail={6} />
               </div>
             ))}
           </div>
         </Card>
-        <Card>
+        <Card className="min-w-0">
           <CardHeader title="Testnet vs Mainnet scope" subtitle="What runs today, and what a Mainnet launch still needs" />
           <div className="overflow-x-auto">
             <table className="w-full text-[12px]">
