@@ -1,16 +1,18 @@
 //! `waybill-fx-guard`: live Reflector SEP-40 FX oracle guard.
 //!
 //! Reads Reflector prices, normalizes them to 7-decimal USD, rejects stale
-//! prices, enforces a stablecoin depeg band for USDC and USDT, and quotes
-//! exact settlement amounts with checked `i128` math.
+//! prices and prices dated more than 60 seconds in the future, enforces a
+//! stablecoin depeg band for USDC and USDT, and quotes exact settlement
+//! amounts with checked `i128` math.
 #![no_std]
 
 use soroban_sdk::{
     contract, contractevent, contractimpl, contracttype, symbol_short, Address, Env, Symbol,
 };
 use waybill_types::{
-    compute_pay_amount, fx_rate_e7, is_peg_healthy, is_stale, normalize_price_e7, usd_value_e7,
-    Asset, FxHealth, FxPrice, FxQuote, Sep40OracleClient, WaybillError,
+    check_price_timestamp, compute_pay_amount, fx_rate_e7, is_future_skewed, is_peg_healthy,
+    is_stale, normalize_price_e7, usd_value_e7, Asset, FxHealth, FxPrice, FxQuote,
+    Sep40OracleClient, WaybillError,
 };
 
 #[cfg(test)]
@@ -91,16 +93,15 @@ fn read_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, Way
     })
 }
 
-/// Reads one oracle price and applies the staleness and depeg guards.
+/// Reads one oracle price and applies the timestamp window (stale or more
+/// than `MAX_FUTURE_SKEW_SECS` in the future) and depeg guards.
 fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, WaybillError> {
     let price = read_price(env, cfg, symbol)?;
-    if is_stale(
+    check_price_timestamp(
         env.ledger().timestamp(),
         price.timestamp,
         cfg.max_staleness_secs,
-    ) {
-        return Err(WaybillError::StaleOraclePrice);
-    }
+    )?;
     if is_pegged_symbol(symbol) && !is_peg_healthy(price.usd_e7, cfg.depeg_tolerance_bps)? {
         return Err(WaybillError::StablecoinDepegged);
     }
@@ -211,6 +212,7 @@ impl FxGuard {
         let usdc = read_price(&env, &cfg, &symbol_short!("USDC"))?;
         let eurc = read_price(&env, &cfg, &symbol_short!("EURC"))?;
         let oldest = xlm.timestamp.min(usdc.timestamp).min(eurc.timestamp);
+        let newest = xlm.timestamp.max(usdc.timestamp).max(eurc.timestamp);
         let now = env.ledger().timestamp();
         Ok(FxHealth {
             xlm_usd_e7: xlm.usd_e7,
@@ -218,7 +220,8 @@ impl FxGuard {
             eurc_usd_e7: eurc.usd_e7,
             usdc_depeg_healthy: is_peg_healthy(usdc.usd_e7, cfg.depeg_tolerance_bps)?,
             oldest_timestamp: oldest,
-            stale: is_stale(now, oldest, cfg.max_staleness_secs),
+            // A price dated too far in the future is as unusable as an old one.
+            stale: is_stale(now, oldest, cfg.max_staleness_secs) || is_future_skewed(now, newest),
             ledger_timestamp: now,
             ledger_sequence: env.ledger().sequence(),
             max_staleness_secs: cfg.max_staleness_secs,

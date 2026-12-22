@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { TELEGRAM_BOT_URL } from "../api";
 import { useMode, withMode, type Mode } from "../mode";
+import { isTelegramMiniApp } from "../telegramWebApp";
 
 /** `Plain | Technical` segmented toggle. */
 export function ModeToggle() {
@@ -43,8 +44,9 @@ export function LiveStatsLink() {
   );
 }
 
-/** Header link to the public, read-only Telegram bot. */
+/** Header link to the public, read-only Telegram bot. Hidden inside the Mini App, which already runs in the bot. */
 export function TelegramLink() {
+  if (isTelegramMiniApp()) return null;
   return (
     <a
       href={TELEGRAM_BOT_URL}

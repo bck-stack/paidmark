@@ -1,7 +1,9 @@
-import { scValToNative, xdr } from "@stellar/stellar-sdk";
+import { createHash } from "node:crypto";
+import { Address, Keypair, buildAuthorizationEntryPreimage, inspectAuthEntry, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
   TESTNET,
+  authorizeWithDelegates,
   buildWebAuthnSigScVal,
   createSoftwarePasskey,
   explorerTx,
@@ -56,5 +58,53 @@ describe("JSON normalization", () => {
   it("builds explorer links", () => {
     expect(explorerTx("ab")).toBe("https://stellar.expert/explorer/testnet/tx/ab");
     expect(TESTNET.networkPassphrase).toBe("Test SDF Network ; September 2015");
+  });
+});
+
+describe("CAP-71 delegated guardian signing", () => {
+  const ACCOUNT = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const rotateEntry = (): xdr.SorobanAuthorizationEntry => {
+    const sc = new Address(ACCOUNT).toScAddress();
+    return new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({ address: sc, nonce: 7n, signatureExpirationLedger: 0, signature: xdr.ScVal.scvVoid() }),
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: sc,
+            functionName: "rotate_passkey",
+            args: [scv.bytes(new Uint8Array(16).fill(1)), scv.bytes(Uint8Array.of(4, ...new Uint8Array(64).fill(2)))],
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+  };
+
+  it("wraps the account entry in ADDRESS_WITH_DELEGATES and signs only the guardian node", async () => {
+    const guardian = Keypair.random();
+    const signed = await authorizeWithDelegates(rotateEntry(), [guardian], 5_000, TESTNET.networkPassphrase);
+    const info = inspectAuthEntry(signed);
+    expect(info.credentialType).toBe("addressWithDelegates");
+    expect(info.address).toBe(ACCOUNT);
+    expect(info.nonce).toBe(7n);
+    expect(info.signatureExpirationLedger).toBe(5_000);
+    expect(info.signers).toHaveLength(2);
+    // The passkey account itself does not sign: its __check_auth delegates.
+    expect(info.signers[0]).toMatchObject({ address: ACCOUNT, signed: false });
+    const g = info.signers[1]!;
+    expect(g.address).toBe(guardian.publicKey());
+    expect(g.signed).toBe(true);
+    expect(g.signatures?.[0]?.publicKey).toBe(guardian.publicKey());
+    // The guardian signed the shared address-bound payload.
+    const preimage = buildAuthorizationEntryPreimage(signed, 5_000, TESTNET.networkPassphrase);
+    const payload = createHash("sha256").update(preimage.toXdr()).digest();
+    expect(guardian.verify(payload, Buffer.from(g.signatures![0]!.signature))).toBe(true);
+    expect(Keypair.random().verify(payload, Buffer.from(g.signatures![0]!.signature))).toBe(false);
+  });
+
+  it("requires at least one delegate", async () => {
+    await expect(authorizeWithDelegates(rotateEntry(), [], 5_000, TESTNET.networkPassphrase)).rejects.toThrow(/delegate/);
   });
 });

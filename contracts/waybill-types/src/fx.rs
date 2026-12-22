@@ -11,6 +11,8 @@ pub const BPS_DENOM: i128 = 10_000;
 pub const DEFAULT_SLIPPAGE_BPS: u32 = 150;
 /// Highest slippage guard an invoice may request (10%).
 pub const MAX_SLIPPAGE_BPS: u32 = 1_000;
+/// Largest amount an oracle timestamp may run ahead of the ledger clock.
+pub const MAX_FUTURE_SKEW_SECS: u64 = 60;
 
 #[inline]
 pub fn checked_mul(a: i128, b: i128) -> Result<i128, WaybillError> {
@@ -131,7 +133,31 @@ pub fn bps_share(amount: i128, bps: u32) -> Result<i128, WaybillError> {
 }
 
 /// True when the oracle timestamp is older than `max_staleness_secs`. A
-/// timestamp slightly ahead of the ledger clock is accepted.
+/// timestamp ahead of the ledger clock is never stale; see
+/// [`is_future_skewed`] for the bound on how far ahead it may be.
 pub fn is_stale(now: u64, timestamp: u64, max_staleness_secs: u64) -> bool {
     now > timestamp && now - timestamp > max_staleness_secs
+}
+
+/// True when the oracle timestamp is more than [`MAX_FUTURE_SKEW_SECS`]
+/// ahead of the ledger clock. Small clock drift between the oracle and the
+/// network is normal; a price dated further in the future is not trusted.
+pub fn is_future_skewed(now: u64, timestamp: u64) -> bool {
+    timestamp > now && timestamp - now > MAX_FUTURE_SKEW_SECS
+}
+
+/// Accepts an oracle timestamp only inside
+/// `[now - max_staleness_secs, now + MAX_FUTURE_SKEW_SECS]`.
+pub fn check_price_timestamp(
+    now: u64,
+    timestamp: u64,
+    max_staleness_secs: u64,
+) -> Result<(), WaybillError> {
+    if is_future_skewed(now, timestamp) {
+        return Err(WaybillError::FuturePriceTimestamp);
+    }
+    if is_stale(now, timestamp, max_staleness_secs) {
+        return Err(WaybillError::StaleOraclePrice);
+    }
+    Ok(())
 }

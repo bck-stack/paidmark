@@ -16,18 +16,18 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | --- | --- | --- |
 | Rust format | `cargo fmt --all -- --check` | no diff |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| Rust tests | `cargo test --workspace` | 114 passed |
-| Wasm | `stellar contract build` | 4 files in `target/wasm32v1-none/release/`, hashes equal `deployments/testnet.json` |
+| Rust tests | `cargo test --workspace` | 120 passed |
+| Wasm | `stellar contract build` | 4 files in `target/wasm32v1-none/release/`, hashes equal `deployments/testnet.json` (not until the next redeploy: the reconcile and oracle skew fixes changed every hash) |
 | TS typecheck | `pnpm typecheck` | 0 errors |
-| TS tests | `pnpm test` | 191 passed (sdk 118, cli 9, api 64); 305 in total with the Rust tests |
+| TS tests | `pnpm test` | 304 passed (sdk 120, cli 9, api 175); 424 in total with the Rust tests |
 | Build | `pnpm build` | SDK, CLI, API, web `dist/`, then `recovery/waybill-refund-exit.html` |
 | E2E | `pnpm test:e2e` | 17/17 pass (built API on an ephemeral port vs live Testnet, read-only, 0 XLM) |
 | Run | `pnpm start` | API and web on `http://127.0.0.1:8788`, offline refund exit at `/recovery` |
-| Live smoke | `pnpm smoke` | 32/32 PASS (needs network access to Testnet; starts the API on a free port; tops the demo payer up to >= 500 XLM) |
+| Live smoke | `pnpm smoke` | 33/33 PASS (needs network access to Testnet; starts the API on a free port; tops the demo payer up to >= 500 XLM) |
 | Heartbeat | `pnpm heartbeat` | 15 read-only live runs (0 XLM) appended to `deployments/live-runs.json`, each with a valid SHA-256 fingerprint |
 | Hygiene | `pnpm hygiene` | `hygiene: OK`, including 0 external scripts and 0 CDN URLs in the recovery page |
 | Recovery page | `pnpm build:recovery` | rewrites `recovery/waybill-refund-exit.html`; `node scripts/build-recovery.mjs --check` fails if the committed file is stale |
-| Redeploy | `pnpm deploy:testnet` | new contracts and 11 proofs in `deployments/testnet.json`, helper keys in `.env` |
+| Redeploy | `pnpm deploy:testnet` | new contracts, proofs 1 to 11 and Proof #14 (CAP-71 guardian `rotate_passkey`) plus `guardianRecovery` in `deployments/testnet.json`, helper keys in `.env`; then `node scripts/prove-usdc-invoice.mjs` re-records proofs 12 and 13 |
 | Extend TTL | `pnpm extend:ttl` | code, instance and demo data entries extended (default +700,000 ledgers), `liveUntilLedger` recorded under `ttl` in `deployments/testnet.json` |
 
 ## Architecture
@@ -36,8 +36,8 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - `contracts/waybill-fx-guard`, `waybill-passkey-account`, `waybill-account-factory`, `waybill-escrow`: the 4 Wasm contracts.
 - `packages/sdk`: `@waybill/sdk` (`.` for Node, `./browser` without the Stellar SDK). Browser-safe modules include `sep7.ts` (`buildSep0007PayUri`, never emits a memo), `tax.ts` (`taxSplitSummary`, `taxSummaryCsv`), `savings.ts` (`calculateRailSavings`, wire / card / Waybill benchmarks), `fingerprint.ts` (`canonicalReceipt`, `receiptFingerprint`, `heartbeatFingerprint`, `reflectorFingerprint`), `errors.ts` (`errorMessage`, never `[object Object]`) and `muxed-core.ts`; `recovery.ts` (Node entry only) renders and audits the offline refund exit page.
 - `packages/cli`: `waybill status | quote | address | invoice | verify-passkey`.
-- `apps/api`: Express API, sponsor relayer, static host. Entry `src/index.ts` (logs the bound port, so `PORT=0` works), routes `src/app.ts` (including `POST /api/invoices/:id/reconcile`, `GET /api/invoices/:id/receipt`, `GET /api/stats`, `POST /api/stats/check`, `POST /api/telegram/webhook` and `GET /recovery`), chain logic `src/service.ts` (`fund-demo` tops the demo payer up from the sponsor), Telegram bot `src/telegram.ts` (`/start /help /quote /invoice /stats /proofs`, optional `WAYBILL_TELEGRAM_BOT_TOKEN` and `WAYBILL_TELEGRAM_WEBHOOK_SECRET`).
-- `apps/web`: React 19 + Vite + Tailwind 4. Plain / Technical copy in `src/mode.tsx`; shared responsive header (`HeaderBar`, `Brand`, `PageShell`) in `src/components/Header.tsx`. Tabs in `src/tabs/` (Payroll Batch in `PayrollBatch.tsx`, showcase ordering and the automated-run filter in `EscrowTab.tsx`), savings calculator in `src/components/SavingsCalculator.tsx`, client checkout for `/?invoice=<id>` in `src/ClientCheckout.tsx` (Passkey / External Wallet toggle, SEP-0007 panel in `src/components/ExternalWalletPay.tsx`), frozen receipt `/?receipt=<id>` in `src/ReceiptView.tsx`, live stats `/?view=stats` in `src/StatsView.tsx`, Tax & Split Summary in `src/components/TaxSummaryCard.tsx`.
+- `apps/api`: Express API, sponsor relayer, static host. Entry `src/index.ts` (logs the bound port, so `PORT=0` works), routes `src/app.ts` (including `POST /api/invoices/:id/reconcile`, `POST /api/invoices/:id/cancel`, `GET /api/passkey/:accountId`, `POST /api/passkey/rotate`, `GET /api/invoices/:id/receipt`, `GET /api/stats`, `POST /api/stats/check`, `POST /api/telegram/webhook`, `GET /api/telegram/status` and `GET /recovery`), chain logic `src/service.ts` (`fund-demo` tops the demo payer up from the sponsor in XLM, or in USDC bought on the SDEX, up to 25 USDC), guardian recovery codes `src/guardian.ts`, transfer-event payer verification `src/transfers.ts`, USDC purchase limits `src/usdc.ts`, Telegram bot `src/telegram.ts` (`/start /help /quote /invoice /stats /proofs` as HTML cards with inline keyboards, `callback_query` buttons `cb:quote|invoice|stats|proofs|help` answered via `answerCallbackQuery`, `web_app` buttons only for an `https://` origin, optional `WAYBILL_TELEGRAM_BOT_TOKEN`, `WAYBILL_TELEGRAM_WEBHOOK_SECRET` and `WAYBILL_PUBLIC_ORIGIN`).
+- `apps/web`: React 19 + Vite + Tailwind 4. Plain / Technical copy in `src/mode.tsx`; zero-CDN Telegram Mini App bridge in `src/telegramWebApp.ts` (`initTelegramMiniApp`, `isTelegramMiniApp`, sets `<html data-tg="1">`), `?tab=passkey|invoice|escrow|audit` deep links in `App.tsx`; shared responsive header (`HeaderBar`, `Brand`, `PageShell`) in `src/components/Header.tsx`. Tabs in `src/tabs/` (Payroll Batch in `PayrollBatch.tsx`, showcase ordering, the automated-run filter and the cancel button in `EscrowTab.tsx`, CAP-71 guardian opt-in and Lost Device recovery panel in `PasskeyTab.tsx`, EUR -> USDC preset in `InvoiceTab.tsx`), savings calculator in `src/components/SavingsCalculator.tsx`, client checkout for `/?invoice=<id>` in `src/ClientCheckout.tsx` (Passkey / External Wallet toggle, SEP-0007 panel in `src/components/ExternalWalletPay.tsx`, "Open a fresh live demo invoice ->" banner for Completed or Refunded invoices), frozen receipt `/?receipt=<id>` in `src/ReceiptView.tsx`, live stats `/?view=stats` in `src/StatsView.tsx`, Tax & Split Summary in `src/components/TaxSummaryCard.tsx`.
 - `scripts/build-recovery.mjs`: generates `recovery/waybill-refund-exit.html` from `deployments/testnet.json` (committed; 0 external scripts, 0 stylesheets, 0 CDNs, `default-src 'none'` CSP).
 - `scripts/run-live-heartbeat.mjs`: read-only live heartbeat behind `pnpm heartbeat`, writes `deployments/live-runs.json`.
 - `tests/e2e/waybill.e2e.test.mjs`: Node test runner suite behind `pnpm test:e2e`.
@@ -53,13 +53,17 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - After any contract change, redeploy (`pnpm deploy:testnet`) so deployed Wasm hashes match the build, then run `pnpm extend:ttl`.
 - Keep the build order: SDK before CLI, API and web (`pnpm build` handles it), recovery page last.
 - `recovery/waybill-refund-exit.html` is generated: rebuild it after changing `packages/sdk/src/recovery.ts` or `deployments/testnet.json`, and keep it free of external resources (`pnpm hygiene` and the SDK tests enforce this).
-- The API's reconcile endpoint must never bind a payer it cannot sign for; unbound invoices need the payer's own signature.
+- `reconcile_direct_muxed_deposit` on an unbound invoice requires `invoice.creator.require_auth()`, never `payer.require_auth()` (that lets anyone front-run and bind themselves). The API only reconciles unbound invoices it created, and only binds a payer whose `transfer` events to the invoice's `W...` address cover the live quote; bound invoices stay permissionless.
+- Oracle timestamps must lie in `[now - max_staleness_secs, now + MAX_FUTURE_SKEW_SECS]` (60 s); use `waybill_types::check_price_timestamp`.
+- `POST /api/passkey/rotate` must require the account's recovery code and must never hand one out for an account that already existed. The guardian may only ever authorize `rotate_passkey`.
+- Contract error codes are mirrored in `packages/sdk/src/errors.ts` (1 to 27); add new codes at the end.
 - Local servers, E2E and browser checks use port 8788 or an ephemeral port (`PORT=0`).
 - The web app must have zero horizontal overflow at 390x844 and 1440x900: below 768 px the header stacks (brand row, action row) and the tab bar is a 2 x 2 grid; from 768 px both are single rows. Never put the tab bar in an overflow (scroll) container.
 - Plain mode copy must avoid protocol jargon; keep the technical wording behind Technical mode (`useMode()`).
 - Tab 3 must open on a real invoice (#1003 first on the demo deployment), never on an empty "select" state or a `Smoke*` / `QA*` run; automated runs stay behind the "Show automated test runs (N)" switch.
 - Batch invoice reads from the browser go through `mapLimit` (`src/api.ts`) so the public Testnet RPC preflight queue does not overflow.
-- Telegram secrets live only in `.env`; the bot is read-only and spends 0 XLM.
+- Telegram secrets live only in `.env`; the bot is read-only and spends 0 XLM. Callback buttons only map to read-only commands; anything that moves funds is a `web_app` button into the Mini App. Escape every dynamic string in a bot card with `escapeHtml`.
+- Never load `telegram-web-app.js` or any other external script; the Mini App uses `src/telegramWebApp.ts`. Only SPA pages may be framed (`frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`, no `X-Frame-Options`); `/api/*` and `/recovery` keep `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
 - No em dash or en dash characters anywhere; use ASCII punctuation.
 
 ## Verification checklist
@@ -70,4 +74,4 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 4. `pnpm test:e2e`
 5. `pnpm smoke`
 6. `pnpm hygiene`
-7. Headless Chrome on port 8788 at 1440x900 and 390x844: 0 console errors, 0 failed requests, `scrollWidth <= clientWidth` on all 4 tabs (both modes), `/?invoice=1003`, `/?receipt=1001` and `/?view=stats`
+7. Headless Chrome on port 8788 at 1440x900 and 390x844: 0 console errors, 0 failed requests, `scrollWidth <= clientWidth` on all 4 tabs (both modes), `/?invoice=1003`, `/?receipt=1001` and `/?view=stats`, and again with `&tg=1` (Mini App mode: `data-tg="1"`, no Telegram bot link)

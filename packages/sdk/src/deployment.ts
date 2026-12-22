@@ -61,6 +61,8 @@ export interface Deployment {
     taxVault: string;
     studioOps: string;
     externalPayer: string;
+    /** Guardian-backed passkey account used by Proof #14 (CAP-71 recovery). */
+    recoveryDemoPasskeyAccount?: string;
   };
   invoices: { invoiceId: number; reference: string; muxedAddress: string; expectedStatus: string }[];
   passkeyPreview: { account: string; verified: boolean; cpuInstructions: number };
@@ -74,6 +76,19 @@ export interface Deployment {
     wrongOriginRpId: string;
     wrongOriginRejection: string;
     accountSalt: string;
+  };
+  /** CAP-71 guardian recovery demo (Proof #14), written by `scripts/deploy-testnet.mjs`. */
+  guardianRecovery?: {
+    account: string;
+    guardian: string;
+    guardianRole: string;
+    scope: string;
+    proofStep: number;
+    proofTx: string;
+    oldCredentialIdHex: string;
+    newCredentialIdHex: string;
+    rotationCount: number;
+    guardianPaymentRejection: string;
   };
   /** Written by `scripts/extend-ttl.mjs`: last TTL extension per ledger entry. */
   ttl?: {

@@ -32,4 +32,5 @@ pub enum WaybillError {
     AccountAlreadyExists = 24,
     InvalidExpiry = 25,
     RpIdMismatch = 26,
+    FuturePriceTimestamp = 27,
 }

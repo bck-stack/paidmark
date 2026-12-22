@@ -26,6 +26,7 @@ export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> =
   24: { name: "AccountAlreadyExists", message: "A passkey account already exists for this credential." },
   25: { name: "InvalidExpiry", message: "Expiry or configuration value is out of range." },
   26: { name: "RpIdMismatch", message: "WebAuthn assertion was made for a different relying party (RP ID hash is pinned)." },
+  27: { name: "FuturePriceTimestamp", message: "Reflector price is dated more than 60 seconds ahead of the ledger clock." },
 };
 
 /** Extracts a `WaybillError` code from a Soroban error string, if present. */

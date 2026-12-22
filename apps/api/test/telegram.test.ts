@@ -1,17 +1,28 @@
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { WaybillContractError, deriveInvoiceAddress } from "@waybill/sdk";
-import { createApp } from "../src/app.js";
+import { API_CSP, SPA_CSP, createApp } from "../src/app.js";
 import {
   HELP_TEXT,
   START_TEXT,
+  TELEGRAM_MAX_CALLBACK_DATA,
   TELEGRAM_MAX_TEXT,
   TelegramBot,
+  callbackToCommand,
   clampTelegramText,
+  escapeHtml,
+  inlineKeyboard,
+  isMiniAppOrigin,
   parseCommand,
   replyForText,
+  resolveButtons,
+  statusLabel,
   telegramConfigFromEnv,
+  type ButtonSpec,
 } from "../src/telegram.js";
 import { HttpError, type ApiService } from "../src/types.js";
 
@@ -40,7 +51,7 @@ function invoice(id: number, status: string) {
     id: String(id),
     creator: G,
     payer: status === "Draft" ? null : G,
-    reference: `Retainer ${id}`,
+    reference: id === 1777 ? `<script>alert("x")</script> & Co` : `Retainer ${id}`,
     invoice_currency: "EURC",
     invoice_amount_e7: "250000000",
     pay_token: ESCROW,
@@ -89,7 +100,7 @@ const stub = {
   getInvoice: rec("getInvoice", (id) => {
     if (id === 404) throw new HttpError(404, "invoice 404 not found", "InvoiceNotFound");
     if (id === 500) throw new Error("socket hang up from soroban-testnet");
-    const status = id === 1001 ? "Completed" : id === 1015 ? "Draft" : "Funded";
+    const status = id === 1001 ? "Completed" : id === 1015 ? "Draft" : id === 1016 ? "PartiallyReleased" : "Funded";
     return {
       invoice: invoice(id as number, status),
       receipts: status === "Completed" ? [{}, {}] : [],
@@ -123,13 +134,17 @@ const stub = {
       proofs: [
         { step: 1, title: "fx-guard.quote_settlement", txHash: "c3".repeat(32), explorerUrl: `https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}` },
         { step: 11, title: "passkey-account.verify_assertion_preview", txHash: "73".repeat(32), explorerUrl: "" },
+        { step: 14, title: "guardian <rotate_passkey> & CAP-71", txHash: "9e".repeat(32), explorerUrl: "javascript:alert(1)" },
       ],
     },
   })),
 } as unknown as ApiService;
-
 const quiet = () => {};
-const reply = async (text: string) => (await replyForText(stub, text, quiet)).reply;
+const card = (text: string) => replyForText(stub, text, quiet);
+const reply = async (text: string) => (await card(text)).reply;
+const ORIGIN = "https://waybill-pay.onrender.com";
+const webAppUrls = (rows: ButtonSpec[][]) => resolveButtons(rows, ORIGIN).flat().flatMap((b) => (b.kind === "web_app" ? [b.url] : []));
+const callbackData = (rows: ButtonSpec[][]) => resolveButtons(rows, ORIGIN).flat().flatMap((b) => (b.kind === "callback" ? [b.data] : []));
 
 beforeEach(() => {
   calls.length = 0;
@@ -145,41 +160,173 @@ describe("telegram command parsing", () => {
     expect(parseCommand("/bad-name")).toBeNull();
   });
 
-  it("reads the optional env vars, rejects malformed tokens and warns on a token without a secret", () => {
-    expect(telegramConfigFromEnv({})).toEqual({ botToken: undefined, webhookSecret: undefined, warnings: [] });
-    const ok = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: ` ${FAKE_TOKEN} `, WAYBILL_TELEGRAM_WEBHOOK_SECRET: SECRET });
-    expect(ok).toEqual({ botToken: FAKE_TOKEN, webhookSecret: SECRET, warnings: [] });
-    const bad = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: "not-a-token", WAYBILL_TELEGRAM_WEBHOOK_SECRET: "has spaces" });
+  it("reads the optional env vars, rejects malformed tokens and origins, and warns on a token without a secret", () => {
+    expect(telegramConfigFromEnv({})).toEqual({ botToken: undefined, webhookSecret: undefined, publicOrigin: undefined, warnings: [] });
+    const ok = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: ` ${FAKE_TOKEN} `, WAYBILL_TELEGRAM_WEBHOOK_SECRET: SECRET, WAYBILL_PUBLIC_ORIGIN: `${ORIGIN}/` });
+    expect(ok).toEqual({ botToken: FAKE_TOKEN, webhookSecret: SECRET, publicOrigin: ORIGIN, warnings: [] });
+    const bad = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: "not-a-token", WAYBILL_TELEGRAM_WEBHOOK_SECRET: "has spaces", WAYBILL_PUBLIC_ORIGIN: "https://evil.example/<x>" });
     expect(bad.botToken).toBeUndefined();
     expect(bad.webhookSecret).toBe("has spaces");
-    expect(bad.warnings).toHaveLength(2);
+    expect(bad.publicOrigin).toBeUndefined();
+    expect(bad.warnings).toHaveLength(3);
     expect(telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: FAKE_TOKEN }).warnings[0]).toMatch(/without WAYBILL_TELEGRAM_WEBHOOK_SECRET/);
     expect(JSON.stringify(bad.warnings)).not.toContain("not-a-token");
   });
 });
 
+describe("telegram HTML escaping", () => {
+  it("escapes &, <, > and double quotes", () => {
+    expect(escapeHtml(`<a href="x">Tom & Jerry</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&lt;/a&gt;");
+    expect(escapeHtml(1003)).toBe("1003");
+    expect(escapeHtml("&amp;")).toBe("&amp;amp;");
+  });
+
+  it("escapes on-chain invoice text such as the reference", async () => {
+    const r = await reply("/invoice 1777");
+    expect(r).toContain("Reference: &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; Co");
+    expect(r).not.toContain("<script>");
+  });
+
+  it("escapes proof titles and replaces a non-https explorer URL with the derived link", async () => {
+    const r = await reply("/proofs");
+    expect(r).toContain("14. guardian &lt;rotate_passkey&gt; &amp; CAP-71");
+    expect(r).not.toContain("javascript:");
+    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"9e".repeat(32)}">Explorer</a>`);
+  });
+
+  it("only uses tags Telegram HTML supports and contains no em or en dashes", async () => {
+    for (const t of ["/start", "/help", "/quote 25 EUR", "/invoice 1003", "/invoice 1001", "/stats", "/proofs", "/nope", "hi"]) {
+      const r = await reply(t);
+      const tags = [...r.matchAll(/<\/?([a-z]+)[\s>]/g)].map((m) => m[1]);
+      for (const tag of tags) expect(["b", "code", "pre", "a", "i"]).toContain(tag);
+      expect(r).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+});
+
+describe("telegram inline keyboards", () => {
+  it("accepts only https origins for Mini App buttons", () => {
+    expect(isMiniAppOrigin(ORIGIN)).toBe(true);
+    expect(isMiniAppOrigin("https://pay.example.com:8443")).toBe(true);
+    for (const o of ["http://127.0.0.1:8788", "http://waybill-pay.onrender.com", "https://x.example/path", "", undefined, null]) expect(isMiniAppOrigin(o)).toBe(false);
+  });
+
+  it("/start has the app, demo checkout, receipt and quick callback rows", async () => {
+    const { buttons } = await card("/start");
+    expect(inlineKeyboard(buttons, ORIGIN)).toEqual({
+      inline_keyboard: [
+        [{ text: "Open Waybill App", web_app: { url: `${ORIGIN}/?tg=1` } }],
+        [
+          { text: "Pay Demo Invoice #1003", web_app: { url: `${ORIGIN}/?invoice=1003&tg=1` } },
+          { text: "Verify Receipt #1001", web_app: { url: `${ORIGIN}/?receipt=1001&tg=1` } },
+        ],
+        [
+          { text: "250 EUR -> XLM", callback_data: "cb:quote:250:EUR:XLM" },
+          { text: "250 EUR -> USDC", callback_data: "cb:quote:250:EUR:USDC" },
+          { text: "Live Stats", callback_data: "cb:stats" },
+        ],
+      ],
+    });
+  });
+
+  it("drops web_app buttons and empty rows without an https origin", async () => {
+    const { buttons } = await card("/start");
+    const local = inlineKeyboard(buttons, "http://127.0.0.1:8788");
+    expect(local?.inline_keyboard).toHaveLength(1);
+    expect(JSON.stringify(local)).not.toContain("web_app");
+    expect(inlineKeyboard((await card("/proofs")).buttons, "http://127.0.0.1:8788")).toBeNull();
+    expect(inlineKeyboard([], ORIGIN)).toBeNull();
+  });
+
+  it("/help opens the app and offers quick callbacks", async () => {
+    const { buttons } = await card("/help");
+    expect(webAppUrls(buttons)).toEqual([`${ORIGIN}/?tg=1`]);
+    expect(callbackData(buttons)).toEqual(["cb:quote:250:EUR:XLM", "cb:quote:250:EUR:USDC", "cb:stats", "cb:proofs"]);
+  });
+
+  it("/quote links to the invoice tab and toggles the settlement asset", async () => {
+    const xlm = await card("/quote 2,500 EUR");
+    expect(webAppUrls(xlm.buttons)).toEqual([`${ORIGIN}/?tg=1&tab=invoice`]);
+    expect(resolveButtons(xlm.buttons, ORIGIN)[1]).toEqual([{ text: "Switch to USDC", kind: "callback", data: "cb:quote:2500:EUR:USDC" }]);
+    const usdc = await card("/quote 25 EUR USDC");
+    expect(resolveButtons(usdc.buttons, ORIGIN)[1]).toEqual([{ text: "Switch to XLM", kind: "callback", data: "cb:quote:25:EUR:XLM" }]);
+  });
+
+  it("/invoice buttons follow the invoice status", async () => {
+    const funded = await card("/invoice 1003");
+    expect(webAppUrls(funded.buttons)).toEqual([`${ORIGIN}/?invoice=1003&tg=1`]);
+    expect(resolveButtons(funded.buttons, ORIGIN)[0]![0]!.text).toBe("Open Invoice #1003 Checkout");
+    expect(callbackData(funded.buttons)).toEqual(["cb:invoice:1003"]);
+    const draft = await card("/invoice 1015");
+    expect(webAppUrls(draft.buttons)).toEqual([`${ORIGIN}/?invoice=1015&tg=1`]);
+    const done = await card("/invoice 1001");
+    expect(resolveButtons(done.buttons, ORIGIN).flat().map((b) => b.text)).toEqual(["Open Verified Receipt #1001", "Open Checkout", "Refresh #1001"]);
+    expect(webAppUrls(done.buttons)).toEqual([`${ORIGIN}/?receipt=1001&tg=1`, `${ORIGIN}/?invoice=1001&tg=1`]);
+  });
+
+  it("/stats and /proofs open the matching Mini App views", async () => {
+    const stats = await card("/stats");
+    expect(resolveButtons(stats.buttons, ORIGIN)).toEqual([
+      [
+        { text: "Open Live Stats & Savings", kind: "web_app", url: `${ORIGIN}/?view=stats&tg=1` },
+        { text: "Refresh Stats", kind: "callback", data: "cb:stats" },
+      ],
+    ]);
+    expect(webAppUrls((await card("/proofs")).buttons)).toEqual([`${ORIGIN}/?tg=1&tab=audit`]);
+  });
+
+  it("errors and usage hints carry no buttons", async () => {
+    expect((await card("/invoice 404")).buttons).toEqual([]);
+    expect((await card("/quote")).buttons).toEqual([]);
+  });
+
+  it("maps callback data to read-only commands and rejects anything else", () => {
+    expect(callbackToCommand("cb:quote:250:EUR:XLM")).toBe("/quote 250 EUR XLM");
+    expect(callbackToCommand("cb:quote:12.5:USD:USDC")).toBe("/quote 12.5 USD USDC");
+    expect(callbackToCommand("cb:invoice:1003")).toBe("/invoice 1003");
+    expect(callbackToCommand("cb:stats")).toBe("/stats");
+    expect(callbackToCommand("cb:proofs")).toBe("/proofs");
+    expect(callbackToCommand("cb:help")).toBe("/help");
+    for (const bad of [undefined, "", "cb:quote:250:GBP:XLM", "cb:quote:abc:EUR:XLM", "cb:invoice:1003 /stats", "cb:release:1003:0", "cb:fund:1003", "/stats", "cb:stats "]) {
+      expect(callbackToCommand(bad)).toBeNull();
+    }
+  });
+
+  it("keeps every callback_data within Telegram's 64 byte limit", async () => {
+    for (const t of ["/start", "/help", "/quote 1000000.1234567 EUR USDC", "/invoice 4294967296", "/stats"]) {
+      for (const d of callbackData((await card(t)).buttons)) {
+        expect(Buffer.byteLength(d)).toBeLessThanOrEqual(TELEGRAM_MAX_CALLBACK_DATA);
+        expect(callbackToCommand(d)).not.toBeNull();
+      }
+    }
+  });
+});
+
 describe("telegram commands", () => {
-  it("/start welcomes and lists every command", async () => {
+  it("/start shows the value prop and every command", async () => {
     expect(await reply("/start")).toBe(START_TEXT);
-    for (const c of ["/quote", "/invoice", "/stats", "/proofs", "/help"]) expect(START_TEXT).toContain(c);
+    expect(START_TEXT.startsWith("<b>Waybill</b>\n")).toBe(true);
+    for (const c of ["/quote", "/invoice", "/stats", "/proofs", "/help", "read-only"]) expect(START_TEXT).toContain(c);
     expect(calls).toHaveLength(0);
   });
 
   it("/help lists every command without touching the service", async () => {
     expect(await reply("/help")).toBe(HELP_TEXT);
-    for (const c of ["/quote <amount> <EUR|USD> [XLM|USDC]", "/invoice <id>", "/stats", "/proofs"]) expect(HELP_TEXT).toContain(c);
+    for (const c of ["/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC]", "/invoice &lt;id&gt;", "/stats", "/proofs"]) expect(HELP_TEXT).toContain(c);
     expect(calls).toHaveLength(0);
   });
 
   it("/quote forwards amount, currency and the default XLM asset to the live service", async () => {
     const r = await reply("/quote 25 EUR");
     expect(calls).toEqual([{ name: "quote", args: ["EUR", "25", "XLM"] }]);
-    expect(r).toContain("25.00 EUR = 240.3854309 XLM");
-    expect(r).toContain("1 EUR = 9.6154172 XLM");
+    expect(r.startsWith("<b>Live Reflector FX Quote</b>\n")).toBe(true);
+    expect(r).toContain("<b>25.00 EUR = 240.3854309 XLM</b>");
+    expect(r).toContain("Rate: <code>1 EUR = 9.6154172 XLM</code>");
     expect(r).toContain("EURC $1.0702, XLM $0.1113");
     expect(r).toContain("Invoice value: $26.75");
-    expect(r).toMatch(/Oracle time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, ledger 6385203/);
+    expect(r).toContain("FX markup: 0%");
     expect(r).toContain("Payer gas fee: 0 XLM");
+    expect(r).toMatch(/Oracle time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, ledger 6385203/);
   });
 
   it("/quote accepts USDC, lower case, thousands separators and swapped order", async () => {
@@ -192,7 +339,7 @@ describe("telegram commands", () => {
   });
 
   it.each([
-    ["/quote", /^Usage: \/quote/],
+    ["/quote", /^Usage: \/quote &lt;amount&gt;/],
     ["/quote 25", /^Usage: \/quote/],
     ["/quote 25 EUR XLM extra", /^Usage: \/quote/],
     ["/quote abc EUR", /^Amount must be/],
@@ -210,29 +357,33 @@ describe("telegram commands", () => {
     expect(await reply("/quote 25 USD USDC")).toBe("/quote failed: contract error StablecoinDepegged (#17)");
   });
 
-  it("/invoice <id> shows a funded invoice with its W... address, milestones, split and funding tx", async () => {
+  it("/invoice <id> shows a funded invoice card with its W... address, milestones, split and funding tx", async () => {
     const r = await reply("/invoice 1003");
     expect(calls).toEqual([{ name: "getInvoice", args: [1003] }]);
-    expect(r).toContain("Invoice #1003: Funded");
-    expect(r).toContain("Amount: 25.00 EUR, settled in XLM");
-    expect(r).toContain("Funded: 240.3854309 XLM via MuxedDeposit at 1 EUR = 9.6154172 XLM");
-    expect(r).toContain("Milestones released: 0 of 2");
-    expect(r).toContain("1. Delivery (50%)");
+    expect(r.startsWith("<b>Invoice #1003</b> [Funded]\n")).toBe(true);
+    expect(r).toContain("Reference: Retainer 1003");
+    expect(r).toContain("Amount: <b>25.00 EUR</b>, settled in XLM");
+    expect(r).toContain("Funded: 240.3854309 XLM via MuxedDeposit at <code>1 EUR = 9.6154172 XLM</code>");
+    expect(r).toContain("<b>Milestones</b> (0 of 2 released)");
+    expect(r).toContain("1. Delivery (50%): pending");
     expect(r).toContain("Split: 80% / 15% / 5% across 3 recipients");
-    expect(r).toContain(`Pay to (no memo): ${deriveInvoiceAddress(ESCROW, 1003)}`);
-    expect(r).toContain(`https://stellar.expert/explorer/testnet/tx/${"8a".repeat(32)}`);
+    expect(r).toContain(`Pay to (no memo):\n<code>${deriveInvoiceAddress(ESCROW, 1003)}</code>`);
+    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"8a".repeat(32)}">Explorer</a>`);
   });
 
-  it("/invoice shows Completed and Draft states", async () => {
+  it("/invoice shows Completed, Draft and Partially Released states with plain labels", async () => {
     const done = await reply("/invoice #1001");
-    expect(done).toContain("Invoice #1001: Completed");
-    expect(done).toContain("Milestones released: 2 of 2");
+    expect(done).toContain("<b>Invoice #1001</b> [Completed]");
+    expect(done).toContain("(2 of 2 released)");
     expect(done).toContain("2. Sign-off (50%): released");
     expect(done).toContain("On-chain receipts: 2");
     const draft = await reply("/invoice 1015");
-    expect(draft).toContain("Invoice #1015: Draft");
-    expect(draft).toContain("Due now: 240.3854309 XLM (live quote, 1.50% slippage guard)");
+    expect(draft).toContain("<b>Invoice #1015</b> [Draft]");
+    expect(draft).toContain("Due now: <b>240.3854309 XLM</b> (live quote, 1.50% slippage guard)");
     expect(draft).not.toContain("Funding tx");
+    expect(await reply("/invoice 1016")).toContain("[Partially Released]");
+    expect(statusLabel("Refunded")).toBe("Refunded");
+    expect(statusLabel("SomethingNew")).toBe("SomethingNew");
   });
 
   it("/invoice validates the id and maps not-found and upstream failures", async () => {
@@ -251,25 +402,24 @@ describe("telegram commands", () => {
   it("/stats summarizes the live snapshot, invariant, TTL, Reflector and heartbeat", async () => {
     const r = await reply("/stats");
     expect(calls).toEqual([{ name: "stats", args: [] }]);
-    expect(r).toContain("ledger 6390123");
+    expect(r.startsWith("<b>Waybill Live Stats</b>\nStellar Testnet, ledger 6390123")).toBe(true);
     expect(r).toContain("Passkey accounts: 9");
     expect(r).toContain("Invoices: 16 total, 9 funded, 6 completed, 0 refunded");
-    expect(r).toContain("Total settled: $123.45");
+    expect(r).toContain("Total settled: <b>$123.45</b>");
     expect(r).toContain("Stranded: 0 stroops (invariant holds)");
     expect(r).toContain("TTL: OK, about 2027-02-01T00:00:00Z (695,174 ledgers left)");
     expect(r).toContain("EURC $1.0702, USDC $0.9998, XLM $0.1113 (fresh, USDC peg healthy)");
     expect(r).toContain("Heartbeat: 15/15 recorded runs passing, 15 valid SHA-256 fingerprints");
-    expect(r).toContain(`Snapshot SHA-256: ${"f0".repeat(32)}`);
+    expect(r).toContain(`Snapshot <code>SHA-256</code>:\n<code>${"f0".repeat(32)}</code>`);
   });
 
-  it("/proofs lists recorded proofs with explorer links", async () => {
+  it("/proofs lists every recorded proof with an explorer link", async () => {
     const r = await reply("/proofs");
     expect(calls).toEqual([{ name: "state", args: [] }]);
-    expect(r).toContain("now at ledger 6390124");
-    expect(r).toContain("1. fx-guard.quote_settlement");
-    expect(r).toContain(`https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}`);
+    expect(r.startsWith("<b>Waybill Proof Ledger</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
+    expect(r).toContain(`1. fx-guard.quote_settlement - <a href="https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}">Explorer</a>`);
     // Empty explorerUrl falls back to the derived link.
-    expect(r).toContain(`https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}`);
+    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}">Explorer</a>`);
   });
 
   it("unknown commands and plain text point to /help", async () => {
@@ -278,19 +428,25 @@ describe("telegram commands", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("clamps replies to Telegram's 4096 character limit", () => {
+  it("clamps replies to Telegram's 4096 character limit at a line break", () => {
     expect(clampTelegramText("x".repeat(5000))).toHaveLength(TELEGRAM_MAX_TEXT);
     expect(clampTelegramText("short")).toBe("short");
+    const lines = Array.from({ length: 400 }, (_, i) => `<b>line ${i}</b>`).join("\n");
+    const clamped = clampTelegramText(lines);
+    expect(clamped.length).toBeLessThanOrEqual(TELEGRAM_MAX_TEXT);
+    expect(clamped.endsWith("</b>\n...")).toBe(true);
   });
 });
 
 describe("POST /api/telegram/webhook", () => {
-  const sent: { url: string; body: Record<string, unknown> }[] = [];
-  let telegramOk = true;
+  const sent: { url: string; method: string; body: Record<string, unknown> }[] = [];
+  const failing = new Set<string>();
   const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-    return new Response(JSON.stringify(telegramOk ? { ok: true, result: {} } : { ok: false, description: "Forbidden: bot was blocked by the user" }), {
-      status: telegramOk ? 200 : 403,
+    const method = String(url).split("/").at(-1)!;
+    sent.push({ url: String(url), method, body: JSON.parse(String(init?.body)) });
+    const fail = failing.has(method);
+    return new Response(JSON.stringify(fail ? { ok: false, description: `Forbidden: bot was blocked by the user (${FAKE_TOKEN})` } : { ok: true, result: true }), {
+      status: fail ? 403 : 200,
       headers: { "content-type": "application/json" },
     });
   }) as typeof fetch;
@@ -303,10 +459,12 @@ describe("POST /api/telegram/webhook", () => {
     servers.push(s);
     bases[name] = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
   };
+  const logs: string[] = [];
 
   beforeAll(async () => {
     await listen("open", createApp(stub, { telegram: { fetchImpl: fakeFetch } }));
-    await listen("bot", createApp(stub, { telegram: { botToken: FAKE_TOKEN, webhookSecret: SECRET, fetchImpl: fakeFetch, apiBase: "https://telegram.test", log: quiet } }));
+    await listen("bot", createApp(stub, { telegram: { botToken: FAKE_TOKEN, webhookSecret: SECRET, fetchImpl: fakeFetch, apiBase: "https://telegram.test", log: (l) => logs.push(l) } }));
+    await listen("pinned", createApp(stub, { telegram: { fetchImpl: fakeFetch, publicOrigin: "https://pay.example.com" } }));
     await listen("limited", createApp(stub, { telegram: { fetchImpl: fakeFetch }, telegramLimitPerMinute: 1 }));
   });
   afterAll(() => {
@@ -314,23 +472,52 @@ describe("POST /api/telegram/webhook", () => {
   });
   beforeEach(() => {
     sent.length = 0;
-    telegramOk = true;
+    logs.length = 0;
+    failing.clear();
   });
 
+  const HTTPS = { "x-forwarded-proto": "https", "x-forwarded-host": "waybill-pay.onrender.com" };
   const update = (text?: string) => ({ update_id: 1, message: { message_id: 42, chat: { id: 777, type: "private" }, ...(text === undefined ? {} : { text }) } });
-  const hook = (base: string, body: unknown, secret?: string) =>
+  const press = (data?: string, withMessage = true) => ({
+    update_id: 3,
+    callback_query: {
+      id: "cbq-1",
+      from: { id: 555, is_bot: false, first_name: "Ada" },
+      chat_instance: "ci",
+      ...(withMessage ? { message: { message_id: 99, chat: { id: 777, type: "private" }, date: 1 } } : {}),
+      ...(data === undefined ? {} : { data }),
+    },
+  });
+  const hook = (base: string, body: unknown, secret?: string, headers: Record<string, string> = {}) =>
     fetch(`${base}/api/telegram/webhook`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(secret === undefined ? {} : { "x-telegram-bot-api-secret-token": secret }) },
+      headers: { "content-type": "application/json", ...headers, ...(secret === undefined ? {} : { "x-telegram-bot-api-secret-token": secret }) },
       body: JSON.stringify(body),
     });
 
-  it("without a bot token it returns the reply and never calls the Bot API", async () => {
+  it("without a bot token it returns the HTML card and button spec and never calls the Bot API", async () => {
     const r = await hook(bases.open!, update("/help"));
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ ok: true, handled: true, command: "help", delivered: false, deliveryError: null, reply: HELP_TEXT });
+    const j = await r.json();
+    expect(j).toMatchObject({ ok: true, handled: true, update: "message", command: "help", delivered: false, deliveryError: null, callbackAnswered: false, reply: HELP_TEXT, parseMode: "HTML", miniAppButtons: false });
+    // The local origin is http, so the web_app button is only in the spec.
+    expect(j.buttons[0]).toEqual([{ text: "Open Waybill App", kind: "web_app", url: `${bases.open}/?tg=1` }]);
+    expect(JSON.stringify(j.replyMarkup)).not.toContain("web_app");
+    expect(j.replyMarkup.inline_keyboard[0][0]).toEqual({ text: "250 EUR -> XLM", callback_data: "cb:quote:250:EUR:XLM" });
     expect(sent).toHaveLength(0);
     expect(new TelegramBot(stub).sendsReplies).toBe(false);
+  });
+
+  it("binds web_app buttons to the forwarded https origin", async () => {
+    const j = await (await hook(bases.open!, update("/start"), undefined, HTTPS)).json();
+    expect(j.miniAppButtons).toBe(true);
+    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open Waybill App", web_app: { url: `${ORIGIN}/?tg=1` } }]);
+    expect(j.replyMarkup.inline_keyboard[1][0]).toEqual({ text: "Pay Demo Invoice #1003", web_app: { url: `${ORIGIN}/?invoice=1003&tg=1` } });
+  });
+
+  it("prefers options.publicOrigin over the request origin", async () => {
+    const j = await (await hook(bases.pinned!, update("/invoice 1001"), undefined, HTTPS)).json();
+    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open Verified Receipt #1001", web_app: { url: "https://pay.example.com/?receipt=1001&tg=1" } }]);
   });
 
   it("rejects a missing or wrong secret header with 401 before reading the update", async () => {
@@ -343,34 +530,103 @@ describe("POST /api/telegram/webhook", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("with the secret and a token it replies through sendMessage to the same chat", async () => {
-    const r = await hook(bases.bot!, update("/quote 25 EUR"), SECRET);
+  it("with the secret and a token it sends an HTML card with an inline keyboard to the same chat", async () => {
+    const r = await hook(bases.bot!, update("/quote 25 EUR"), SECRET, HTTPS);
     expect(r.status).toBe(200);
     const j = await r.json();
     expect(j).toMatchObject({ ok: true, handled: true, command: "quote", delivered: true, deliveryError: null });
     expect(sent).toHaveLength(1);
     expect(sent[0]!.url).toBe(`https://telegram.test/bot${FAKE_TOKEN}/sendMessage`);
-    expect(sent[0]!.body).toMatchObject({ chat_id: 777, text: j.reply, reply_parameters: { message_id: 42 } });
-    expect(sent[0]!.body).not.toHaveProperty("parse_mode");
+    expect(sent[0]!.body).toEqual({
+      chat_id: 777,
+      text: j.reply,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+      reply_parameters: { message_id: 42, allow_sending_without_reply: true },
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Create Invoice in Waybill", web_app: { url: `${ORIGIN}/?tg=1&tab=invoice` } }],
+          [{ text: "Switch to USDC", callback_data: "cb:quote:25:EUR:USDC" }],
+        ],
+      },
+    });
     expect(JSON.stringify(j)).not.toContain(FAKE_TOKEN);
   });
 
-  it("answers 200 with delivered false when Telegram refuses the message", async () => {
-    telegramOk = false;
+  it("omits reply_markup when a card has no buttons left", async () => {
+    await hook(bases.bot!, update("/proofs"), SECRET);
+    expect(sent[0]!.body).not.toHaveProperty("reply_markup");
+    expect(sent[0]!.body.parse_mode).toBe("HTML");
+  });
+
+  it("answers 200 with delivered false when Telegram refuses the message and scrubs the token", async () => {
+    failing.add("sendMessage");
     const r = await hook(bases.bot!, { ...update("/start"), message: undefined, edited_message: update("/start").message }, SECRET);
     expect(r.status).toBe(200);
     const j = await r.json();
     expect(j).toMatchObject({ handled: true, command: "start", delivered: false });
-    expect(j.deliveryError).toContain("bot was blocked by the user");
+    expect(j.deliveryError).toContain("bot was blocked by the user (<bot-token>)");
     expect(JSON.stringify(j)).not.toContain(FAKE_TOKEN);
+    expect(logs.join("\n")).not.toContain(FAKE_TOKEN);
   });
 
-  it("acknowledges updates without text and rejects malformed bodies", async () => {
+  it("answers a callback_query, then sends the same read-only card to the chat", async () => {
+    const r = await hook(bases.bot!, press("cb:quote:250:EUR:USDC"), SECRET, HTTPS);
+    expect(r.status).toBe(200);
+    const j = await r.json();
+    expect(j).toMatchObject({ handled: true, update: "callback_query", command: "quote", callbackAnswered: true, delivered: true, parseMode: "HTML" });
+    expect(calls).toEqual([{ name: "quote", args: ["EUR", "250", "USDC"] }]);
+    expect(sent.map((s) => s.method)).toEqual(["answerCallbackQuery", "sendMessage"]);
+    expect(sent[0]!.body).toEqual({ callback_query_id: "cbq-1" });
+    expect(sent[1]!.body).toMatchObject({ chat_id: 777, parse_mode: "HTML", text: j.reply });
+    expect(sent[1]!.body).not.toHaveProperty("reply_parameters");
+    expect(j.replyMarkup.inline_keyboard[1]).toEqual([{ text: "Switch to XLM", callback_data: "cb:quote:250:EUR:XLM" }]);
+  });
+
+  it.each([
+    ["cb:invoice:1003", "invoice", "getInvoice"],
+    ["cb:stats", "stats", "stats"],
+    ["cb:proofs", "proofs", "state"],
+    ["cb:help", "help", null],
+  ])("callback %s runs /%s", async (data, command, serviceCall) => {
+    const j = await (await hook(bases.bot!, press(data), SECRET)).json();
+    expect(j).toMatchObject({ handled: true, command, callbackAnswered: true, delivered: true });
+    expect(calls.map((c) => c.name)).toEqual(serviceCall ? [serviceCall] : []);
+  });
+
+  it("falls back to the user's chat when the callback has no message", async () => {
+    await hook(bases.bot!, press("cb:stats", false), SECRET);
+    expect(sent[1]!.body.chat_id).toBe(555);
+  });
+
+  it("answers unknown callback data with a notice and runs nothing", async () => {
+    const j = await (await hook(bases.bot!, press("cb:release:1003:0"), SECRET)).json();
+    expect(j).toMatchObject({ handled: false, update: "callback_query", callbackAnswered: true, delivered: false, reply: null });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.method).toBe("answerCallbackQuery");
+    expect(sent[0]!.body.text).toMatch(/no longer available/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still replies when answerCallbackQuery fails, and logs without the token", async () => {
+    failing.add("answerCallbackQuery");
+    const j = await (await hook(bases.bot!, press("cb:help"), SECRET)).json();
+    expect(j).toMatchObject({ handled: true, callbackAnswered: false, delivered: true });
+    expect(logs.some((l) => l.includes("answerCallbackQuery failed") && l.includes("<bot-token>"))).toBe(true);
+    expect(logs.join("\n")).not.toContain(FAKE_TOKEN);
+  });
+
+  it("without a token a callback returns the card but calls nothing", async () => {
+    const j = await (await hook(bases.open!, press("cb:stats"))).json();
+    expect(j).toMatchObject({ handled: true, update: "callback_query", command: "stats", callbackAnswered: false, delivered: false });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("acknowledges updates without text or callback data and rejects malformed bodies", async () => {
     const r = await hook(bases.open!, update());
-    expect(await r.json()).toEqual({ ok: true, handled: false, command: null, delivered: false, deliveryError: null, reply: null });
-    const cb = await hook(bases.open!, { update_id: 2, callback_query: { id: "x" } });
-    expect((await cb.json()).handled).toBe(false);
-    for (const bad of [{}, { update_id: "1" }, { update_id: 1, message: { chat: { id: 1 } } }]) {
+    expect(await r.json()).toMatchObject({ ok: true, handled: false, update: null, command: null, delivered: false, reply: null, buttons: [], replyMarkup: null });
+    expect((await (await hook(bases.open!, { update_id: 2, callback_query: { id: "x" } })).json()).handled).toBe(false);
+    for (const bad of [{}, { update_id: "1" }, { update_id: 1, message: { chat: { id: 1 } } }, { update_id: 1, callback_query: { data: "cb:stats" } }]) {
       const b = await hook(bases.open!, bad);
       expect(b.status).toBe(400);
       expect((await b.json()).code).toBe("ValidationError");
@@ -383,5 +639,71 @@ describe("POST /api/telegram/webhook", () => {
     const codes = [];
     for (let i = 0; i < 2; i++) codes.push((await hook(bases.limited!, update("/help"))).status);
     expect(codes).toEqual([200, 429]);
+  });
+
+  it("GET /api/telegram/status reports Mini App and callback support with the menu button URL", async () => {
+    const r = await fetch(`${bases.open}/api/telegram/status`, { headers: HTTPS });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({
+      bot: "@waybill_pay_bot",
+      readOnly: true,
+      spendsXlm: 0,
+      sendsReplies: false,
+      checksSecret: false,
+      parseMode: "HTML",
+      miniAppSupported: true,
+      callbackQueriesSupported: true,
+      menuButtonUrl: `${ORIGIN}/?tg=1`,
+      miniAppButtons: true,
+      deepLinks: { checkout: `${ORIGIN}/?invoice=1003&tg=1`, receipt: `${ORIGIN}/?receipt=1001&tg=1`, stats: `${ORIGIN}/?view=stats&tg=1`, proofLedger: `${ORIGIN}/?tg=1&tab=audit` },
+    });
+    const bot = await (await fetch(`${bases.bot}/api/telegram/status`)).json();
+    expect(bot).toMatchObject({ sendsReplies: true, checksSecret: true, miniAppButtons: false });
+    expect(JSON.stringify(bot)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(bot)).not.toContain(SECRET);
+  });
+});
+
+describe("Telegram Mini App framing headers", () => {
+  let server: Server;
+  let base = "";
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "waybill-tg-"));
+    writeFileSync(join(dir, "index.html"), '<!doctype html><div id="root"></div>');
+    writeFileSync(join(dir, "recovery.html"), "<!doctype html><title>exit</title>");
+    server = createApp(stub, { webDist: dir, recoveryHtml: join(dir, "recovery.html") }).listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => {
+    server.close();
+  });
+
+  it("lets Telegram Web frame the SPA routes", async () => {
+    for (const p of ["/", "/?tg=1", "/?invoice=1003&tg=1", "/?receipt=1001&tg=1", "/?view=stats&tg=1", "/?tg=1&tab=audit", "/index.html"]) {
+      const r = await fetch(base + p);
+      expect(r.status).toBe(200);
+      const csp = r.headers.get("content-security-policy") ?? "";
+      expect(csp).toBe(SPA_CSP);
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
+      expect(csp).not.toContain("frame-ancestors 'none'");
+      expect(csp).not.toMatch(/script-src[^;]*https?:/);
+      expect(r.headers.get("x-frame-options")).toBeNull();
+    }
+  });
+
+  it("keeps /recovery and the API unframeable", async () => {
+    const rec = await fetch(`${base}/recovery`);
+    expect(rec.status).toBe(200);
+    expect(rec.headers.get("x-frame-options")).toBe("DENY");
+    expect(rec.headers.get("content-security-policy")).toMatch(/^default-src 'none'.*; frame-ancestors 'none'$/);
+    expect(rec.headers.get("content-security-policy")).not.toContain("telegram");
+    for (const p of ["/api/telegram/status", "/api/nope"]) {
+      const r = await fetch(base + p);
+      expect(r.headers.get("x-frame-options")).toBe("DENY");
+      expect(r.headers.get("content-security-policy")).toBe(API_CSP);
+    }
+    expect(API_CSP).toContain("frame-ancestors 'none'");
   });
 });

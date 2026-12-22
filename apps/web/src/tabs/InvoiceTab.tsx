@@ -68,7 +68,8 @@ function SingleInvoice({
   onCreated: () => void;
   openInvoice: (id: number) => void;
 }) {
-  const { copy } = useMode();
+  const { copy, mode } = useMode();
+  const plain = mode === "plain";
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
   const [amount, setAmount] = useState("25");
@@ -85,7 +86,7 @@ function SingleInvoice({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Created | null>(null);
-  const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string } | null>(null);
+  const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null } | null>(null);
 
   useEffect(() => {
     if (!state || splits) return;
@@ -117,6 +118,16 @@ function SingleInvoice({
     }, 350);
     return () => clearTimeout(t);
   }, [currency, amount, pay]);
+
+  const usdcPreset = () => {
+    setReference("EU Advisory Sprint (USDC)");
+    setCurrency("EUR");
+    setPay("USDC");
+    setAmount("10");
+    setPayerMode("demo");
+  };
+  /** The live demo buys at most 25 Testnet USDC per funding. */
+  const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
   const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
   const spError = useMemo(() => (splits ? validateBps(splits.map((s) => s.bps)) : "loading"), [splits]);
@@ -153,7 +164,7 @@ function SingleInvoice({
     setError(null);
     try {
       const r = await api.fundDemo(created.invoiceId);
-      setFunded({ tx: r.tx, fundedStroops: r.fundedStroops });
+      setFunded({ tx: r.tx, fundedStroops: r.fundedStroops, topUpTxHash: r.topUpTxHash });
       onCreated();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -187,6 +198,14 @@ function SingleInvoice({
       <Card>
         <CardHeader title="Invoice builder" subtitle={copy.invoiceBuilderSubtitle} />
         <div className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
+            <span className="min-w-0 text-[12px] text-forest">
+              {plain ? "Try a live euro invoice paid in digital dollars (USDC)." : "Live EUR -> USDC settlement: Reflector EURC/USDC quote, Circle Testnet USDC SAC."}
+            </span>
+            <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
+              EUR -&gt; USDC demo
+            </Button>
+          </div>
           <Field label="Reference">
             <input className={inputClass} value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} />
           </Field>
@@ -194,7 +213,16 @@ function SingleInvoice({
             <Field label="Invoice currency">
               <Segmented value={currency} onChange={setCurrency} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
             </Field>
-            <Field label="Settlement asset" hint={pay === "USDC" ? "Payer needs Testnet USDC; the demo payer only holds XLM." : undefined}>
+            <Field
+              label="Settlement asset"
+              hint={
+                pay === "USDC"
+                  ? plain
+                    ? "The demo payer is topped up with real test-network USDC automatically (up to 25 USDC)."
+                    : "fund-demo tops the demo payer up with Testnet USDC: sponsor buys it on the SDEX (XLM -> USDC, bounded sendMax, up to 25 USDC) and sends it by SAC transfer."
+                  : undefined
+              }
+            >
               <Segmented value={pay} onChange={setPay} options={[{ value: "XLM", label: "XLM" }, { value: "USDC", label: "USDC" }]} />
             </Field>
             <Field label={`Amount (${currency})`}>
@@ -283,6 +311,11 @@ function SingleInvoice({
             />
           </Field>
 
+          {overUsdcCap && (
+            <p className="text-[12px] text-ochre" data-testid="usdc-cap-note">
+              The live demo funds at most 25 USDC per invoice; lower the amount to pay it with the demo payer.
+            </p>
+          )}
           <ErrorNote error={error} />
           <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
             Create Invoice on Testnet
@@ -367,6 +400,9 @@ function SingleInvoice({
                   </div>
                   <div className="mt-2 divide-y divide-forest/15">
                     <KV k="Funding tx" v={<TxLink hash={funded.tx.txHash} />} />
+                    {funded.topUpTxHash && (
+                      <KV k={created.pay === "USDC" ? (plain ? "Test USDC sent to the payer" : "Testnet USDC top-up (SAC transfer)") : "Testnet XLM top-up"} v={<TxLink hash={funded.topUpTxHash} />} />
+                    )}
                     <KV k="Passkey __check_auth CPU" v={cpu(funded.tx.checkAuthCpuInstructions)} />
                     <KV k="Fee paid by payer" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
                   </div>

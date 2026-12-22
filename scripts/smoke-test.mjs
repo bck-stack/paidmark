@@ -364,6 +364,42 @@ async function main() {
       return "same key, other RP ID: RpIdMismatch";
     });
 
+    await check("CAP-71 guardian recovery: POST /api/passkey/rotate swaps the passkey on the same C... address", async () => {
+      const lost = await createSoftwarePasskey("waybill.local");
+      const d = await ok("POST", "/api/passkey/deploy", {
+        credentialIdHex: bytesToHex(lost.credentialId),
+        publicKeyHex65: bytesToHex(lost.publicKey),
+        fundTestXlm: false,
+        rpId: lost.rpId,
+        enableGuardian: true,
+      });
+      assert(d.guardian === health.sponsorPublicKey && d.guardianIsApiSponsor && /^[0-9a-f]{32}$/.test(d.recoveryCode ?? ""), "no API guardian or recovery code");
+      const bad = await api("POST", "/api/passkey/rotate", {
+        accountId: d.accountAddress,
+        newCredentialId: "aa",
+        newPublicKey: bytesToHex(lost.publicKey).replace(/..$/, "00"),
+        recoveryCode: "0".repeat(32),
+      });
+      assert(bad.status === 403 && bad.json.code === "InvalidRecoveryCode", `wrong code got ${bad.status}`);
+      const next = await createSoftwarePasskey("waybill.local");
+      const r = await ok("POST", "/api/passkey/rotate", {
+        accountId: d.accountAddress,
+        newCredentialId: bytesToHex(next.credentialId),
+        newPublicKey: bytesToHex(next.publicKey),
+        newRpId: next.rpId,
+        recoveryCode: d.recoveryCode,
+      });
+      assert(r.accountId === d.accountAddress && r.feeBumped && /^[0-9a-f]{64}$/.test(r.txHash), "rotation not fee bumped");
+      const info = await ok("GET", `/api/passkey/${d.accountAddress}`);
+      assert(info.credentialIdHex === bytesToHex(next.credentialId) && info.rotationCount === 1, "get_signer does not show the new key");
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const fresh = await api("POST", "/api/passkey/verify", { accountAddress: d.accountAddress, challengeHex32: bytesToHex(challenge), ...sigDataToJson(await signWithSoftwarePasskey(next, challenge)) });
+      const old = await api("POST", "/api/passkey/verify", { accountAddress: d.accountAddress, challengeHex32: bytesToHex(challenge), ...sigDataToJson(await signWithSoftwarePasskey(lost, challenge)) });
+      assert(fresh.status === 200 && fresh.json.verified === true, "replacement key does not verify");
+      assert(old.status === 422, `lost key still verifies (${old.status})`);
+      return `${d.accountAddress.slice(0, 8)}... rotated in ${r.txHash.slice(0, 10)}..., old key rejected`;
+    });
+
     await check("POST /api/invoices/create rejects splits that do not sum to 10,000 bps", async () => {
       const r = await api("POST", "/api/invoices/create", {
         reference: "Bad split",

@@ -50,7 +50,8 @@ export function EscrowTab({
   onSelect: (id: number) => void;
   onChanged: () => void;
 }) {
-  const { copy } = useMode();
+  const { copy, mode } = useMode();
+  const plain = mode === "plain";
   const invoices = state?.invoices ?? [];
   const { real, automated } = orderInvoices(invoices, (state?.deployment.invoices ?? []).map((i) => i.invoiceId));
   const [showAutomated, setShowAutomated] = useState(false);
@@ -63,6 +64,8 @@ export function EscrowTab({
   const [lastTx, setLastTx] = useState<(TxInfo & { what: string }) | null>(null);
   const [txByMilestone, setTxByMilestone] = useState<Record<string, Record<number, string>>>({});
   const [refundNote, setRefundNote] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelled, setCancelled] = useState<{ txHash: string; refundedStroops: string; payer: string | null } | null>(null);
 
   const load = useCallback(async (id: number) => {
     try {
@@ -77,6 +80,8 @@ export function EscrowTab({
     setDetail(null);
     setLastTx(null);
     setRefundNote(null);
+    setConfirmCancel(false);
+    setCancelled(null);
     if (current !== null) void load(current);
   }, [current, load]);
 
@@ -140,6 +145,28 @@ export function EscrowTab({
     try {
       const r = await api.refund(Number(inv.id), false);
       setRefundNote(r.simulated.result);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // cancel_invoice needs the creator's signature; the API can only sign for
+  // invoices it created (its relayer channel is their creator).
+  const cancellable =
+    !!inv && !!state?.apiCreator && inv.creator === state.apiCreator && (inv.status === "Draft" || inv.status === "Funded" || inv.status === "PartiallyReleased");
+
+  const cancelInvoice = async () => {
+    if (!inv) return;
+    setBusy("cancel");
+    setError(null);
+    try {
+      const r = await api.cancel(Number(inv.id));
+      setCancelled({ txHash: r.txHash, refundedStroops: r.refundedStroops, payer: r.payer });
+      setConfirmCancel(false);
+      await load(Number(inv.id));
+      onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -369,6 +396,51 @@ export function EscrowTab({
               </Button>
               {refundNote && <span className="text-[12px] text-ink-soft">{refundNote}</span>}
             </div>
+            {(cancellable || cancelled) && (
+              <div className="border-t border-line px-5 py-4" data-testid="cancel-invoice">
+                {cancelled ? (
+                  <div className="rounded-lg border border-brick/25 bg-brick-wash p-3 text-[13px]" data-testid="cancel-result">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="brick">{plain ? "CANCELLED" : "cancel_invoice: Refunded"}</Badge>
+                      <TxLink hash={cancelled.txHash} />
+                    </div>
+                    <p className="num mt-2 text-[12px] text-ink-soft">
+                      {fromE7(cancelled.refundedStroops, 7)} {inv.pay_symbol} {plain ? "returned to the payer" : "refunded to the bound payer"}
+                      {cancelled.payer ? (
+                        <>
+                          {" "}
+                          <AddressLink address={cancelled.payer} />
+                        </>
+                      ) : (
+                        " (nothing was funded)"
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {confirmCancel ? (
+                      <>
+                        <span className="text-[12px] text-brick">
+                          {plain
+                            ? "Cancel this invoice? Money not yet paid out goes back to the payer. This cannot be undone."
+                            : "Calls waybill-escrow.cancel_invoice: unreleased escrow is refunded to the payer and the invoice becomes Refunded. Irreversible."}
+                        </span>
+                        <Button variant="primary" onClick={cancelInvoice} busy={busy === "cancel"} disabled={busy !== null} testId="cancel-confirm">
+                          Yes, cancel invoice
+                        </Button>
+                        <Button variant="ghost" onClick={() => setConfirmCancel(false)} disabled={busy !== null}>
+                          Keep it
+                        </Button>
+                      </>
+                    ) : (
+                      <Button variant="secondary" onClick={() => setConfirmCancel(true)} disabled={busy !== null} testId="cancel-invoice-button">
+                        {inv.status === "Draft" ? "Cancel draft invoice" : "Cancel unreleased invoice"}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </Card>
         )}
       </div>

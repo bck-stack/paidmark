@@ -2,7 +2,7 @@ extern crate std;
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Ledger, MuxedAddress as _},
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke, MuxedAddress as _},
     token::{StellarAssetClient, TokenClient},
     vec,
     xdr::{
@@ -655,14 +655,115 @@ fn reconcile_with_wrong_payer_is_rejected() {
 }
 
 #[test]
-fn reconcile_unbound_invoice_requires_payer_auth() {
+fn reconcile_unbound_invoice_requires_creator_auth_not_payer_auth() {
     let t = T::new();
     let id = t.create(None);
     TokenClient::new(&t.env, &t.xlm).transfer(&t.payer, t.muxed(id), &t.quoted(id));
     t.escrow.reconcile_direct_muxed_deposit(&id, &t.payer);
     let auths = t.env.auths();
     assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, t.payer);
+    assert_eq!(auths[0].0, t.creator);
+}
+
+/// Authorization by `signer` (and nobody else) for
+/// `reconcile_direct_muxed_deposit(id, payer)`.
+fn reconcile_invoke<'a>(t: &'a T, id: u64, payer: &Address) -> MockAuthInvoke<'a> {
+    MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "reconcile_direct_muxed_deposit",
+        args: (id, payer.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    }
+}
+
+#[test]
+fn mallory_cannot_front_run_unbound_reconcile_with_her_own_auth() {
+    let t = T::new();
+    let id = t.create(None);
+    // The true payer sends a plain transfer straight to the W... address.
+    let amount = t.quoted(id);
+    TokenClient::new(&t.env, &t.xlm).transfer(&t.payer, t.muxed(id), &amount);
+
+    // Mallory signs for herself only. Under the old rule
+    // (`payer.require_auth()`) this bound her as payer and gave her the
+    // milestones and the refund.
+    let mallory = Address::generate(&t.env);
+    let invoke = reconcile_invoke(&t, id, &mallory);
+    t.env.mock_auths(&[MockAuth {
+        address: &mallory,
+        invoke: &invoke,
+    }]);
+    let r = t.escrow.try_reconcile_direct_muxed_deposit(&id, &mallory);
+    assert!(r.is_err(), "reconcile without creator auth must fail");
+    assert!(
+        matches!(r, Err(Err(_))),
+        "expected a host auth error, got {r:?}"
+    );
+
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Draft);
+    assert_eq!(inv.payer, None);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+
+    // No auth at all fails the same way.
+    t.env.set_auths(&[]);
+    assert!(t
+        .escrow
+        .try_reconcile_direct_muxed_deposit(&id, &mallory)
+        .is_err());
+    assert_eq!(t.escrow.get_invoice(&id).payer, None);
+}
+
+#[test]
+fn creator_binds_true_payer_on_unbound_reconcile_and_refund_reaches_them() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let amount = t.quoted(id);
+    TokenClient::new(&t.env, &t.xlm).transfer(&t.payer, t.muxed(id), &amount);
+
+    let invoke = reconcile_invoke(&t, id, &t.payer);
+    t.env.mock_auths(&[MockAuth {
+        address: &t.creator,
+        invoke: &invoke,
+    }]);
+    let inv = t.escrow.reconcile_direct_muxed_deposit(&id, &t.payer);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.payer, Some(t.payer.clone()));
+    assert_eq!(inv.funding_method, FundingMethod::DirectReconcile);
+    assert_eq!(inv.funded_amount, amount);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.creator);
+
+    // Locked to the true payer: a second reconcile cannot rebind it.
+    t.env.mock_all_auths();
+    let mallory = Address::generate(&t.env);
+    assert_eq!(
+        t.escrow.try_reconcile_direct_muxed_deposit(&id, &mallory),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+    // Only the bound payer approves releases, and a cancel refunds them.
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&mallory), 0);
+}
+
+#[test]
+fn bound_invoice_reconcile_stays_permissionless() {
+    let t = T::new();
+    let external = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&external, &10_000_000_000);
+    let id = t.create(Some(external.clone()));
+    let amount = t.quoted(id);
+    TokenClient::new(&t.env, &t.xlm).transfer(&external, t.muxed(id), &amount);
+    // Neither the creator nor the payer signs anything.
+    t.env.set_auths(&[]);
+    let inv = t.escrow.reconcile_direct_muxed_deposit(&id, &external);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.payer, Some(external));
+    assert!(t.env.auths().is_empty());
 }
 
 #[test]

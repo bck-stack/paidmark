@@ -41,6 +41,10 @@ describe("agent and integrator discovery", () => {
     for (const name of ["waybill-fx-guard", "waybill-account-factory", "waybill-escrow", "waybill-passkey-account"]) expect(t).toContain(name);
     expect(t).toContain("@waybill_pay_bot");
     expect(t).toContain("https://t.me/waybill_pay_bot");
+    expect(t).toContain("- Mini App: https://waybill-pay.onrender.com/?tg=1 (self-hosted bridge, 0 external scripts)");
+    expect(t).toContain("checkout https://waybill-pay.onrender.com/?invoice=1003&tg=1");
+    expect(t).toContain("- Callback buttons: cb:quote:<amount>:<EUR|USD>:<XLM|USDC>, cb:invoice:<id>, cb:stats, cb:proofs, cb:help");
+    expect(t).toContain("GET https://waybill-pay.onrender.com/api/telegram/status");
     expect(t).toContain("X-Waybill-Signature-256");
     expect(t).toContain(hub.fingerprint);
     expect(t).toContain("waybill verify-passkey");
@@ -72,10 +76,26 @@ describe("agent and integrator discovery", () => {
       usdcSac: health.contracts.usdcSac,
     });
     expect(j.api.routes.every((x: { url: string }) => x.url.startsWith("https://waybill-pay.onrender.com/"))).toBe(true);
-    expect(j.api.routes.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["/api/state", "/api/invoices", "/api/webhooks/events", "/api/webhooks/verify", "/api/webhooks/test"]));
+    expect(j.api.routes.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["/api/state", "/api/invoices", "/api/webhooks/events", "/api/webhooks/verify", "/api/webhooks/test", "/api/passkey/:accountId", "/api/passkey/rotate", "/api/invoices/:id/cancel"]));
     expect(j.webhooks).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Waybill-Signature-256", keyFingerprint: hub.fingerprint });
     expect(j.webhooks.eventTypes).toHaveLength(6);
-    expect(j.telegram).toMatchObject({ handle: "@waybill_pay_bot", url: "https://t.me/waybill_pay_bot" });
+    expect(j.telegram).toMatchObject({
+      handle: "@waybill_pay_bot",
+      url: "https://t.me/waybill_pay_bot",
+      parseMode: "HTML",
+      spendsXlm: 0,
+      status: "https://waybill-pay.onrender.com/api/telegram/status",
+      miniApp: {
+        menuButtonUrl: "https://waybill-pay.onrender.com/?tg=1",
+        checkout: "https://waybill-pay.onrender.com/?invoice=1003&tg=1",
+        receipt: "https://waybill-pay.onrender.com/?receipt=1001&tg=1",
+        stats: "https://waybill-pay.onrender.com/?view=stats&tg=1",
+        proofLedger: "https://waybill-pay.onrender.com/?tg=1&tab=audit",
+        externalScripts: 0,
+      },
+    });
+    expect(j.telegram.callbacks).toContain("cb:stats");
+    expect(j.api.routes.map((x: { path: string }) => x.path)).toContain("/api/telegram/status");
     expect(j.cli.commands).toContain("waybill status");
     expect(j.proofs).toHaveLength(11);
     expect(j.proofs[10]).toMatchObject({ step: 11, txHash: proofs[10]!.txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${proofs[10]!.txHash}` });

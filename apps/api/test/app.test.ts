@@ -112,7 +112,19 @@ const stub: ApiService = {
     if (id === 404) throw new HttpError(404, "invoice 404 not found", "InvoiceNotFound");
     return { invoice: { id: String(id) } } as never;
   }),
-  deployPasskey: rec("deployPasskey", { accountAddress: C, alreadyExisted: false, rpIdHashHex: null, tx, txHash: tx.txHash, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
+  deployPasskey: rec("deployPasskey", (input) => {
+    const guardian = (input as { guardian?: string; enableGuardian?: boolean }).guardian ?? ((input as { enableGuardian?: boolean }).enableGuardian ? G : null);
+    return { accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian, guardianIsApiSponsor: guardian === G, recoveryCode: guardian === G ? "ab".repeat(16) : null, tx, txHash: tx.txHash, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null };
+  }),
+  getPasskey: rec("getPasskey", (accountId) => {
+    if (accountId === "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA") throw new HttpError(404, "not a passkey account", "PasskeyAccountNotFound");
+    return { accountId: accountId as string, credentialIdHex: "0102", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: "cd".repeat(32), guardian: G, guardianIsApiSponsor: true, authCount: 2, rotationCount: 0, createdLedger: 9 };
+  }),
+  rotatePasskey: rec("rotatePasskey", (input) => {
+    const i = input as { accountId: string; newCredentialId: string; newPublicKey: string; recoveryCode: string };
+    if (i.recoveryCode === "00".repeat(16)) throw new HttpError(403, "recovery code does not match this account", "InvalidRecoveryCode");
+    return { txHash: tx.txHash, explorerUrl: "x", accountId: i.accountId, newCredentialId: i.newCredentialId, oldCredentialId: "0102", newPublicKey: i.newPublicKey, guardian: G, rotationCount: 1, cpuInstructions: 7, feeBumped: true, tx };
+  }),
   verifyPasskey: rec("verifyPasskey", (input) => {
     if ((input as { challengeHex32: string }).challengeHex32 === "ee".repeat(32)) {
       throw new WaybillContractError("HostError: Error(Contract, #26)");
@@ -135,9 +147,15 @@ const stub: ApiService = {
     throw new WaybillContractError("HostError: Error(Contract, #19)");
   }),
   refund: rec("refund", { simulated: { ok: false, result: "InvoiceNotExpired" }, executed: null }),
-  reconcile: rec("reconcile", (id, input) => {
+  cancel: rec("cancel", (id) => {
+    if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed; only open invoices can be cancelled", "InvalidInvoiceState");
+    if (id === 1002) throw new HttpError(403, "invoice 1002 was created by G...; only its creator can cancel it", "Unauthorized");
+    return { invoiceId: id as number, txHash: tx.txHash, tx, refundedStroops: "891833334", payer: C, status: "Refunded" as const };
+  }),  reconcile: rec("reconcile", (id, input) => {
     if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed, not Draft", "InvalidInvoiceState");
     if (id === 1004) throw new WaybillContractError("HostError: Error(Contract, #22)");
+    if (id === 1005) throw new HttpError(403, "invoice 1005 has no bound payer, so only its creator can bind one", "CreatorSignatureRequired");
+    if (id === 1008) throw new HttpError(403, "no transfers from the payer were found", "PayerNotVerified");
     const mode = (input as { mode: string }).mode;
     return {
       mode,
@@ -313,6 +331,89 @@ describe("passkey endpoints", () => {
   });
 });
 
+describe("CAP-71 guardian recovery endpoints", () => {
+  const pk = "04" + "ab".repeat(64);
+  const newPk = "04" + "cd".repeat(64);
+
+  it("POST /api/passkey/deploy forwards enableGuardian and an explicit guardian", async () => {
+    const r = await post("/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: pk, enableGuardian: true });
+    expect(r.status).toBe(200);
+    expect(calls.at(-1)?.args[0]).toEqual({ credentialIdHex: "0102", publicKeyHex65: pk, fundTestXlm: true, enableGuardian: true });
+    const j = await r.json();
+    expect(j).toMatchObject({ guardian: G, guardianIsApiSponsor: true });
+    expect(j.recoveryCode).toMatch(/^[0-9a-f]{32}$/);
+    const explicit = await post("/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: pk, guardian: C });
+    expect(explicit.status).toBe(200);
+    expect(calls.at(-1)?.args[0]).toMatchObject({ guardian: C });
+    expect((await post("/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: pk, guardian: "nope" })).status).toBe(400);
+    expect((await post("/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: pk, enableGuardian: "yes" })).status).toBe(400);
+  });
+
+  it("GET /api/passkey/:accountId returns the active credential, RP ID pin and guardian", async () => {
+    const r = await get(`/api/passkey/${C}`);
+    expect(r.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "getPasskey", args: [C] });
+    expect(await r.json()).toMatchObject({ accountId: C, credentialIdHex: "0102", guardian: G, guardianIsApiSponsor: true, rotationCount: 0 });
+    expect((await get(`/api/passkey/${G}`)).status).toBe(400);
+    expect((await get("/api/passkey/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")).status).toBe(404);
+  });
+
+  it("POST /api/passkey/rotate forwards a valid rotation and returns the tx on the same account", async () => {
+    const body = { accountId: C, newCredentialId: "a1b2c3", newPublicKey: newPk, newRpId: "localhost", recoveryCode: "ab".repeat(16) };
+    const r = await post("/api/passkey/rotate", body);
+    expect(r.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "rotatePasskey", args: [body] });
+    const j = await r.json();
+    expect(j).toMatchObject({ accountId: C, newCredentialId: "a1b2c3", oldCredentialId: "0102", feeBumped: true, txHash: tx.txHash });
+    expect(j.explorerUrl).toBeTruthy();
+    expect(j.cpuInstructions).toBeGreaterThan(0);
+  });
+
+  it("POST /api/passkey/rotate validates its body before calling the service", async () => {
+    const before = calls.length;
+    const good = { accountId: C, newCredentialId: "a1", newPublicKey: newPk, recoveryCode: "ab".repeat(16) };
+    for (const bad of [
+      {},
+      { ...good, accountId: G },
+      { ...good, newPublicKey: "02" + "cd".repeat(64) },
+      { ...good, newPublicKey: "04cd" },
+      { ...good, newCredentialId: "" },
+      { ...good, newRpId: "bad host" },
+      { ...good, recoveryCode: "short" },
+      { accountId: C, newCredentialId: "a1", newPublicKey: newPk },
+    ]) {
+      const r = await post("/api/passkey/rotate", bad);
+      expect(r.status).toBe(400);
+      expect((await r.json()).code).toBe("ValidationError");
+    }
+    expect(calls.length).toBe(before);
+  });
+
+  it("POST /api/passkey/rotate maps a wrong recovery code to 403", async () => {
+    const r = await post("/api/passkey/rotate", { accountId: C, newCredentialId: "a1", newPublicKey: newPk, recoveryCode: "00".repeat(16) });
+    expect(r.status).toBe(403);
+    expect((await r.json()).code).toBe("InvalidRecoveryCode");
+  });
+});
+
+describe("cancel endpoint", () => {
+  it("POST /api/invoices/:id/cancel calls cancel_invoice through the service", async () => {
+    const r = await post("/api/invoices/1003/cancel");
+    expect(r.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "cancel", args: [1003] });
+    expect(await r.json()).toMatchObject({ invoiceId: 1003, status: "Refunded", refundedStroops: "891833334" });
+  });
+
+  it("POST /api/invoices/:id/cancel maps closed invoices (409), foreign creators (403) and bad ids (400)", async () => {
+    const done = await post("/api/invoices/1001/cancel");
+    expect(done.status).toBe(409);
+    expect((await done.json()).code).toBe("InvalidInvoiceState");
+    const foreign = await post("/api/invoices/1002/cancel");
+    expect(foreign.status).toBe(403);
+    expect((await foreign.json()).code).toBe("Unauthorized");
+    expect((await post("/api/invoices/abc/cancel")).status).toBe(400);
+  });
+});
 describe("invoice endpoints", () => {
   const invoice = {
     reference: "Q4 Design Retainer",
@@ -423,6 +524,16 @@ describe("external wallet reconcile endpoint", () => {
   });
 });
 
+describe("unbound reconcile authorization", () => {
+  it("maps a foreign creator (CreatorSignatureRequired) and an unverified payer (PayerNotVerified) to 403", async () => {
+    const foreign = await post("/api/invoices/1005/reconcile", { mode: "already-sent", payer: G });
+    expect(foreign.status).toBe(403);
+    expect((await foreign.json()).code).toBe("CreatorSignatureRequired");
+    const unverified = await post("/api/invoices/1008/reconcile", { mode: "already-sent", payer: G });
+    expect(unverified.status).toBe(403);
+    expect((await unverified.json()).code).toBe("PayerNotVerified");
+  });
+});
 describe("verified receipts and live stats", () => {
   it("GET /api/invoices/:id/receipt returns the canonical receipt and a SHA-256 that matches its bytes", async () => {
     const r = await get("/api/invoices/1001/receipt");

@@ -36,6 +36,8 @@ export interface AppState {
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet?: { account: string | null };
+  /** Creator of invoices made through this API; only those can be cancelled from the UI. */
+  apiCreator?: string;
   deployment: Pick<
     Deployment,
     "deployedAt" | "deployer" | "contracts" | "references" | "accounts" | "proofs" | "setupTransactions" | "config" | "passkeyPreview" | "invoices" | "rpIdPinning" | "ttl"
@@ -126,6 +128,55 @@ export interface StatsInfo {
   generatedAt: string;
 }
 
+/** On-chain signer of a passkey account (`GET /api/passkey/:accountId`). */
+export interface PasskeyAccountInfo {
+  accountId: string;
+  credentialIdHex: string;
+  publicKeyHex: string;
+  rpIdHashHex: string | null;
+  guardian: string | null;
+  guardianIsApiSponsor: boolean;
+  authCount: number;
+  rotationCount: number;
+  createdLedger: number;
+}
+
+/** CAP-71 guardian rotation (`POST /api/passkey/rotate`). */
+export interface RotatePasskeyResult {
+  txHash: string;
+  explorerUrl: string;
+  accountId: string;
+  newCredentialId: string;
+  oldCredentialId: string;
+  newPublicKey: string;
+  guardian: string;
+  rotationCount: number;
+  cpuInstructions: number;
+  feeBumped: boolean;
+  tx: TxInfo;
+}
+
+/** Demo-invoice shape used by the 1-click "fresh live demo invoice" flows (25 EUR in XLM, 50/50). */
+export const FRESH_DEMO_INVOICE = {
+  reference: "Website Rebuild Phase 2 (live demo)",
+  currency: "EUR",
+  amount: "25",
+  pay: "XLM",
+  slippageBps: 150,
+  expiryDays: 30,
+  milestones: [
+    { label: "Delivery", bps: 5000 },
+    { label: "Sign-off", bps: 5000 },
+  ],
+} as const;
+
+/** Creates a fresh 25 EUR invoice and funds it from the demo payer passkey; returns its id. */
+export async function openFreshDemoInvoice(): Promise<number> {
+  const c = await api.createInvoice(FRESH_DEMO_INVOICE);
+  await api.fundDemo(c.invoiceId);
+  return c.invoiceId;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -189,17 +240,23 @@ export const api = {
     ),
   selfTest: () => call<SelfTestResult>("POST", "/api/self-test"),
   invoice: (id: number | string) => call<InvoiceDetail>("GET", `/api/invoices/${id}`),
-  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; rpId?: string }) =>
+  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; rpId?: string; enableGuardian?: boolean }) =>
     call<{
       accountAddress: string;
       alreadyExisted: boolean;
       rpIdHashHex: string | null;
+      guardian: string | null;
+      guardianIsApiSponsor: boolean;
+      recoveryCode: string | null;
       tx: TxInfo | null;
       txHash: string | null;
       feeSponsoredStroops: number | null;
       fundingTxHash: string | null;
       fundedXlm: string | null;
     }>("POST", "/api/passkey/deploy", body),
+  passkeyInfo: (accountId: string) => call<PasskeyAccountInfo>("GET", `/api/passkey/${encodeURIComponent(accountId)}`),
+  rotatePasskey: (body: { accountId: string; newCredentialId: string; newPublicKey: string; newRpId?: string; recoveryCode: string }) =>
+    call<RotatePasskeyResult>("POST", "/api/passkey/rotate", body),
   verifyPasskey: (body: { accountAddress: string; challengeHex32: string } & WebAuthnSigDataJson) =>
     call<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>("POST", "/api/passkey/verify", body),
   createInvoice: (body: unknown) =>
@@ -224,6 +281,8 @@ export const api = {
       `/api/invoices/${id}/refund`,
       { execute },
     ),
+  cancel: (id: number) =>
+    call<{ invoiceId: number; txHash: string; tx: TxInfo; refundedStroops: string; payer: string | null; status: "Refunded" }>("POST", `/api/invoices/${id}/cancel`),
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),

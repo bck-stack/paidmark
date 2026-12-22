@@ -8,7 +8,7 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@waybill/sdk/browser";
-import { api, type AppState, type InvoiceDetail, type ReconcileResult, type TxInfo } from "./api";
+import { api, openFreshDemoInvoice, type AppState, type InvoiceDetail, type ReconcileResult, type TxInfo } from "./api";
 import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -34,6 +34,7 @@ type MarketQuote = FxQuoteJson & { cpuInstructions: number };
  * tabs, just what the paying client needs to pay, approve and get a receipt.
  */
 export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number; state: AppState | null; wallet: WalletRecord | null }) {
+  const { mode } = useMode();
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [market, setMarket] = useState<MarketQuote | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -138,6 +139,20 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   };
 
   const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id))).tx);
+  // Every milestone of this invoice is already paid out (or it was
+  // refunded), so there is nothing left to approve: make a fresh one.
+  const exhausted = inv.status === "Completed" || inv.status === "Refunded";
+  const openFresh = async () => {
+    setBusy("fresh");
+    setError(null);
+    try {
+      const id = await openFreshDemoInvoice();
+      window.location.assign(withMode(`/?invoice=${id}`, mode));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  };
   const reconcile = async (mode: ReconcileMode) => {
     setBusy(mode);
     setError(null);
@@ -176,6 +191,21 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
 
   return (
     <Shell>
+      {exhausted && (
+        <div className="mb-4 rounded-xl border border-cobalt/25 bg-cobalt-wash p-4" data-testid="fresh-demo-banner">
+          <p className="text-[14px] font-bold text-cobalt">
+            {inv.status === "Completed" ? `Invoice #${inv.id} is fully paid out.` : `Invoice #${inv.id} was refunded.`}
+          </p>
+          <p className="mt-1 text-[13px] text-ink-soft">
+            {mode === "plain"
+              ? "Someone already approved every milestone here. Open a fresh 25 EUR invoice, already paid into escrow, and approve its payouts yourself."
+              : "No milestone is left to release. Create a fresh 25 EUR invoice funded by the demo payer passkey (deposit_for_invoice, fee-bumped) and release it yourself."}
+          </p>
+          <Button variant="cobalt" className="mt-3" onClick={openFresh} busy={busy === "fresh"} disabled={busy !== null} testId="open-fresh-demo">
+            Open a fresh live demo invoice -&gt;
+          </Button>
+        </div>
+      )}
       <article className="overflow-hidden rounded-xl border border-line bg-white shadow-sm" data-testid="checkout-view">
         <div className="border-b border-line px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">

@@ -12,17 +12,28 @@ import { InvoiceTab } from "./tabs/InvoiceTab";
 import { PasskeyTab } from "./tabs/PasskeyTab";
 import { ProofsTab } from "./tabs/ProofsTab";
 import { useMode } from "./mode";
+import { initTelegramMiniApp } from "./telegramWebApp";
 import { loadWallet, type WalletRecord } from "./wallet";
 
 const TABS = ["passkey", "invoice", "escrow", "proofs"] as const;
 
 type TabId = (typeof TABS)[number];
 
+/** `?tab=passkey|invoice|escrow|audit` (`proofs` also accepted) picks the first tab. */
+const TAB_ALIASES: Record<string, TabId> = { passkey: "passkey", invoice: "invoice", escrow: "escrow", audit: "proofs", proofs: "proofs" };
+
+function initialTab(search: string): TabId {
+  return TAB_ALIASES[new URLSearchParams(search).get("tab")?.toLowerCase() ?? ""] ?? "passkey";
+}
+
+// Runs once, before the first render, so the header already knows it is inside Telegram.
+initTelegramMiniApp();
+
 export function App() {
   const { copy } = useMode();
   const [state, setState] = useState<AppState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabId>("passkey");
+  const [tab, setTab] = useState<TabId>(() => initialTab(window.location.search));
   const [wallet, setWallet] = useState<WalletRecord | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<number | null>(null);
 
@@ -77,7 +88,7 @@ export function App() {
       <Telemetry state={state} error={stateError} />
 
       <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pb-16`}>
-        <section className="pt-10 pb-6">
+        <section className="pt-10 pb-6" data-tg-hero>
           <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-cobalt">{copy.eyebrow}</p>
           <h1 className="mt-2 max-w-[880px] text-[28px] leading-[1.15] font-bold tracking-tight text-ink sm:text-[38px] sm:leading-[1.12]" data-testid="hero-title">
             {copy.heroTitle}

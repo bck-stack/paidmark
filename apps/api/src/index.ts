@@ -38,13 +38,13 @@ async function main(): Promise<void> {
   const app = createApp(service, {
     webDist: process.env.WAYBILL_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
     recoveryHtml: process.env.WAYBILL_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "waybill-refund-exit.html"),
-    telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret },
+    telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret, publicOrigin: telegram.publicOrigin },
     stateCache,
     webhooks: webhooks.hub,
     proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
   });
   console.log(
-    `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}`,
+    `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}, Mini App origin ${telegram.publicOrigin ?? "from each request"}`,
   );
   // PORT=0 picks a free ephemeral port; the log line reports the real one.
   const port = Number(process.env.PORT ?? 8788);

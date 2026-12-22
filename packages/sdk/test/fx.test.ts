@@ -142,7 +142,8 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 26 codes", () => {
-    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(26);
+  it("covers all 27 codes, including FuturePriceTimestamp (#27)", () => {
+    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(27);
+    expect(WAYBILL_ERRORS[27]?.name).toBe("FuturePriceTimestamp");
   });
 });

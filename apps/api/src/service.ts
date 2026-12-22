@@ -19,11 +19,14 @@ import {
   taxSplitSummary,
   verifyHeartbeatRun,
   type HeartbeatRun,
+  Asset,
   CURRENCY_SYMBOL,
+  Horizon,
   Keypair,
   Operation,
   StrKey,
   TESTNET,
+  TESTNET_USDC_ISSUER,
   TransactionBuilder,
   WaybillContractError,
   WaybillStellar,
@@ -53,6 +56,7 @@ import {
   type InvoiceJson,
   type InvokeResult,
   type AuthSigner,
+  type DelegatesAuthSigner,
   type MilestoneReceiptJson,
   type PasskeyAuthSigner,
   type PendingInvocation,
@@ -60,17 +64,26 @@ import {
   type WebAuthnSigDataJson,
   type xdr,
 } from "@waybill/sdk";
+import { recoveryCodeFor, verifyRecoveryCode } from "./guardian.js";
+import { findInvoiceTransfers } from "./transfers.js";
+import { amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
   HttpError,
   type ApiService,
+  type CancelResult,
   type CreateInvoiceInput,
+  type DeployPasskeyInput,
+  type DeployPasskeyResult,
   type HealthInfo,
   type InvoiceDetail,
   type InvoiceView,
+  type PasskeyAccountInfo,
   type PrepareInfo,
   type ReceiptInfo,
   type ReconcileInput,
   type ReconcileResult,
+  type RotatePasskeyInput,
+  type RotatePasskeyResult,
   type SelfTestCheck,
   type SelfTestResult,
   type StateInfo,
@@ -359,19 +372,100 @@ export class LiveService implements ApiService {
     return pay === "XLM" ? this.d.references.nativeXlmSac : this.d.references.usdcSac;
   }
 
-  /** Makes sure `holder` can cover `amount` of the invoice's settlement asset. */
+  /**
+   * Makes sure `holder` can cover `amount` of the invoice's settlement
+   * asset. XLM comes from the sponsor; USDC is bought by the sponsor on the
+   * Testnet SDEX (up to 25 USDC per funding) and sent with a SAC transfer.
+   */
   private async ensureSettlementFunds(holder: string, inv: InvoiceView, amount: bigint): Promise<string | null> {
     const bal = await this.chain.tokenBalance(inv.pay_token, holder);
     if (bal >= amount) return null;
+    if (inv.pay_symbol === "USDC" && inv.pay_token === this.d.references.usdcSac) {
+      return this.sendDemoUsdc(holder, amount - bal);
+    }
     if (inv.pay_symbol !== "XLM") {
-      throw new HttpError(
-        409,
-        `payer holds ${bal} USDC stroops but needs ${amount}; the Testnet demo can only top up XLM. Fund the passkey account with Testnet USDC first.`,
-        "InsufficientUsdc",
-      );
+      throw new HttpError(409, `payer holds ${bal} ${inv.pay_symbol} stroops but needs ${amount}; the Testnet demo can only top up XLM and USDC`, "InsufficientFunds");
     }
     const need = amount - bal + toE7("5");
     return this.topUp(holder, need);
+  }
+
+  private horizon(): Horizon.Server {
+    return new Horizon.Server(this.d.horizonUrl);
+  }
+
+  /** The sponsor's classic USDC trustline balance in stroops, or null without a trustline. */
+  private async sponsorUsdcLine(): Promise<bigint | null> {
+    const acct = await this.horizon().loadAccount(this.sponsor.publicKey());
+    const line = acct.balances.find(
+      (b) => "asset_code" in b && b.asset_code === "USDC" && "asset_issuer" in b && b.asset_issuer === TESTNET_USDC_ISSUER,
+    );
+    return line ? amountToStroops(line.balance) : null;
+  }
+
+  /** Signs and submits a classic sponsor-sourced transaction under the relayer lock. */
+  private async submitSponsorClassic(build: (b: TransactionBuilder) => TransactionBuilder): Promise<string> {
+    return this.lock.run(async () => {
+      const acct = await this.horizon().loadAccount(this.sponsor.publicKey());
+      const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
+      tx.sign(this.sponsor);
+      const res = await this.horizon().submitTransaction(tx);
+      return res.hash;
+    });
+  }
+
+  /**
+   * Live Testnet USDC for a `C...` payer: the sponsor opens its USDC
+   * trustline if needed, buys the shortfall plus a 0.5 USDC buffer on the
+   * SDEX (XLM to USDC, `pathPaymentStrictReceive` with a bounded `sendMax`,
+   * capped at 25 USDC), then sends exactly `need` USDC to the payer through
+   * the USDC SAC (contract accounts need no trustline).
+   */
+  private async sendDemoUsdc(holder: string, need: bigint): Promise<string> {
+    const usdc = new Asset("USDC", TESTNET_USDC_ISSUER);
+    let held = await this.sponsorUsdcLine();
+    // Validates the 25 USDC cap before any transaction is sent.
+    planUsdcPurchase(need, held ?? 0n);
+    if (held === null) {
+      const hash = await this.submitSponsorClassic((b) => b.addOperation(Operation.changeTrust({ asset: usdc })));
+      this.log(`sponsor opened a Testnet USDC trustline (${hash})`);
+      held = 0n;
+    }
+    const buy = planUsdcPurchase(need, held);
+    if (buy > 0n) {
+      const destAmount = stroopsToAmount(buy);
+      const q = new URLSearchParams({
+        source_assets: "native",
+        destination_asset_type: "credit_alphanum4",
+        destination_asset_code: "USDC",
+        destination_asset_issuer: TESTNET_USDC_ISSUER,
+        destination_amount: destAmount,
+      });
+      const res = await fetch(`${this.d.horizonUrl}/paths/strict-receive?${q}`);
+      if (!res.ok) throw new HttpError(502, `Horizon path search failed with HTTP ${res.status}`, "SdexNoPath");
+      const body = (await res.json()) as { _embedded?: { records?: StrictReceivePath[] } };
+      const best = cheapestXlmPath(body._embedded?.records ?? []);
+      if (!best) throw new HttpError(502, `no XLM to USDC path on the Testnet SDEX for ${destAmount} USDC`, "SdexNoPath");
+      const sendMax = boundedSendMax(best.source_amount);
+      await this.ensureSponsorXlm(toE7(sendMax));
+      const path = best.path.map((p) => (p.asset_type === "native" ? Asset.native() : new Asset(p.asset_code!, p.asset_issuer!)));
+      const hash = await this.submitSponsorClassic((b) =>
+        b.addOperation(
+          Operation.pathPaymentStrictReceive({
+            sendAsset: Asset.native(),
+            sendMax,
+            destination: this.sponsor.publicKey(),
+            destAsset: usdc,
+            destAmount,
+            path,
+          }),
+        ),
+      );
+      this.log(`sponsor bought ${destAmount} Testnet USDC on the SDEX for at most ${sendMax} XLM (${hash})`);
+    }
+    const r = await this.lock.run(() => this.chain.transfer(this.d.references.usdcSac, this.sponsor, holder, need));
+    this.log(`sent ${stroopsToAmount(need)} Testnet USDC to ${holder} (${r.hash})`);
+    return r.hash;
   }
 
   private purgePending(): void {
@@ -450,6 +544,7 @@ export class LiveService implements ApiService {
       },
       demoPayer: { account: this.demo?.account ?? null, xlmBalanceStroops: demoBal },
       externalWallet: { account: this.external.publicKey() },
+      apiCreator: this.channel.publicKey(),
       deployment: {
         deployedAt,
         deployer,
@@ -493,20 +588,33 @@ export class LiveService implements ApiService {
     return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } } };
   }
 
-  async deployPasskey(input: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; rpId?: string }) {
+  /** The API sponsor's Ed25519 seed keys the guardian recovery codes. */
+  private recoveryCode(accountId: string): string {
+    return recoveryCodeFor(this.sponsor.rawSecretKey(), accountId);
+  }
+
+  async deployPasskey(input: DeployPasskeyInput): Promise<DeployPasskeyResult> {
     const credentialId = hexToBytes(input.credentialIdHex);
     const publicKey = hexToBytes(input.publicKeyHex65);
     const pinned = input.rpId ? await rpIdHash(input.rpId) : null;
     const rpIdHashHex = pinned ? bytesToHex(pinned) : null;
+    const sponsorPub = this.sponsor.publicKey();
+    const guardian = input.guardian ?? (input.enableGuardian ? sponsorPub : null);
     const factory = this.d.contracts.accountFactory.contractId;
     const existing = (
       await this.chain.read<string | null>(factory, "get_account", [scv.bytes(credentialId), scv.bytes(publicKey)])
     ).value;
     if (existing) {
+      const info = await this.getPasskey(existing);
+      // Credential ids and public keys are public on-chain, so a recovery
+      // code is never handed out for an account this call did not create.
       return {
         accountAddress: existing,
         alreadyExisted: true,
-        rpIdHashHex,
+        rpIdHashHex: info.rpIdHashHex,
+        guardian: info.guardian,
+        guardianIsApiSponsor: info.guardianIsApiSponsor,
+        recoveryCode: null,
         tx: null,
         txHash: null,
         feeSponsoredStroops: null,
@@ -517,17 +625,21 @@ export class LiveService implements ApiService {
     const r = await this.relay(factory, "deploy_passkey_account", [
       scv.bytes(credentialId),
       scv.bytes(publicKey),
-      scv.option(null),
+      scv.option(guardian ? scv.address(guardian) : null),
       scv.option(pinned ? scv.bytes(pinned) : null),
     ]);
     const accountAddress = r.returnValue as string;
     let fundingTxHash: string | null = null;
     if (input.fundTestXlm) fundingTxHash = await this.topUp(accountAddress, toE7(PASSKEY_FUND_XLM));
     this.stateCache = null;
+    const managed = guardian === sponsorPub;
     return {
       accountAddress,
       alreadyExisted: false,
       rpIdHashHex,
+      guardian,
+      guardianIsApiSponsor: managed,
+      recoveryCode: managed ? this.recoveryCode(accountAddress) : null,
       tx: txInfo(r),
       txHash: r.hash,
       feeSponsoredStroops: r.feeChargedStroops,
@@ -536,6 +648,91 @@ export class LiveService implements ApiService {
     };
   }
 
+  async getPasskey(accountId: string): Promise<PasskeyAccountInfo> {
+    let signer: {
+      credential_id: string;
+      public_key: string;
+      rp_id_hash: string | null;
+      guardian: string | null;
+      auth_count: number;
+      rotation_count: number;
+      created_ledger: number;
+    };
+    try {
+      signer = (await this.chain.read<typeof signer>(accountId, "get_signer")).value;
+    } catch (e) {
+      throw new HttpError(404, `${accountId} is not a deployed waybill-passkey-account (${contractErrorName(e)})`, "PasskeyAccountNotFound");
+    }
+    return {
+      accountId,
+      credentialIdHex: signer.credential_id,
+      publicKeyHex: signer.public_key,
+      rpIdHashHex: signer.rp_id_hash ?? null,
+      guardian: signer.guardian ?? null,
+      guardianIsApiSponsor: signer.guardian === this.sponsor.publicKey(),
+      authCount: Number(signer.auth_count),
+      rotationCount: Number(signer.rotation_count),
+      createdLedger: Number(signer.created_ledger),
+    };
+  }
+
+  /**
+   * CAP-71 guardian recovery: replaces a lost passkey on the same `C...`
+   * account. The account's own signature stays void; the API sponsor signs
+   * the auth entry as the registered delegate, and the account's
+   * `__check_auth` only accepts that for `rotate_passkey`. Relayer-sourced
+   * and fee-bumped by the sponsor, so the user pays 0 XLM.
+   */
+  async rotatePasskey(input: RotatePasskeyInput): Promise<RotatePasskeyResult> {
+    const info = await this.getPasskey(input.accountId);
+    if (!info.guardian) {
+      throw new HttpError(409, `${input.accountId} has no recovery guardian; only its current passkey can rotate it`, "NoGuardian");
+    }
+    if (!info.guardianIsApiSponsor) {
+      throw new HttpError(403, `${input.accountId} is guarded by ${info.guardian}, not by this API's sponsor; that guardian must sign the rotation`, "GuardianNotManaged");
+    }
+    if (!verifyRecoveryCode(this.sponsor.rawSecretKey(), input.accountId, input.recoveryCode)) {
+      throw new HttpError(403, "recovery code does not match this account", "InvalidRecoveryCode");
+    }
+    if (input.newRpId && info.rpIdHashHex) {
+      const want = bytesToHex(await rpIdHash(input.newRpId));
+      if (want !== info.rpIdHashHex.toLowerCase()) {
+        throw new HttpError(400, `the account is pinned to another RP ID than ${input.newRpId}; the replacement passkey must belong to the same relying party`, "RpIdMismatch");
+      }
+    }
+    const newCredentialId = input.newCredentialId.toLowerCase();
+    const newPublicKey = input.newPublicKey.toLowerCase();
+    if (newPublicKey === info.publicKeyHex.toLowerCase()) {
+      throw new HttpError(400, "the replacement public key equals the current one", "SameKey");
+    }
+    const guardianSigner: DelegatesAuthSigner = { kind: "delegates", delegates: [this.sponsor] };
+    let r: InvokeResult;
+    try {
+      r = await this.relay(
+        input.accountId,
+        "rotate_passkey",
+        [scv.bytes(hexToBytes(newCredentialId)), scv.bytes(hexToBytes(newPublicKey))],
+        { [input.accountId]: guardianSigner },
+      );
+    } catch (e) {
+      throw new HttpError(422, `guardian rotate_passkey was rejected: ${contractErrorName(e)}`, "RotationFailed");
+    }
+    const after = r.returnValue as { rotation_count?: number } | null;
+    this.log(`CAP-71 guardian rotated the passkey of ${input.accountId} (${r.hash})`);
+    return {
+      txHash: r.hash,
+      explorerUrl: r.explorerUrl,
+      accountId: input.accountId,
+      newCredentialId,
+      oldCredentialId: info.credentialIdHex,
+      newPublicKey,
+      guardian: info.guardian,
+      rotationCount: Number(after?.rotation_count ?? info.rotationCount + 1),
+      cpuInstructions: r.cpuInstructions,
+      feeBumped: r.feeBumped,
+      tx: txInfo(r),
+    };
+  }
   async verifyPasskey(input: { accountAddress?: string; publicKeyHex65?: string; rpId?: string; challengeHex32: string } & WebAuthnSigDataJson) {
     const sig = sigDataFromJson(input);
     const challenge = hexToBytes(input.challengeHex32);
@@ -716,8 +913,11 @@ export class LiveService implements ApiService {
    * Memo-less external wallet funding: a plain SAC transfer to the invoice's
    * `W...` address, locked into the invoice by
    * `reconcile_direct_muxed_deposit`. Permissionless when the invoice has a
-   * bound payer. Without one, the payer must authorize, which this API can
-   * only do for its own server-held external wallet.
+   * bound payer (a refund can only reach that payer). Without one, the
+   * contract requires the invoice creator's authorization, so this API only
+   * reconciles unbound invoices it created (its relayer channel is the
+   * creator), and only binds a payer whose transfer events to the `W...`
+   * address it has found on-chain.
    */
   async reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult> {
     const inv = await this.readInvoice(id);
@@ -734,21 +934,21 @@ export class LiveService implements ApiService {
     if (input.mode === "simulate-external" && payer !== extPub) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${payer}; only that wallet can send its deposit`, "Unauthorized");
     }
-    if (!inv.payer && payer !== extPub) {
+    if (!inv.payer && inv.creator !== this.channel.publicKey()) {
       throw new HttpError(
-        409,
-        `invoice ${id} has no bound payer, so ${payer} must sign reconcile_direct_muxed_deposit itself (stellar contract invoke --id ${this.escrowId()} --source-account <payer> -- reconcile_direct_muxed_deposit --invoice_id ${id} --payer ${payer})`,
-        "PayerSignatureRequired",
+        403,
+        `invoice ${id} has no bound payer, so only its creator ${inv.creator} can bind one: reconcile_direct_muxed_deposit needs the creator's signature (stellar contract invoke --id ${this.escrowId()} --source-account <creator> -- reconcile_direct_muxed_deposit --invoice_id ${id} --payer ${payer})`,
+        "CreatorSignatureRequired",
       );
     }
-    const signers: Record<string, AuthSigner> = inv.payer ? {} : { [extPub]: this.external };
+    // Unbound: the creator authorizes, and the creator is this API's relayer
+    // channel, which is also the transaction source (source-account auth).
     const args = [scv.u64(id), scv.address(payer)];
     const simulate = () =>
       this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", args).then(
         () => null,
         (e: unknown) => contractErrorName(e),
       );
-
     let transfer: ReconcileResult["transfer"] = null;
     if (input.mode === "simulate-external") {
       if (inv.pay_symbol !== "XLM") {
@@ -776,6 +976,31 @@ export class LiveService implements ApiService {
       }
     }
 
+    if (!inv.payer && input.mode === "already-sent") {
+      // The creator's duty before binding: the claimed payer must really
+      // have sent at least the live quote to this invoice's W... address.
+      const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
+      let found: { totalStroops: bigint; txHashes: string[] };
+      try {
+        found = await findInvoiceTransfers(this.chain, {
+          token: inv.pay_token,
+          from: payer,
+          escrow: this.escrowId(),
+          invoiceId: id,
+          startLedger: inv.created_ledger,
+        });
+      } catch (e) {
+        throw new HttpError(502, `could not read transfer events to verify the payer: ${errorMessage(e)}`, "UpstreamError");
+      }
+      if (found.totalStroops < live) {
+        throw new HttpError(
+          403,
+          `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the creator only binds the payer that actually sent the deposit`,
+          "PayerNotVerified",
+        );
+      }
+    }
+
     const rejected = await simulate();
     if (rejected) {
       const hint =
@@ -786,6 +1011,9 @@ export class LiveService implements ApiService {
             : "";
       throw new HttpError(422, `reconcile_direct_muxed_deposit rejected in simulation: ${rejected}${hint}`, rejected);
     }
+    // The server-held external wallet also signs when it is the payer, which
+    // is harmless when the contract does not ask for it.
+    const signers: Record<string, AuthSigner> = payer === extPub ? { [extPub]: this.external } : {};
     const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", args, signers);
     const after = r.returnValue as InvoiceJson;
     if (!transfer) this.noteTx(id, "funding", r.hash);
@@ -805,7 +1033,7 @@ export class LiveService implements ApiService {
   }
 
   async refund(id: number, execute: boolean) {
-    const inv = await this.readInvoice(id);
+    await this.readInvoice(id);
     let simulated: { ok: boolean; result: string };
     try {
       const r = await this.chain.read<string>(this.escrowId(), "refund_expired", [scv.u64(id)]);
@@ -814,14 +1042,27 @@ export class LiveService implements ApiService {
       simulated = { ok: false, result: `refund_expired rejected: ${contractErrorName(e)}` };
     }
     if (!execute) return { simulated, executed: null };
+    const c = await this.cancel(id);
+    return { simulated, executed: { txHash: c.txHash, tx: c.tx, refundedStroops: c.refundedStroops } };
+  }
+
+  /**
+   * Creator-authorized `cancel_invoice`: any Draft, Funded or
+   * PartiallyReleased invoice created through this API. Unreleased escrow
+   * goes back to the bound payer and the invoice becomes Refunded.
+   */
+  async cancel(id: number): Promise<CancelResult> {
+    const inv = await this.readInvoice(id);
+    if (inv.status === "Completed" || inv.status === "Refunded") {
+      throw new HttpError(409, `invoice ${id} is ${inv.status}; only open invoices can be cancelled`, "InvalidInvoiceState");
+    }
     if (inv.creator !== this.channel.publicKey()) {
-      throw new HttpError(409, "only invoices created through this API can be cancelled by it", "Unauthorized");
+      throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can cancel it`, "Unauthorized");
     }
     const r = await this.relay(this.escrowId(), "cancel_invoice", [scv.u64(id)]);
     this.stateCache = null;
-    return { simulated, executed: { txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue) } };
+    return { invoiceId: id, txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue ?? "0"), payer: inv.payer, status: "Refunded" };
   }
-
   /**
    * Canonical receipt of a funded invoice and its SHA-256 fingerprint. The
    * fingerprint covers on-chain data only (invoice, receipts, splits and the

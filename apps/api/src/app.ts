@@ -50,6 +50,18 @@ export const schemas = {
     publicKeyHex65: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)"),
     fundTestXlm: z.boolean().default(true),
     rpId: rpId.optional(),
+    /** Attach the API sponsor as the CAP-71 recovery guardian. */
+    enableGuardian: z.boolean().optional(),
+    /** Explicit CAP-71 recovery guardian. */
+    guardian: address.optional(),
+  }),
+  passkeyAccount: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+  rotatePasskey: z.object({
+    accountId: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+    newCredentialId: hex().refine((s) => s.length >= 2 && s.length <= 2046, "must be 1 to 1023 bytes"),
+    newPublicKey: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)"),
+    newRpId: rpId.optional(),
+    recoveryCode: z.string().trim().regex(/^[0-9a-fA-F]{32}$/, "must be the 32-character recovery code"),
   }),
   verifyPasskey: z
     .object({
@@ -161,6 +173,16 @@ export interface AppOptions {
   proofs?: DiscoveryProof[];
 }
 
+const CSP_BASE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; base-uri 'self'";
+/** API, discovery and error responses: never framed. */
+export const API_CSP = `${CSP_BASE}; frame-ancestors 'none'`;
+/**
+ * SPA pages: may be framed by Telegram Web so the Waybill Mini App opens
+ * inside web.telegram.org. Mobile and desktop Telegram clients load the page
+ * in their own webview and are not affected by `frame-ancestors`.
+ */
+export const SPA_CSP = `${CSP_BASE}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();
   app.disable("x-powered-by");
@@ -169,10 +191,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader(
-      "Content-Security-Policy",
-      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
-    );
+    res.setHeader("Content-Security-Policy", API_CSP);
     next();
   });
   app.use(express.json({ limit: "32kb" }));
@@ -268,6 +287,18 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const input = schemas.deployPasskey.parse(req.body);
       return mutate(() => service.deployPasskey(input));
     }),
+  );
+  app.post(
+    "/api/passkey/rotate",
+    writes,
+    wrap(async (req) => {
+      const input = schemas.rotatePasskey.parse(req.body);
+      return mutate(() => service.rotatePasskey(input));
+    }),
+  );
+  app.get(
+    "/api/passkey/:accountId",
+    wrap(async (req) => service.getPasskey(schemas.passkeyAccount.parse(req.params.accountId))),
   );
   app.post(
     "/api/passkey/verify",
@@ -381,6 +412,23 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }),
   );
   app.post(
+    "/api/invoices/:id/cancel",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      return mutate(
+        () => service.cancel(id),
+        (r) =>
+          emit({
+            eventType: "invoice.refunded",
+            invoiceId: id,
+            summary: `Invoice #${id} cancelled by its creator: ${fromE7(r.refundedStroops)} returned to the payer`,
+            data: { refundedAmount: fromE7(r.refundedStroops), payer: r.payer, txHash: r.txHash, method: "cancel_invoice" },
+          }),
+      );
+    }),
+  );
+  app.post(
     "/api/invoices/:id/reconcile",
     writes,
     wrap(async (req) => {
@@ -439,12 +487,18 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
 
   // Telegram updates all arrive from Telegram's own IPs, so the bot gets its
   // own, larger per-IP window instead of sharing the write limiter.
+  // Mini App buttons point at `opts.telegram.publicOrigin`, or else at the
+  // origin the webhook request arrived on (https behind Render's proxy).
   const telegram = new TelegramBot(service, opts.telegram ?? {});
   app.post(
     "/api/telegram/webhook",
     rateLimit(opts.telegramLimitPerMinute ?? 120, 60_000),
-    wrap(async (req) => telegram.handleWebhook(req.get(TELEGRAM_SECRET_HEADER), req.body)),
+    wrap(async (req) => telegram.handleWebhook(req.get(TELEGRAM_SECRET_HEADER), req.body, requestOrigin(req))),
   );
+  app.get("/api/telegram/status", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(telegram.status(requestOrigin(req)));
+  });
 
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "not found" });
@@ -469,6 +523,16 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
 
   if (opts.webDist && existsSync(join(opts.webDist, "index.html"))) {
     const dist = opts.webDist;
+    // Only the SPA may be framed (by Telegram Web). `/api`, `/recovery` and
+    // the discovery files are answered above and keep `X-Frame-Options: DENY`
+    // and `frame-ancestors 'none'`.
+    app.use((req, res, next) => {
+      if (req.method === "GET" || req.method === "HEAD") {
+        res.removeHeader("X-Frame-Options");
+        res.setHeader("Content-Security-Policy", SPA_CSP);
+      }
+      next();
+    });
     app.use(express.static(dist, { index: "index.html", maxAge: "1h" }));
     app.get(/^\/(?!api\/).*/, (_req, res) => {
       res.sendFile(join(dist, "index.html"));

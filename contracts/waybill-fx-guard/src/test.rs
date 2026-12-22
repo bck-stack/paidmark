@@ -116,6 +116,39 @@ fn price_at_staleness_boundary_is_accepted() {
 }
 
 #[test]
+fn future_dated_price_beyond_skew_is_rejected() {
+    let s = setup();
+    s.oracle
+        .set_price(&symbol_short!("XLM"), &price14(3_000), &(NOW + 61));
+    assert_eq!(
+        s.guard.try_get_usd_price(&symbol_short!("XLM")),
+        Err(Ok(WaybillError::FuturePriceTimestamp))
+    );
+    assert_eq!(
+        s.guard
+            .try_quote_settlement(&symbol_short!("EURC"), &100, &symbol_short!("XLM")),
+        Err(Ok(WaybillError::FuturePriceTimestamp))
+    );
+    assert!(s.guard.health().stale);
+}
+
+#[test]
+fn future_dated_price_within_skew_is_accepted() {
+    let s = setup();
+    s.oracle
+        .set_price(&symbol_short!("XLM"), &price14(3_000), &(NOW + 30));
+    assert_eq!(
+        s.guard.get_usd_price(&symbol_short!("XLM")).timestamp,
+        NOW + 30
+    );
+    assert!(s
+        .guard
+        .try_quote_settlement(&symbol_short!("EURC"), &100, &symbol_short!("XLM"))
+        .is_ok());
+    assert!(!s.guard.health().stale);
+}
+
+#[test]
 fn usdc_depeg_is_rejected() {
     let s = setup();
     s.oracle

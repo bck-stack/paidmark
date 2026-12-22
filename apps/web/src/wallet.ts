@@ -31,6 +31,14 @@ export interface WalletMeta {
   feeSponsoredStroops: number | null;
   /** SHA-256 of the RP ID the on-chain account is pinned to (null or absent: not pinned). */
   rpIdHashHex?: string | null;
+  /** CAP-71 recovery guardian registered on the account (null or absent: none). */
+  guardian?: string | null;
+  /** Recovery code for `POST /api/passkey/rotate`; keep a copy outside this browser. */
+  recoveryCode?: string | null;
+  /** Number of guardian rotations applied to this account. */
+  rotationCount?: number;
+  /** Last guardian rotation transaction. */
+  lastRotationTxHash?: string | null;
 }
 
 interface WalletRecord {
@@ -111,6 +119,25 @@ export function toMeta(p: NewPasskey, accountAddress: string, extra: Partial<Wal
     fundingTxHash: null,
     feeSponsoredStroops: null,
     ...extra,
+  };
+}
+
+/**
+ * The wallet after a CAP-71 guardian rotation: same `C...` account, new
+ * passkey. Recovery metadata (guardian, code, RP ID pin) carries over.
+ */
+export function rotatedWallet(prev: WalletRecord, next: NewPasskey, rotation: { txHash: string; rotationCount: number }): WalletRecord {
+  return {
+    meta: {
+      ...prev.meta,
+      kind: next.kind,
+      credentialIdHex: bytesToHex(next.credentialId),
+      publicKeyHex: bytesToHex(next.publicKey),
+      rpId: next.rpId,
+      rotationCount: rotation.rotationCount,
+      lastRotationTxHash: rotation.txHash,
+    },
+    privateKey: next.privateKey,
   };
 }
 

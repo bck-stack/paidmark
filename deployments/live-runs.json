@@ -2,41 +2,41 @@
   "project": "waybill",
   "network": "testnet",
   "description": "Live read-only Testnet heartbeat runs (0 XLM each) written by scripts/run-live-heartbeat.mjs. Each run's fingerprint is SHA-256 over the canonical JSON (sorted keys, no whitespace) of the run without its fingerprint field; the file fingerprint covers the runs array.",
-  "escrowContractId": "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2",
-  "fingerprint": "32495eae363e8b78db59ddf32b63c5428450a9c4dc638dd052be0f93854208d8",
-  "updatedAt": "2026-12-22T18:31:34.815Z",
+  "escrowContractId": "CBXDC47VKLWXTPMCINIXZNGHK6FMZZ66PKJCLRDJDBC5KVORWMZ76XV5",
+  "fingerprint": "9cbdef1c57256698ac536d10f16f9217a14c33b276b518de09e874d426f9c487",
+  "updatedAt": "2026-12-22T21:43:31.362Z",
   "runs": [
     {
       "version": "waybill-heartbeat-v1",
       "run": 1,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:10.680Z",
-      "ledger": 6388098,
+      "startedAt": "2026-12-22T21:42:12.819Z",
+      "ledger": 6390414,
       "protocolVersion": 30,
-      "elapsedMs": 749,
+      "elapsedMs": 615,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -57,88 +57,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "de0631fe77fa1a9cd765b9c63d163926ebe539570cc40ab2491ab7242c52c04a"
+        "cpuInstructions": 3754547,
+        "challengeHex": "e5ff28e6b916f8af9b6bca9783c4440ed35e2ffde2af2fe3418ab327f4214f00"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 455
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 325
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 455
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 325
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 471
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 286
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 439
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 302
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 450
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 439
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 452
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 298
         }
       ],
-      "fingerprint": "f738c66e9c13292d9da1f62e691aba682e5c7a4f7270c36af9c7c6be7681a8a1"
+      "fingerprint": "391c706cd80e2d9af3ea6a69ad2bc832a0e4ccf3682cbfc60eee08b068ad9383"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 2,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:16.443Z",
-      "ledger": 6388099,
+      "startedAt": "2026-12-22T21:42:18.445Z",
+      "ledger": 6390415,
       "protocolVersion": 30,
-      "elapsedMs": 568,
+      "elapsedMs": 480,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -159,88 +159,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "f48f39757afac2986ec5190323ab70744e73531abdbfcf0dbb1367ff2941821f"
+        "cpuInstructions": 3754547,
+        "challengeHex": "10f24a233a58fa74aea3145ed25bb6badc5a261e693c9d8fbdb50161eace3ef7"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 341
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 235
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 341
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 235
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 335
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 217
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 308
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 237
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 335
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 229
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 333
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 233
         }
       ],
-      "fingerprint": "a27be1868105fdef3184d1f7fdf29e2cc947c1c069771b1f1747b079190c1587"
+      "fingerprint": "656c5b064039bb3cf9a7106c9c806ba4a8d058b377f75434a537adae740d64de"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 3,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:22.014Z",
-      "ledger": 6388101,
+      "startedAt": "2026-12-22T21:42:23.938Z",
+      "ledger": 6390417,
       "protocolVersion": 30,
-      "elapsedMs": 2629,
+      "elapsedMs": 504,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -261,88 +261,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "7628b724f53109948f68ac40bce56a6592c8913818a98c371282d0ba04837e38"
+        "cpuInstructions": 3754547,
+        "challengeHex": "333bc486d757aed344817ee28bdcc8482a35230ca5f7b580e3e7832c70cc6cf9"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 2401
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 264
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 2401
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 264
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 2372
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 247
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 2398
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 252
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 2363
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 245
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 2371
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 245
         }
       ],
-      "fingerprint": "f16bf355a66028b6fd2ee46148138052a21f629c451807ca642c5d256ee98744"
+      "fingerprint": "700d3509c30d64c36632cec5f4481e069b4ce56f5b61ff7f0dbcce9e7a5ca372"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 4,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:29.655Z",
-      "ledger": 6388103,
+      "startedAt": "2026-12-22T21:42:29.460Z",
+      "ledger": 6390418,
       "protocolVersion": 30,
-      "elapsedMs": 6114,
+      "elapsedMs": 600,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -363,88 +363,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "8bcbdd0e7b578f903028b62058a637bfa8e368c428fd3ef5c9b1213285a83c17"
+        "cpuInstructions": 3754547,
+        "challengeHex": "d1e8c836e4aa5b0fc1af24f5d91230e0006c5af25c69fc7f52a392c208a71288"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 5651
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 234
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 5651
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 234
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 4810
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 222
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 4915
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 230
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 4872
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 221
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 4986
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 216
         }
       ],
-      "fingerprint": "7ab4d03904e94958e7e3e30d90452f356ade1bc2085a6a92f4fae60ee1c3e70c"
+      "fingerprint": "4a72e0bad3996542bb0b1d25a836b0d842069f4e66c912b8d5dc8b2aed46bbfc"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 5,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:40.771Z",
-      "ledger": 6388105,
+      "startedAt": "2026-12-22T21:42:35.077Z",
+      "ledger": 6390419,
       "protocolVersion": 30,
-      "elapsedMs": 7050,
+      "elapsedMs": 753,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -465,88 +465,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "74ef2c1c93cf791ee84a22168a45cff1204721d9cd43441e474091d24cd9f0eb"
+        "cpuInstructions": 3754547,
+        "challengeHex": "841cd4c59069d4382adbd851297079bd3f1263272de46a3ba7698e73ee7f3cb2"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 6744
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 566
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 6744
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 566
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 6758
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 559
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 6760
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 561
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 6760
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 447
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 6779
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 557
         }
       ],
-      "fingerprint": "941de73dfbc35887f4e58536312ab184a3e65b4fc02ddf33b0daf9d722cb3e23"
+      "fingerprint": "0e7df1872eb06c1aa5c8c0db2da1ed15fdf496cf5e4981eafc66ddcc8601d804"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 6,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:29:52.839Z",
-      "ledger": 6388108,
+      "startedAt": "2026-12-22T21:42:40.863Z",
+      "ledger": 6390420,
       "protocolVersion": 30,
-      "elapsedMs": 7828,
+      "elapsedMs": 710,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -567,88 +567,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "752e6e5c5bc7f4e99fbd1dae66f0cbdd89c94547738b157b274c4df0ebc9e559"
+        "cpuInstructions": 3754547,
+        "challengeHex": "6320f475944511a95f07852c587455fd6b87a3d2acd75d64701f6adb7e3589c7"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 7583
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 317
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 7583
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 317
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 7580
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 268
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 7579
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 299
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 7577
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 308
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 7576
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 307
         }
       ],
-      "fingerprint": "bab8886c0e7a1cc6aa8ea3a07ea9596a87855911733053a723f7801bcb650ff9"
+      "fingerprint": "c509442013ca88b8e8c38f3f0778ade1103421bcf5312e63b4d595ca10d1490d"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 7,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:05.676Z",
-      "ledger": 6388110,
+      "startedAt": "2026-12-22T21:42:46.621Z",
+      "ledger": 6390421,
       "protocolVersion": 30,
-      "elapsedMs": 7029,
+      "elapsedMs": 498,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -669,88 +669,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "c1055916a6ac131eee97bfaf86babba6d0fe83b029bf803e8d35c7d849c2d0da"
+        "cpuInstructions": 3754547,
+        "challengeHex": "4aeb3195481ebc1b46976651f5d01773317a05f5b852a06102f091d0ad6a3b94"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 6782
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 278
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 6782
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 278
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 6806
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 290
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 6808
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 226
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 6805
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 231
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 6806
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 233
         }
       ],
-      "fingerprint": "2629c96c5b97bc457375eeaa919f64c0600bcd6b2ce9291567f07cc4f31b2253"
+      "fingerprint": "deabab368814edac1c73da9740e3fa4a0b8bcd3493914bd44547c90dae26ec1d"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 8,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:17.722Z",
-      "ledger": 6388112,
+      "startedAt": "2026-12-22T21:42:52.135Z",
+      "ledger": 6390422,
       "protocolVersion": 30,
-      "elapsedMs": 5950,
+      "elapsedMs": 459,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10704081",
-        "usdc_usd_e7": "9997995",
-        "xlm_usd_e7": "1104503",
-        "oldest_timestamp": "1797963900",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "0d9120e2fd353adb2d9a13947efc11e9b7535df24478f017207019faa972afff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -771,88 +771,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "4ec41611bee3d800193c856f6e2abd7fbf236762efd715dfc1b3f03eedbb6a8a"
+        "cpuInstructions": 3754547,
+        "challengeHex": "97471f0d4c9a68132d7664b133a041d8d4b07505c192b39c4f633582d868a8c5"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9998, XLM $0.1105, fresh",
-          "ms": 5515
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 237
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9998 inside the peg band",
-          "ms": 5515
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 237
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 5525
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 205
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 5525
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 208
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 5537
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 205
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 5524
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 204
         }
       ],
-      "fingerprint": "81b2cc763c0dcbe11f2d48aefd40523fc954b4c8ba172ebac183611d58fd7b36"
+      "fingerprint": "85a46bc878820aacfc40f85b64fc8f9688c8fd1e51119ebd76d746bbf9532753"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 9,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:28.686Z",
-      "ledger": 6388114,
+      "startedAt": "2026-12-22T21:42:57.610Z",
+      "ledger": 6390423,
       "protocolVersion": 30,
-      "elapsedMs": 5245,
+      "elapsedMs": 488,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -873,88 +873,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "21b8eba14bc388771360a26e64d6c8bc590e1f43ffe234faf11d81ef7f3c73f1"
+        "cpuInstructions": 3754547,
+        "challengeHex": "01a238bc4ab4dec8a081087fcbb96263349d9fc8d9c6992129887bcbc26fb00f"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 5030
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 218
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 5030
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 218
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 5028
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 212
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 5030
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 213
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 5030
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 213
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 5028
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 213
         }
       ],
-      "fingerprint": "d48104d14fec754245a2740165b64029ca2d049a170c53ca7dd0d36aae12fa44"
+      "fingerprint": "27f6627b9cc9ebaf1e11d5f68b9674b68fb6dba938913f6bb560f47a2c63f7b9"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 10,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:38.940Z",
-      "ledger": 6388116,
+      "startedAt": "2026-12-22T21:43:03.104Z",
+      "ledger": 6390424,
       "protocolVersion": 30,
-      "elapsedMs": 4063,
+      "elapsedMs": 459,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -975,88 +975,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "847c73f1699a000939ef81f884361dd33b53f8cd9e550903b018d98c29a129e3"
+        "cpuInstructions": 3754547,
+        "challengeHex": "2ce1934c372be30886119266eea962484e744cbada0da2242f9c5ff316286692"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 3848
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 229
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 3848
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 229
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 3842
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 208
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 3844
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 207
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 3844
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 205
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 3840
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 214
         }
       ],
-      "fingerprint": "4b617dc1a5596a6cc5513a47453b1350726e83fe18b86d0359a15a7abaf02a3a"
+      "fingerprint": "0eae4d3fa7d75dd63471045eec625f14a6564c34983cac6bad137a0cbbb7da57"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 11,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:48.010Z",
-      "ledger": 6388118,
+      "startedAt": "2026-12-22T21:43:08.572Z",
+      "ledger": 6390425,
       "protocolVersion": 30,
-      "elapsedMs": 4300,
+      "elapsedMs": 565,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -1077,88 +1077,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "d6f9d557365e63d50e687e75c9f0c0ea1088cff82be48a409a83fae1cc89434e"
+        "cpuInstructions": 3754547,
+        "challengeHex": "0823978a4039c0b2583ad9598ffddd9805bdbd4d95d89868230f6e647ae17bdd"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 4043
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 215
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 4043
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 215
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 4030
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 211
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 4041
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 210
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 4058
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 210
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 4058
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 209
         }
       ],
-      "fingerprint": "7290dd98ee32c4aca777d5579b0cf70d5a7499ab9e3e781f384c5ba8a2a3339e"
+      "fingerprint": "d381e318c4c59535bb94b2ec11b293cc53601fc871afc865f5f03b1b28758e73"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 12,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:30:57.317Z",
-      "ledger": 6388120,
+      "startedAt": "2026-12-22T21:43:14.140Z",
+      "ledger": 6390427,
       "protocolVersion": 30,
-      "elapsedMs": 4461,
+      "elapsedMs": 460,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -1179,88 +1179,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "9695abfb5240c0a51a581bc2373d06eeca68e4e1b65fc86ba57792f72bb36bf0"
+        "cpuInstructions": 3754547,
+        "challengeHex": "4c8e70d598d4fec0518a08b0cc401b8ba1ce47cfc7ca89d4c7ad7cc1394b4624"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 4242
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 215
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 4242
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 215
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 4203
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 214
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 4271
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 206
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 4268
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 206
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 4268
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 197
         }
       ],
-      "fingerprint": "d4ea1cbe428a8e5d7932da2293300caf797aaffb151e33342e370b635712dde0"
+      "fingerprint": "2f8231ece67cc17e42dcb2f4ba31a6ec5324050102602473f36d882a6be35927"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 13,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:31:06.786Z",
-      "ledger": 6388122,
+      "startedAt": "2026-12-22T21:43:19.602Z",
+      "ledger": 6390428,
       "protocolVersion": 30,
-      "elapsedMs": 5636,
+      "elapsedMs": 510,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -1281,88 +1281,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "6921411918f440f9c0d99d26e75e9efeab5bc97c231e3f877244c9c8353ad3c6"
+        "cpuInstructions": 3754547,
+        "challengeHex": "fb5dc31837a40874f4ed06177bea04ee51fbc717e081b8af631b5a71796b1bcd"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 5354
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 239
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 5354
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 239
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 5338
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 231
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 5338
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 262
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 5328
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 235
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 5337
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 229
         }
       ],
-      "fingerprint": "73b758f93da1d45a0105d6dee8f34beae659d3419a91caac776771ce53c63101"
+      "fingerprint": "26f9c631ff8bbfd1bf0307418d0e59b1ee040532ac2dcfe4e7cf3a8b1266048b"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 14,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:31:17.438Z",
-      "ledger": 6388124,
+      "startedAt": "2026-12-22T21:43:25.123Z",
+      "ledger": 6390429,
       "protocolVersion": 30,
-      "elapsedMs": 6355,
+      "elapsedMs": 614,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -1383,88 +1383,88 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "5b96ecd2e85a119d777d3c8ff606dca3f86c064a28130de6effd945e48627681"
+        "cpuInstructions": 3754547,
+        "challengeHex": "1ffbffde3da24e62cf9f6c9258c7e59f2d1120e57193f7f30f62a9844a0ce5a1"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 6146
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 222
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 6146
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 222
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 6149
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 213
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 6175
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 214
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 6164
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 214
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 6185
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 213
         }
       ],
-      "fingerprint": "de6450298ca1439155ac1de65f604be190e5f9363cd12f1721dc3798c467fdef"
+      "fingerprint": "2109bbfe57d14ea6fb8805edb826d847726b406e24f76a3faca0039875310551"
     },
     {
       "version": "waybill-heartbeat-v1",
       "run": 15,
       "source": "script",
       "network": "stellar-testnet",
-      "startedAt": "2026-12-22T18:31:28.796Z",
-      "ledger": 6388127,
+      "startedAt": "2026-12-22T21:43:30.746Z",
+      "ledger": 6390430,
       "protocolVersion": 30,
-      "elapsedMs": 6004,
+      "elapsedMs": 614,
       "xlmSpent": "0",
       "pass": true,
       "passed": 6,
       "total": 6,
       "reflector": {
-        "eurc_usd_e7": "10703910",
-        "usdc_usd_e7": "9998567",
-        "xlm_usd_e7": "1107331",
-        "oldest_timestamp": "1797964200",
+        "eurc_usd_e7": "10697283",
+        "usdc_usd_e7": "9996581",
+        "xlm_usd_e7": "1147227",
+        "oldest_timestamp": "1797975600",
         "usdc_depeg_healthy": true,
         "stale": false
       },
-      "reflectorFingerprint": "a8b3c24cd46f2bfbc4f92898e6c6410c3d647aa58cb4d5d0f3f1a73b8ea5a6ff",
+      "reflectorFingerprint": "3f96cd85f9a550cf19a544a5d0b54fb6bec73cd12595a5c43c1a6f612400b771",
       "escrowStats": {
-        "completed_invoices": 6,
-        "direct_reconciliations": 3,
-        "funded_invoices": 9,
-        "milestones_released": 11,
-        "next_invoice_id": "1016",
+        "completed_invoices": 5,
+        "direct_reconciliations": 2,
+        "funded_invoices": 7,
+        "milestones_released": 9,
+        "next_invoice_id": "1008",
         "refunded_invoices": 0,
-        "total_funded_usd_e7": "949787949",
-        "total_invoices": 15
+        "total_funded_usd_e7": "902570462",
+        "total_invoices": 7
       },
       "invoices": [
         {
@@ -1485,56 +1485,56 @@
       ],
       "passkey": {
         "method": "waybill-passkey-account.verify_assertion_preview",
-        "contractId": "CCHYGBBFW7G4HIWQSJU2KXCTCWRSWC47MSCK44EEQX3QSZCZHPBG3FHG",
+        "contractId": "CAYUZK3D3XIHVOZNNVNP4XQPONY4CWACYGNGEELFAR2OAQJVCOOGORSN",
         "verified": true,
-        "cpuInstructions": 3754536,
-        "challengeHex": "7338221eeb594d913e34e8411bdd189d6a1ecfdade8b5c2c7ccc49fbc67a7edb"
+        "cpuInstructions": 3754547,
+        "challengeHex": "016e0aad42842307616d6154d656ef435812fab35c242afaf9ac50cad48e635a"
       },
       "checks": [
         {
           "id": "reflector",
           "name": "Reflector EURC / USDC / XLM live prices",
           "pass": true,
-          "value": "EURC $1.0704, USDC $0.9999, XLM $0.1107, fresh",
-          "ms": 5664
+          "value": "EURC $1.0697, USDC $0.9997, XLM $0.1147, fresh",
+          "ms": 211
         },
         {
           "id": "depeg",
           "name": "USDC depeg guard (fx-guard.health)",
           "pass": true,
-          "value": "USDC $0.9999 inside the peg band",
-          "ms": 5664
+          "value": "USDC $0.9997 inside the peg band",
+          "ms": 211
         },
         {
           "id": "stats",
           "name": "waybill-escrow.get_stats",
           "pass": true,
-          "value": "15 invoices, 9 funded, 6 completed, next id 1016",
-          "ms": 5654
+          "value": "7 invoices, 7 funded, 5 completed, next id 1008",
+          "ms": 207
         },
         {
           "id": "invoice-1001",
           "name": "Invoice #1001 is Completed",
           "pass": true,
-          "value": "#1001 Completed, funded 2403854309 stroops",
-          "ms": 5653
+          "value": "#1001 Completed, funded 2329997012 stroops",
+          "ms": 208
         },
         {
           "id": "invoice-1003",
           "name": "Invoice #1003 is Funded or PartiallyReleased",
           "pass": true,
-          "value": "#1003 Funded, funded 2403854309 stroops",
-          "ms": 5653
+          "value": "#1003 Funded, funded 2329997012 stroops",
+          "ms": 207
         },
         {
           "id": "secp256r1",
           "name": "Live secp256r1 WebAuthn verification",
           "pass": true,
-          "value": "waybill-passkey-account.verify_assertion_preview on CCHYGB...: verified (3,754,536 CPU instructions)",
-          "ms": 5652
+          "value": "waybill-passkey-account.verify_assertion_preview on CAYUZK...: verified (3,754,547 CPU instructions)",
+          "ms": 207
         }
       ],
-      "fingerprint": "a3aae847aff3b7cff172c2439879d96ba707322d05ec6902f0ca50781b7296d1"
+      "fingerprint": "a740f6352c442bb7a8551574479e147b82e5558eefb2d830747fdfc0e7367100"
     }
   ]
 }

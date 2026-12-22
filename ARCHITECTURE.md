@@ -20,11 +20,29 @@
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser).
 
+## Telegram bot and Mini App
+
+```text
+ Telegram client                      apps/api (src/telegram.ts)               apps/web (Mini App)
+ ---------------                      --------------------------               -------------------
+ /quote, /invoice, ...  --update-->   parse, run read-only handler
+ callback button        --update-->   answerCallbackQuery, same handler
+                        <--card----   sendMessage: HTML + inline_keyboard
+ web_app button  ---------------------- opens <origin>/?invoice=1003&tg=1 -->  telegramWebApp.ts: ready, expand,
+                                                                               header/background colour, data-tg="1"
+                                                                               passkey checkout as on the web
+```
+
+- The bot only reads (`quote`, `getInvoice`, `stats`, `state`). Callback data (`cb:quote:<amt>:<cur>:<pay>`, `cb:invoice:<id>`, `cb:stats`, `cb:proofs`, `cb:help`) is matched against fixed patterns and mapped to the same commands; nothing else runs.
+- Cards are built from escaped strings (`escapeHtml`) and returned as `ButtonSpec` rows (Mini App path or callback). `inlineKeyboard` binds them to the public origin (`WAYBILL_PUBLIC_ORIGIN`, else the request origin) and drops `web_app` buttons when that origin is not `https://`, as Telegram requires.
+- The Mini App bridge is local code: it posts `web_app_ready`, `web_app_expand`, `web_app_set_header_color` and `web_app_set_background_color` through `TelegramWebviewProxy.postEvent` (mobile and desktop) or `window.parent.postMessage` to `https://web.telegram.org`. `?tab=passkey|invoice|escrow|audit` selects the first tab.
+- Framing: SPA responses send `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` without `X-Frame-Options`; `/api/*` and `/recovery` keep `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
+
 ## CAP-51 and CAP-71: the passkey account
 
 `__check_auth(signature_payload, signature: Option<WebAuthnSigData>, auth_contexts)`:
 
-1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can never move funds.
+1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can never move funds. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with the sponsor as guardian.
 2. Otherwise the signature must be present and is verified by `verify_webauthn_assertion`:
    - public key starts with `0x04` (uncompressed SEC1, 65 bytes),
    - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set,
@@ -65,13 +83,14 @@ The passkey account is never a transaction source and never pays fees. The relay
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
-`reconcile_direct_muxed_deposit(invoice_id, payer)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice.
+`reconcile_direct_muxed_deposit(invoice_id, payer)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: none when the invoice already has a bound payer (funds and refund can only reach that payer); `invoice.creator.require_auth()` when it does not, because only the creator can check who really sent the transfer and `payer.require_auth()` would let anyone bind themselves.
 
 ## SEP-40 FX guard
 
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
 
 - staleness: `now > ts && now - ts > max_staleness_secs` (900 s) gives `StaleOraclePrice`;
+- future skew: `ts > now && ts - now > MAX_FUTURE_SKEW_SECS` (60 s) gives `FuturePriceTimestamp` (#27); `health()` reports either case as `stale`;
 - depeg: for USDC and USDT, `|usd_e7 - 10_000_000| > 10_000_000 * tolerance_bps / 10_000` (200 bps) gives `StablecoinDepegged`;
 - quote: `pay_amount = ceil(invoice_amount_e7 * invoice_price_e7 / pay_price_e7)`, a single rounding step, up, so the payee never receives less than the invoice value.
 

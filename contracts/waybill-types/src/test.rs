@@ -317,8 +317,36 @@ fn staleness_rule() {
     assert!(!is_stale(1_000, 1_000, 60));
     assert!(!is_stale(1_060, 1_000, 60));
     assert!(is_stale(1_061, 1_000, 60));
-    // Oracle clock slightly ahead of ledger clock is accepted.
+    // Oracle clock slightly ahead of ledger clock is never stale.
     assert!(!is_stale(1_000, 1_005, 60));
+}
+
+#[test]
+fn future_skew_guard_rejects_plus_61s_and_accepts_plus_30s() {
+    let now = 1_800_000_000u64;
+    assert_eq!(MAX_FUTURE_SKEW_SECS, 60);
+    // +30 s and exactly +60 s are normal clock drift.
+    assert!(!is_future_skewed(now, now + 30));
+    assert!(!is_future_skewed(now, now + MAX_FUTURE_SKEW_SECS));
+    assert_eq!(check_price_timestamp(now, now + 30, 900), Ok(()));
+    assert_eq!(check_price_timestamp(now, now + 60, 900), Ok(()));
+    // +61 s is rejected with a dedicated error, not treated as fresh.
+    assert!(is_future_skewed(now, now + 61));
+    assert_eq!(
+        check_price_timestamp(now, now + 61, 900),
+        Err(WaybillError::FuturePriceTimestamp)
+    );
+    assert_eq!(
+        check_price_timestamp(now, u64::MAX, 900),
+        Err(WaybillError::FuturePriceTimestamp)
+    );
+    // The past side keeps the staleness window.
+    assert_eq!(check_price_timestamp(now, now - 900, 900), Ok(()));
+    assert_eq!(
+        check_price_timestamp(now, now - 901, 900),
+        Err(WaybillError::StaleOraclePrice)
+    );
+    assert_eq!(WaybillError::FuturePriceTimestamp as u32, 27);
 }
 
 #[test]

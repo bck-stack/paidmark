@@ -1,0 +1,100 @@
+/**
+ * Creator-side verification of direct `W...` deposits.
+ *
+ * On an invoice without a bound payer, `reconcile_direct_muxed_deposit`
+ * needs the invoice creator's authorization, so the creator is responsible
+ * for binding the address that really sent the transfer. This API only
+ * signs as creator after it finds SAC `transfer` events from the claimed
+ * payer to the escrow, tagged with this invoice's muxed id (CAP-67 events
+ * carry `to_muxed_id` in the data map), adding up to the live quote.
+ */
+import { scValToNative, scv, type WaybillStellar, type xdr } from "@waybill/sdk";
+
+export interface ContractEventLike {
+  topic: xdr.ScVal[];
+  value: xdr.ScVal;
+  txHash: string;
+  ledger: number;
+}
+
+export interface ParsedTransfer {
+  from: string;
+  to: string;
+  amount: bigint;
+  toMuxedId: string | null;
+  txHash: string;
+  ledger: number;
+}
+
+const native = (v: xdr.ScVal | undefined): unknown => {
+  if (!v) return undefined;
+  try {
+    return scValToNative(v);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Decodes a SAC `transfer` event; null for any other event. */
+export function parseTransferEvent(e: ContractEventLike): ParsedTransfer | null {
+  if (e.topic.length < 3 || native(e.topic[0]) !== "transfer") return null;
+  const from = native(e.topic[1]);
+  const to = native(e.topic[2]);
+  if (typeof from !== "string" || typeof to !== "string") return null;
+  const data = native(e.value);
+  if (typeof data === "bigint") return { from, to, amount: data, toMuxedId: null, txHash: e.txHash, ledger: e.ledger };
+  if (data && typeof data === "object") {
+    const d = data as { amount?: unknown; to_muxed_id?: unknown };
+    if (typeof d.amount !== "bigint") return null;
+    const id = d.to_muxed_id;
+    const toMuxedId = typeof id === "bigint" || typeof id === "number" || typeof id === "string" ? String(id) : null;
+    return { from, to, amount: d.amount, toMuxedId, txHash: e.txHash, ledger: e.ledger };
+  }
+  return null;
+}
+
+/** Total sent by `from` to `escrow` for invoice `invoiceId`, and the tx hashes. */
+export function sumInvoiceTransfers(
+  events: ContractEventLike[],
+  match: { from: string; escrow: string; invoiceId: number | string },
+): { totalStroops: bigint; txHashes: string[] } {
+  let total = 0n;
+  const hashes = new Set<string>();
+  for (const e of events) {
+    const t = parseTransferEvent(e);
+    if (!t || t.from !== match.from || t.to !== match.escrow || t.toMuxedId !== String(match.invoiceId)) continue;
+    if (t.amount <= 0n) continue;
+    total += t.amount;
+    hashes.add(t.txHash);
+  }
+  return { totalStroops: total, txHashes: [...hashes] };
+}
+
+/** Testnet RPC keeps about 7 days of events; stay inside that window. */
+const EVENT_WINDOW_LEDGERS = 100_000;
+const PAGE = 200;
+const MAX_PAGES = 10;
+
+/** Reads SAC `transfer` events from `from` to `escrow` since `startLedger`. */
+export async function findInvoiceTransfers(
+  chain: WaybillStellar,
+  q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
+): Promise<{ totalStroops: bigint; txHashes: string[] }> {
+  const latest = await chain.server.getLatestLedger();
+  const startLedger = Math.max(q.startLedger, latest.sequence - EVENT_WINDOW_LEDGERS, 1);
+  const filters = [
+    {
+      type: "contract" as const,
+      contractIds: [q.token],
+      topics: [[scv.symbol("transfer").toXDR("base64"), scv.address(q.from).toXDR("base64"), scv.address(q.escrow).toXDR("base64"), "*"]],
+    },
+  ];
+  const events: ContractEventLike[] = [];
+  let page = await chain.server.getEvents({ filters, startLedger, limit: PAGE });
+  for (let i = 0; ; i++) {
+    events.push(...page.events);
+    if (page.events.length < PAGE || i + 1 >= MAX_PAGES) break;
+    page = await chain.server.getEvents({ filters, cursor: page.cursor, limit: PAGE });
+  }
+  return sumInvoiceTransfers(events, q);
+}

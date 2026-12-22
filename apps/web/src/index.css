@@ -47,6 +47,36 @@ body {
   display: none;
 }
 
+/*
+ * Telegram Mini App (telegramWebApp.ts sets <html data-tg="1">). Telegram
+ * draws its own title bar, so the page header blends into the paper surface,
+ * spacing tightens and the content clears the device safe areas. These rules
+ * are unlayered, so they win over Tailwind utilities.
+ */
+html[data-tg="1"] {
+  overscroll-behavior-y: none;
+}
+html[data-tg="1"] [data-testid="site-header"] {
+  background: var(--color-paper);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+html[data-tg="1"] [data-testid="site-header"] > div {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+html[data-tg="1"] main {
+  padding-top: 1rem;
+  padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+}
+html[data-tg="1"] [data-tg-hero] {
+  padding-top: 0.25rem;
+  padding-bottom: 1rem;
+}
+html[data-tg="1"] footer > div {
+  padding-top: 0.75rem;
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
 /* Printable corporate receipt (components/PrintableReceipt.tsx). */
 @media print {
   @page {

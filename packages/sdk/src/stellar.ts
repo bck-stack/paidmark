@@ -22,6 +22,7 @@ import {
   Operation,
   TransactionBuilder,
   authorizeEntry,
+  buildWithDelegatesEntry,
   nativeToScVal,
   rpc,
   scValToNative,
@@ -56,7 +57,42 @@ export interface PasskeyAuthSigner {
   sign(payload: Uint8Array): Promise<WebAuthnSigData>;
 }
 
-export type AuthSigner = Keypair | PasskeyAuthSigner;
+/**
+ * CAP-71 delegated signers for a smart account. The account's own
+ * signature stays `scvVoid`; each delegate (a `G...` ed25519 key) signs the
+ * shared address-bound payload, and the account's `__check_auth` decides
+ * whether to `delegate_auth` to them. Waybill passkey accounts accept only
+ * their registered guardian, and only for `rotate_passkey`.
+ */
+export interface DelegatesAuthSigner {
+  kind: "delegates";
+  delegates: Keypair[];
+}
+
+export type AuthSigner = Keypair | PasskeyAuthSigner | DelegatesAuthSigner;
+
+/**
+ * Wraps an `ADDRESS` / `ADDRESS_V2` entry (as returned by simulation) into a
+ * `SOROBAN_CREDENTIALS_ADDRESS_WITH_DELEGATES` entry and signs every
+ * delegate node with its keypair. The top-level signature stays void.
+ */
+export async function authorizeWithDelegates(
+  entry: xdr.SorobanAuthorizationEntry,
+  delegates: Keypair[],
+  validUntil: number,
+  networkPassphrase: string,
+): Promise<xdr.SorobanAuthorizationEntry> {
+  if (delegates.length === 0) throw new Error("at least one delegate signer is required");
+  let wrapped = buildWithDelegatesEntry({
+    entry,
+    validUntilLedgerSeq: validUntil,
+    delegates: delegates.map((d) => ({ address: d.publicKey() })),
+  });
+  for (const d of delegates) {
+    wrapped = await authorizeEntry(wrapped, d, validUntil, networkPassphrase, d.publicKey());
+  }
+  return wrapped;
+}
 
 /* ------------------------------------------------------------------ */
 /* ScVal builders                                                      */
@@ -272,6 +308,8 @@ export class WaybillStellar {
       if (!signer) throw new Error(`no signer for auth entry of ${addr}`);
       if (signer instanceof Keypair) {
         out.push(await authorizeEntry(entry, signer, validUntil, this.networkPassphrase));
+      } else if (signer.kind === "delegates") {
+        out.push(await authorizeWithDelegates(entry, signer.delegates, validUntil, this.networkPassphrase));
       } else {
         out.push(
           await authorizeEntry(

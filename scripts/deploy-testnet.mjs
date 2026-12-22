@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * Deploys the 4 Waybill contracts to Stellar Testnet and records live proof
- * transactions in deployments/testnet.json.
+ * transactions in deployments/testnet.json: proofs 1 to 11 and Proof #14
+ * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
+ * through `delegate_auth`, fee-bumped). Proofs 12 and 13 (live USDC
+ * settlement) are added afterwards by scripts/prove-usdc-invoice.mjs.
  *
  * Usage: node scripts/deploy-testnet.mjs [--skip-build]
  *
@@ -472,6 +475,90 @@ async function main() {
     },
   );
 
+  /* -------- Tx 14: CAP-71 guardian passkey recovery -------- */
+  // A guardian-backed account whose guardian is the API sponsor, so the
+  // running API can recover it again through POST /api/passkey/rotate.
+  const lostKey = await createSoftwarePasskey(DEMO_RP_ID);
+  const replacementKey = await createSoftwarePasskey(DEMO_RP_ID);
+  const guardedDeploy = await chain.invoke({
+    source: relayer,
+    feeBump: deployer,
+    contractId: factory.contractId,
+    method: "deploy_passkey_account",
+    args: [scv.bytes(lostKey.credentialId), scv.bytes(lostKey.publicKey), scv.address(sponsor.publicKey()), scv.bytes(pinnedRpIdHash)],
+  });
+  const recoveryAccount = guardedDeploy.returnValue;
+  setup(`waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${sponsor.publicKey()}`, guardedDeploy, {
+    account: recoveryAccount,
+    guardian: sponsor.publicKey(),
+  });
+  // A small balance, so the payment attempt below can only fail on auth.
+  setup(
+    "Fund the recovery demo account with 5 Testnet XLM",
+    await chain.transfer(TESTNET.nativeSac, deployer, recoveryAccount, toE7("5")),
+  );
+  const guardianSigner = { kind: "delegates", delegates: [sponsor] };
+  // The guardian must not be able to move funds: delegated auth for a SAC
+  // transfer is rejected by __check_auth in the enforcing simulation, so
+  // nothing is submitted.
+  let guardianPaymentRejection = "accepted";
+  try {
+    await chain.invoke({
+      source: relayer,
+      feeBump: deployer,
+      contractId: TESTNET.nativeSac,
+      method: "transfer",
+      args: [scv.address(recoveryAccount), scv.address(sponsor.publicKey()), scv.i128(1n)],
+      signers: { [recoveryAccount]: guardianSigner },
+    });
+  } catch (e) {
+    guardianPaymentRejection = String(e?.message ?? e).slice(0, 200);
+  }
+  if (guardianPaymentRejection === "accepted") throw new Error("the guardian was able to authorize a payment");
+  if (!/auth|Unauthorized|#8\b/i.test(guardianPaymentRejection)) {
+    throw new Error(`guardian payment attempt failed for another reason: ${guardianPaymentRejection}`);
+  }
+  const signerBefore = (await chain.read(recoveryAccount, "get_signer")).value;
+  const rotation = await chain.invoke({
+    source: relayer,
+    feeBump: deployer,
+    contractId: recoveryAccount,
+    method: "rotate_passkey",
+    args: [scv.bytes(replacementKey.credentialId), scv.bytes(replacementKey.publicKey)],
+    signers: { [recoveryAccount]: guardianSigner },
+  });
+  const signerAfter = (await chain.read(recoveryAccount, "get_signer")).value;
+  if (signerAfter.public_key !== bytesToHex(replacementKey.publicKey) || Number(signerAfter.rotation_count) !== 1) {
+    throw new Error("rotate_passkey did not install the replacement passkey");
+  }
+  if (signerAfter.guardian !== sponsor.publicKey() || signerAfter.rp_id_hash !== bytesToHex(pinnedRpIdHash)) {
+    throw new Error("rotation changed the guardian or the RP ID pin");
+  }
+  // The replacement key now verifies on the same C... address.
+  const recChallenge = crypto.getRandomValues(new Uint8Array(32));
+  const recPreview = await chain.read(recoveryAccount, "verify_assertion_preview", [
+    scv.bytes(recChallenge),
+    buildWebAuthnSigScVal(await signWithSoftwarePasskey(replacementKey, recChallenge)),
+  ]);
+  if (recPreview.value !== true) throw new Error("replacement passkey does not verify after rotation");
+  record(
+    14,
+    `waybill-passkey-account.rotate_passkey on ${recoveryAccount}: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected`,
+    rotation,
+    {
+      contract: "waybill-passkey-account",
+      account: recoveryAccount,
+      guardian: sponsor.publicKey(),
+      credentialType: "addressWithDelegates",
+      oldCredentialIdHex: signerBefore.credential_id,
+      newCredentialIdHex: signerAfter.credential_id,
+      newPublicKeyHex: signerAfter.public_key,
+      rotationCount: Number(signerAfter.rotation_count),
+      replacementVerifyCpuInstructions: recPreview.cpuInstructions,
+      guardianPaymentRejection,
+    },
+  );
+
   const stats = (await chain.read(escrow.contractId, "get_stats")).value;
   const health = (await chain.read(fx.contractId, "health")).value;
   const finalLedger = await chain.latestLedger();
@@ -508,6 +595,7 @@ async function main() {
       taxVault: taxVault.publicKey(),
       studioOps: studioOps.publicKey(),
       externalPayer: externalPayer.publicKey(),
+      recoveryDemoPasskeyAccount: recoveryAccount,
     },
     invoices: [
       { invoiceId: id1, reference: "Q4 Design Retainer", muxedAddress: w1, expectedStatus: "Completed" },
@@ -524,6 +612,18 @@ async function main() {
       wrongOriginRpId: PHISHING_RP_ID,
       wrongOriginRejection,
       accountSalt: "sha256(credential_id || public_key)",
+    },
+    guardianRecovery: {
+      account: recoveryAccount,
+      guardian: sponsor.publicKey(),
+      guardianRole: "API sponsor (WAYBILL_SPONSOR_SECRET)",
+      scope: "rotate_passkey only (contexts_are_recovery_only)",
+      proofStep: 14,
+      proofTx: rotation.hash,
+      oldCredentialIdHex: signerBefore.credential_id,
+      newCredentialIdHex: signerAfter.credential_id,
+      rotationCount: Number(signerAfter.rotation_count),
+      guardianPaymentRejection,
     },
     stats,
     fxHealthAtDeploy: health,

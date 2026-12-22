@@ -96,7 +96,7 @@ function wantedEntries() {
     { label: "waybill-account-factory instance", kind: "instance", key: instanceKey(c.accountFactory.contractId) },
     { label: "waybill-escrow instance", kind: "instance", key: instanceKey(c.escrow.contractId) },
   ];
-  const accounts = new Set([d.accounts.demoPayerPasskeyAccount, d.accounts.contractorPasskeyAccount, ...(d.rpIdPinning?.pinnedAccounts ?? [])]);
+  const accounts = new Set([d.accounts.demoPayerPasskeyAccount, d.accounts.contractorPasskeyAccount, ...(d.rpIdPinning?.pinnedAccounts ?? []), ...(d.accounts.recoveryDemoPasskeyAccount ? [d.accounts.recoveryDemoPasskeyAccount] : [])]);
   for (const a of accounts) if (a) list.push({ label: `passkey account ${a.slice(0, 6)}...${a.slice(-4)} instance`, kind: "instance", key: instanceKey(a) });
   for (const p of d.proofs) {
     if (p.credentialIdHex && p.publicKeyHex) {

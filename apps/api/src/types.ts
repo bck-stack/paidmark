@@ -65,6 +65,8 @@ export interface StateInfo {
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet: { account: string | null };
+  /** Creator address of invoices made through this API (its relayer channel); only these can be cancelled here. */
+  apiCreator: string;
   deployment: Pick<Deployment, "deployedAt" | "deployer" | "contracts" | "references" | "accounts" | "proofs" | "setupTransactions" | "config" | "passkeyPreview" | "invoices" | "rpIdPinning" | "ttl">;
   fetchedAt: string;
 }
@@ -114,7 +116,12 @@ export type ReconcileMode = "simulate-external" | "already-sent";
 
 export interface ReconcileInput {
   mode: ReconcileMode;
-  /** Payer to bind on an invoice without one (must be the server-held external wallet). */
+  /**
+   * Payer to bind on an invoice without one. The contract requires the
+   * invoice creator's authorization for that, so this API only binds it on
+   * invoices it created, and only after it finds the payer's transfer
+   * events to the invoice's `W...` address.
+   */
   payer?: string;
 }
 
@@ -129,6 +136,84 @@ export interface ReconcileResult {
   fundedStroops: string;
   fundingMethod: string;
   lockedRate: string;
+}
+
+export interface DeployPasskeyInput {
+  credentialIdHex: string;
+  publicKeyHex65: string;
+  fundTestXlm: boolean;
+  rpId?: string;
+  /** Attach the API sponsor as the CAP-71 recovery guardian (ignored when `guardian` is set). */
+  enableGuardian?: boolean;
+  /** Explicit CAP-71 recovery guardian (`G...` or `C...`). */
+  guardian?: string;
+}
+
+export interface DeployPasskeyResult {
+  accountAddress: string;
+  alreadyExisted: boolean;
+  /** SHA-256 of the pinned RP ID, or null when the account accepts any origin. */
+  rpIdHashHex: string | null;
+  /** Active CAP-71 recovery guardian of the account (null: none). */
+  guardian: string | null;
+  /** True when the guardian is this API's sponsor, so `POST /api/passkey/rotate` can recover it. */
+  guardianIsApiSponsor: boolean;
+  /** Needed for `POST /api/passkey/rotate`; only returned for a fresh deploy with the API sponsor as guardian. */
+  recoveryCode: string | null;
+  tx: TxInfo | null;
+  txHash: string | null;
+  feeSponsoredStroops: number | null;
+  fundingTxHash: string | null;
+  fundedXlm: string | null;
+}
+
+/** On-chain signer metadata of a passkey account (`get_signer`). */
+export interface PasskeyAccountInfo {
+  accountId: string;
+  credentialIdHex: string;
+  publicKeyHex: string;
+  rpIdHashHex: string | null;
+  guardian: string | null;
+  guardianIsApiSponsor: boolean;
+  authCount: number;
+  rotationCount: number;
+  createdLedger: number;
+}
+
+export interface RotatePasskeyInput {
+  accountId: string;
+  /** Hex credential id of the replacement passkey. */
+  newCredentialId: string;
+  /** Hex 65-byte uncompressed P-256 public key of the replacement passkey. */
+  newPublicKey: string;
+  /** RP ID of the replacement passkey; must match the account's pinned RP ID hash. */
+  newRpId?: string;
+  /** Recovery code from the deploy response. */
+  recoveryCode: string;
+}
+
+export interface RotatePasskeyResult {
+  txHash: string;
+  explorerUrl: string;
+  accountId: string;
+  newCredentialId: string;
+  oldCredentialId: string;
+  newPublicKey: string;
+  guardian: string;
+  rotationCount: number;
+  cpuInstructions: number;
+  feeBumped: boolean;
+  tx: TxInfo;
+}
+
+export interface CancelResult {
+  invoiceId: number;
+  txHash: string;
+  tx: TxInfo;
+  refundedStroops: string;
+  /** Refund recipient (null: the invoice was never funded). */
+  payer: string | null;
+  status: "Refunded";
 }
 
 export interface SelfTestCheck {
@@ -227,17 +312,9 @@ export interface ApiService {
   state(): Promise<StateInfo>;
   quote(currency: "EUR" | "USD", amount: string, pay: "XLM" | "USDC"): Promise<QuoteInfo>;
   getInvoice(id: number): Promise<InvoiceDetail>;
-  deployPasskey(input: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; rpId?: string }): Promise<{
-    accountAddress: string;
-    alreadyExisted: boolean;
-    /** SHA-256 of the pinned RP ID, or null when the account accepts any origin. */
-    rpIdHashHex: string | null;
-    tx: TxInfo | null;
-    txHash: string | null;
-    feeSponsoredStroops: number | null;
-    fundingTxHash: string | null;
-    fundedXlm: string | null;
-  }>;
+  deployPasskey(input: DeployPasskeyInput): Promise<DeployPasskeyResult>;
+  getPasskey(accountId: string): Promise<PasskeyAccountInfo>;
+  rotatePasskey(input: RotatePasskeyInput): Promise<RotatePasskeyResult>;
   verifyPasskey(input: {
     accountAddress?: string;
     publicKeyHex65?: string;
@@ -251,6 +328,7 @@ export interface ApiService {
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson): Promise<{ action: string; txHash: string; tx: TxInfo; result: unknown }>;
   releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   refund(id: number, execute: boolean): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
+  cancel(id: number): Promise<CancelResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   selfTest(): Promise<SelfTestResult>;
   receipt(id: number): Promise<ReceiptInfo>;

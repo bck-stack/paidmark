@@ -55,7 +55,9 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     state: async () => stateOf(1),
     quote: async () => ({}) as never,
     getInvoice: async (id) => ({ invoice: { id: String(id), status: "Funded", milestones: [{ label: "a", bps: 10000 }], released_amount: "0", pay_symbol: "XLM" } }) as never,
-    deployPasskey: async () => ({ accountAddress: C, alreadyExisted: false, rpIdHashHex: null, tx, txHash: TX_HASH, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
+    deployPasskey: async () => ({ accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian: null, guardianIsApiSponsor: false, recoveryCode: null, tx, txHash: TX_HASH, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
+    getPasskey: async (accountId) => ({ accountId, credentialIdHex: "01", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: null, guardian: G, guardianIsApiSponsor: true, authCount: 0, rotationCount: 0, createdLedger: 1 }),
+    rotatePasskey: async (input) => ({ txHash: TX_HASH, explorerUrl: "x", accountId: input.accountId, newCredentialId: input.newCredentialId, oldCredentialId: "01", newPublicKey: input.newPublicKey, guardian: G, rotationCount: 1, cpuInstructions: 5, feeBumped: true, tx }),
     verifyPasskey: async () => ({ verified: true, cpuInstructions: 1, method: "m", contractId: C }),
     createInvoice: async () => ({ invoiceId: 1026, muxedAddress: "WAAA", txHash: TX_HASH, tx, quote: {} as never }),
     fundDemo: async () => ({ txHash: TX_HASH, tx, muxedAddress: "WAAA", fundedStroops: "2403854309", lockedRate: "96154172", topUpTxHash: null }),
@@ -67,6 +69,7 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
       simulated: { ok: true, result: "ok" },
       executed: execute ? { txHash: TX_HASH, tx, refundedStroops: "100000000" } : null,
     }),
+    cancel: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, refundedStroops: "100000000", payer: C, status: "Refunded" as const }),
     reconcile: async (id, input) => ({
       mode: input.mode,
       invoiceId: id,

@@ -1,0 +1,124 @@
+/**
+ * Zero-dependency Telegram Mini App bridge.
+ *
+ * Waybill does not load `telegram-web-app.js` from telegram.org. This module
+ * speaks the documented Mini App event protocol directly:
+ * - a host-provided `window.Telegram.WebApp` object, when one exists;
+ * - `window.TelegramWebviewProxy.postEvent(type, json)` in the iOS, Android
+ *   and desktop clients;
+ * - `window.parent.postMessage(json, "https://web.telegram.org")` when the
+ *   app runs in an iframe on Telegram Web.
+ *
+ * Only presentation events are sent (`web_app_ready`, `web_app_expand`,
+ * `web_app_set_header_color`, `web_app_set_background_color`). The bridge
+ * never reads `initData` and never signs anything: payments still go through
+ * the normal passkey flow of the page.
+ */
+
+/** Waybill's paper surface (`--color-paper` in index.css). */
+export const TELEGRAM_SURFACE = "#f8f7f4";
+/** Origin Telegram Web uses for the frame that hosts a Mini App. */
+export const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
+
+const SESSION_KEY = "waybill.tg";
+
+interface TelegramWebAppObject {
+  ready?: () => void;
+  expand?: () => void;
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
+}
+
+declare global {
+  interface Window {
+    Telegram?: { WebApp?: TelegramWebAppObject };
+    TelegramWebviewProxy?: { postEvent: (eventType: string, eventData: string) => void };
+  }
+}
+
+type TelegramEvent = "web_app_ready" | "web_app_expand" | "web_app_set_header_color" | "web_app_set_background_color";
+
+let initialized = false;
+
+function readSession(): boolean {
+  try {
+    return window.sessionStorage.getItem(SESSION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeSession(): void {
+  try {
+    window.sessionStorage.setItem(SESSION_KEY, "1");
+  } catch {
+    // Storage can be disabled; detection then relies on ?tg=1 on each load.
+  }
+}
+
+/**
+ * True inside a Telegram Mini App: a Telegram host object, the `?tg=1` flag the
+ * bot adds to every button, Telegram's `#tgWebApp...` launch parameters, or an
+ * earlier page of the same session that was opened that way.
+ */
+export function detectTelegramMiniApp(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.Telegram?.WebApp || window.TelegramWebviewProxy) return true;
+  if (new URLSearchParams(window.location.search).get("tg") === "1") return true;
+  if (/(?:^#|&)tgWebApp(?:Data|Version|Platform)=/.test(window.location.hash)) return true;
+  return readSession();
+}
+
+/** Sends one Mini App event to the Telegram client. Returns false outside Telegram. */
+export function postTelegramEvent(eventType: TelegramEvent, eventData: Record<string, unknown> = {}): boolean {
+  try {
+    const proxy = window.TelegramWebviewProxy;
+    if (proxy && typeof proxy.postEvent === "function") {
+      proxy.postEvent(eventType, JSON.stringify(eventData));
+      return true;
+    }
+    if (window.parent && window.parent !== window) {
+      // A wrong target origin makes the browser drop the message silently.
+      window.parent.postMessage(JSON.stringify({ eventType, eventData }), TELEGRAM_WEB_ORIGIN);
+      return true;
+    }
+  } catch {
+    // Telegram events are cosmetic; the page works without them.
+  }
+  return false;
+}
+
+/**
+ * Prepares the page for Telegram once: marks `<html data-tg="1">`, tells the
+ * client the app is ready, expands it to full height and paints the Telegram
+ * header and background in Waybill's paper colour. Safe to call repeatedly.
+ */
+export function initTelegramMiniApp(): boolean {
+  if (initialized) return true;
+  if (!detectTelegramMiniApp()) return false;
+  initialized = true;
+  writeSession();
+  document.documentElement.dataset.tg = "1";
+  const host = window.Telegram?.WebApp;
+  if (host) {
+    try {
+      host.ready?.();
+      host.expand?.();
+      host.setHeaderColor?.(TELEGRAM_SURFACE);
+      host.setBackgroundColor?.(TELEGRAM_SURFACE);
+    } catch {
+      // Older clients may not support every method.
+    }
+  } else {
+    postTelegramEvent("web_app_ready");
+    postTelegramEvent("web_app_expand");
+    postTelegramEvent("web_app_set_header_color", { color: TELEGRAM_SURFACE });
+    postTelegramEvent("web_app_set_background_color", { color: TELEGRAM_SURFACE });
+  }
+  return true;
+}
+
+/** True once `initTelegramMiniApp` ran inside Telegram. */
+export function isTelegramMiniApp(): boolean {
+  return typeof document !== "undefined" && document.documentElement.dataset.tg === "1";
+}

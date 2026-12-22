@@ -565,8 +565,14 @@ impl Escrow {
     /// into the invoice.
     ///
     /// Permissionless when the invoice already has a bound payer, because a
-    /// refund can then only reach that payer. When no payer is bound,
-    /// `payer` must authorize so nobody can claim someone else's deposit.
+    /// refund can then only reach that payer. When no payer is bound, the
+    /// invoice **creator** must authorize: a plain SAC transfer does not
+    /// record who it belongs to on the escrow side, so `payer.require_auth()`
+    /// would only prove that the caller controls `payer`, not that `payer`
+    /// sent the deposit. Anyone could then front-run the reconcile, bind
+    /// themselves and take milestone control and the refund. The creator
+    /// checks the incoming transfer (for example its `transfer` event) and
+    /// binds the true sender.
     pub fn reconcile_direct_muxed_deposit(
         env: Env,
         invoice_id: u64,
@@ -574,7 +580,7 @@ impl Escrow {
     ) -> Result<Invoice, WaybillError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         if invoice.payer.is_none() {
-            payer.require_auth();
+            invoice.creator.require_auth();
         }
         let live = prepare_funding(&env, &mut invoice, &payer)?;
         let balance =
