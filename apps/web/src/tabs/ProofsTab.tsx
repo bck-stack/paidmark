@@ -1,6 +1,7 @@
 import type { AppState } from "../api";
 import { explorerContract } from "../api";
 import { AddressLink, Badge, Card, CardHeader, RecoveryDownload, TxLink } from "../components/ui";
+import { SignedWebhooksCard } from "../components/SignedWebhooksCard";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
 
@@ -176,6 +177,8 @@ export function ProofsTab({ state }: { state: AppState | null }) {
           </p>
         </div>
       </Card>
+
+      <SignedWebhooksCard refreshKey={state.fetchedAt} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

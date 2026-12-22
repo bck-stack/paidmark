@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Deployment } from "@waybill/sdk";
-import { createApp } from "./app.js";
+import { createApp, createStateCache } from "./app.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { LiveService } from "./service.js";
 import { telegramConfigFromEnv } from "./telegram.js";
+import { webhookHubFromEnv } from "./webhooks.js";
 
 async function main(): Promise<void> {
   loadDotEnv();
@@ -21,12 +22,26 @@ async function main(): Promise<void> {
     liveRunsPath: process.env.WAYBILL_LIVE_RUNS ?? join(REPO_ROOT, "deployments", "live-runs.json"),
   });
   await service.init();
+  // Warm the /api/state cache in the background; a failed first read only
+  // means the first visitor waits for a live read instead.
+  const stateCache = createStateCache(service);
+  void stateCache.warm().then((ok) => {
+    if (ok) console.log("[api] /api/state cache warmed");
+  });
+  const webhooks = webhookHubFromEnv(process.env);
+  for (const w of webhooks.warnings) console.warn(`[api] ${w}`);
+  console.log(
+    `[api] Signed webhooks: HMAC-SHA256, ${webhooks.hub.keySource} key, fingerprint ${webhooks.hub.fingerprint}`,
+  );
   const telegram = telegramConfigFromEnv(process.env);
   for (const w of telegram.warnings) console.warn(`[api] ${w}`);
   const app = createApp(service, {
     webDist: process.env.WAYBILL_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
     recoveryHtml: process.env.WAYBILL_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "waybill-refund-exit.html"),
     telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret },
+    stateCache,
+    webhooks: webhooks.hub,
+    proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
   });
   console.log(
     `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}`,

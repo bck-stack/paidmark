@@ -1,5 +1,18 @@
 # Waybill
 
+![Waybill CI](https://github.com/bck-stack/waybill/actions/workflows/ci.yml/badge.svg)
+
+**Live Links**
+
+| What | Link |
+| --- | --- |
+| Live App | https://waybill-pay.onrender.com |
+| Live Client Checkout (#1003) | https://waybill-pay.onrender.com/?invoice=1003 |
+| Live Stats & SHA-256 Heartbeat | https://waybill-pay.onrender.com/?view=stats |
+| Live Telegram Bot | https://t.me/waybill_pay_bot (`@waybill_pay_bot`) |
+| Agent Discovery | [`/llms.txt`](https://waybill-pay.onrender.com/llms.txt), [`/.well-known/waybill.json`](https://waybill-pay.onrender.com/.well-known/waybill.json) |
+| Offline Recovery HTML | https://waybill-pay.onrender.com/recovery |
+
 **Seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30.**
 
 Waybill lets a studio bill a client in EUR or USD, lets the client pay in XLM (or USDC) from a passkey smart account that holds 0 XLM for fees, routes every payment to a per-invoice CAP-84 `W...` address so no memo is ever needed, and releases funds milestone by milestone with an automatic multi-party split.
@@ -177,6 +190,22 @@ Both settings are optional (`.env.example`). With `WAYBILL_TELEGRAM_BOT_TOKEN` s
 | `GET /api/stats` | Live stats snapshot, its SHA-256, and the heartbeat run log from `deployments/live-runs.json` plus this server's runs. |
 | `POST /api/stats/check` | One live read-only heartbeat run (rate limited, 0 XLM). |
 | `POST /api/telegram/webhook` | Telegram bot updates (see above). |
+| `GET /api/state`, `GET /api/invoices` | Live snapshot and invoice list behind a 15-second in-memory stale-while-revalidate cache. Concurrent refreshes share one RPC read, every mutating route drops the cache, `?fresh=1` bypasses it, and `X-Waybill-Cache: HIT \| STALE \| MISS` reports what happened. The cache is warmed at startup. |
+| `GET /api/webhooks/events` | The latest 50 signed invoice webhooks, the header name and a one-way key fingerprint. |
+| `POST /api/webhooks/verify` | Body `{ "payloadJson", "signatureHeader" }`, answers `{ "valid": true \| false }` (constant-time `timingSafeEqual`). |
+| `POST /api/webhooks/test` | Emits a synthetic signed `invoice.funded` event without submitting a transaction. |
+| `GET /llms.txt`, `GET /.well-known/waybill.json` | Agent and integrator discovery: contracts, routes, webhook spec, Telegram bot, CLI commands and the 11 proof transactions, with URLs built from the live `https://` origin. |
+
+### Signed webhooks
+
+Successful mutations emit `invoice.created`, `invoice.funded`, `milestone.released`, `invoice.completed`, `invoice.refunded` and `invoice.reconciled`. Each event is `{ id, eventType, timestamp, invoiceId, summary, payloadJson, signatureHeader }`, where `signatureHeader` is `sha256=<hex HMAC-SHA256 of the raw payloadJson bytes>`, the value a receiver gets in `X-Waybill-Signature-256`. The key is `WAYBILL_WEBHOOK_SECRET` (at least 32 characters) or a random 32-byte key per process; only a SHA-256 key fingerprint is published. The **Signed Webhooks** card on tab 4 emits a test event, verifies it (VALID) and flips 1 byte of the payload to show the check fail (INVALID).
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+const expected = Buffer.from(createHmac("sha256", secret).update(rawBody).digest("hex"));
+const given = Buffer.from(req.get("X-Waybill-Signature-256").replace(/^sha256=/, ""));
+const valid = given.length === expected.length && timingSafeEqual(given, expected);
+```
 
 `POST /api/invoices/:id/fund-demo` checks the demo payer's live XLM balance first. When it holds less than the quote plus 50 XLM, the sponsor tops it up to the quote plus 500 XLM, and the sponsor itself is refilled with a Friendbot merge before a top-up would take it below 1,000 XLM (Testnet only). Upstream errors from RPC or Horizon are always returned as readable text with code `UpstreamError`, never as `[object Object]`.
 

@@ -229,7 +229,35 @@ export const api = {
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),
   reconcile: (id: number, mode: ReconcileResult["mode"], payer?: string) =>
     call<ReconcileResult>("POST", `/api/invoices/${id}/reconcile`, payer ? { mode, payer } : { mode }),
+  webhookEvents: () => call<WebhookEventsInfo>("GET", "/api/webhooks/events"),
+  webhookTest: () => call<{ event: WebhookEvent; header: string; keyFingerprint: string }>("POST", "/api/webhooks/test", {}),
+  webhookVerify: (payloadJson: string, signatureHeader: string) =>
+    call<{ valid: boolean; algorithm: string; header: string; keyFingerprint: string }>("POST", "/api/webhooks/verify", { payloadJson, signatureHeader }),
 };
+
+export interface WebhookEvent {
+  id: string;
+  eventType: string;
+  timestamp: string;
+  invoiceId: number;
+  summary: string;
+  payloadJson: string;
+  signatureHeader: string;
+}
+
+export interface WebhookEventsInfo {
+  algorithm: string;
+  header: string;
+  keySource: "env" | "ephemeral";
+  keyFingerprint: string;
+  eventTypes: string[];
+  maxEvents: number;
+  count: number;
+  events: WebhookEvent[];
+}
+
+/** Public Telegram bot (read-only, spends 0 XLM). */
+export const TELEGRAM_BOT_URL = "https://t.me/waybill_pay_bot";
 
 /** Offline refund exit page served by the API (`?download=1` saves it as a file). */
 export const RECOVERY_URL = "/recovery";

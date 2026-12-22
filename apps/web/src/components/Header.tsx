@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { TELEGRAM_BOT_URL } from "../api";
 import { useMode, withMode, type Mode } from "../mode";
 
 /** `Plain | Technical` segmented toggle. */
@@ -38,6 +39,26 @@ export function LiveStatsLink() {
     >
       <span className="h-1.5 w-1.5 rounded-full bg-forest" aria-hidden />
       {copy.liveStats}
+    </a>
+  );
+}
+
+/** Header link to the public, read-only Telegram bot. */
+export function TelegramLink() {
+  return (
+    <a
+      href={TELEGRAM_BOT_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Telegram Bot @waybill_pay_bot (opens in a new tab)"
+      title="@waybill_pay_bot"
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-white px-2.5 py-1 text-[12px] font-semibold text-ink-soft hover:border-cobalt hover:text-cobalt"
+      data-testid="telegram-link"
+    >
+      <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden className="shrink-0 fill-current">
+        <path d="M21.9 4.3 18.7 19.4c-.2 1.1-.9 1.3-1.8.8l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.4-5 9.1-8.2c.4-.4-.1-.6-.6-.2L6.2 13 1.4 11.5c-1-.3-1-1 .2-1.5L20.5 2.9c.9-.3 1.6.2 1.4 1.4Z" />
+      </svg>
+      Telegram Bot
     </a>
   );
 }
@@ -113,6 +134,7 @@ export function PageShell({ children, wide = false }: { children: ReactNode; wid
       <HeaderBar width={width} brand={<Brand href={withMode("/", mode)} tagline={copy.headerTagline} />} aside={<OpenStudioLink href={withMode("/", mode)} />}>
         <ModeToggle />
         <LiveStatsLink />
+        <TelegramLink />
       </HeaderBar>
       <main className={`mx-auto ${width} ${PAGE_PAD} py-8`}>{children}</main>
     </div>

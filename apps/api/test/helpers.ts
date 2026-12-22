@@ -1,0 +1,116 @@
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import type express from "express";
+import type { ApiService, HealthInfo, StateInfo } from "../src/types.js";
+
+export const C = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+export const G = "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
+export const TX_HASH = "ab".repeat(32);
+
+export const tx = {
+  txHash: TX_HASH,
+  ledger: 1,
+  explorerUrl: "x",
+  cpuInstructions: 5,
+  checkAuthCpuInstructions: 3,
+  feeBumped: true,
+  feeSource: G,
+  feeSponsoredStroops: 100,
+  userFeeStroops: 0 as const,
+};
+
+export const health: HealthInfo = {
+  ok: true,
+  protocolVersion: 30,
+  network: "testnet",
+  sponsorPublicKey: G,
+  channelPublicKey: G,
+  demoPayerAccount: C,
+  externalWalletAccount: G,
+  contracts: {
+    fxGuard: "CCWIB2RMYGW3AZDJT7BAVE5XFGSFYRNFIG2CYKRAKGSPR4Y4XTQWAZLS",
+    accountFactory: "CCMKHMRFC367TWH7EDCDQD4RP3L5JXOQMSX64LOEGYWJ2JQTKTOBGLPG",
+    escrow: "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2",
+    passkeyAccountWasmHash: "d258a5b30238e3387b9eb41758ebc7fba8715296061a886ecc0f14f3fd28c856",
+    reflectorOracle: "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+    nativeXlmSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    usdcSac: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  },
+};
+
+/** A minimal state snapshot; `seq` lets tests tell loads apart. */
+export const stateOf = (seq: number): StateInfo =>
+  ({
+    network: "testnet",
+    ledger: { sequence: seq, protocolVersion: 30 },
+    invoices: [{ id: "1001", status: "Completed" }, { id: "1003", status: "Funded" }],
+    fetchedAt: `2026-12-22T20:00:${String(seq % 60).padStart(2, "0")}.000Z`,
+  }) as unknown as StateInfo;
+
+/** Service stub: every method resolves to a plausible value; override what a test needs. */
+export function makeService(overrides: Partial<ApiService> = {}): ApiService {
+  const base: ApiService = {
+    health: () => health,
+    state: async () => stateOf(1),
+    quote: async () => ({}) as never,
+    getInvoice: async (id) => ({ invoice: { id: String(id), status: "Funded", milestones: [{ label: "a", bps: 10000 }], released_amount: "0", pay_symbol: "XLM" } }) as never,
+    deployPasskey: async () => ({ accountAddress: C, alreadyExisted: false, rpIdHashHex: null, tx, txHash: TX_HASH, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
+    verifyPasskey: async () => ({ verified: true, cpuInstructions: 1, method: "m", contractId: C }),
+    createInvoice: async () => ({ invoiceId: 1026, muxedAddress: "WAAA", txHash: TX_HASH, tx, quote: {} as never }),
+    fundDemo: async () => ({ txHash: TX_HASH, tx, muxedAddress: "WAAA", fundedStroops: "2403854309", lockedRate: "96154172", topUpTxHash: null }),
+    fundPrepare: async () => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "a", expiresAtLedger: 1 }),
+    releasePrepare: async () => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "a", expiresAtLedger: 1 }),
+    submitPrepared: async () => ({ action: "release", txHash: TX_HASH, tx, result: { milestone_index: 1 } }),
+    releaseDemo: async () => ({ txHash: TX_HASH, tx, receipt: {} }),
+    refund: async (_id, execute) => ({
+      simulated: { ok: true, result: "ok" },
+      executed: execute ? { txHash: TX_HASH, tx, refundedStroops: "100000000" } : null,
+    }),
+    reconcile: async (id, input) => ({
+      mode: input.mode,
+      invoiceId: id,
+      muxedAddress: "WAAA",
+      payer: G,
+      transfer: null,
+      txHash: TX_HASH,
+      tx,
+      fundedStroops: "50000000",
+      fundingMethod: "DirectReconcile",
+      lockedRate: "1",
+    }),
+    selfTest: async () => ({ pass: true, passed: 5, total: 5, elapsedMs: 1, xlmSpent: "0", checks: [] }),
+    receipt: async () => ({}) as never,
+    stats: async () => ({}) as never,
+    statsCheck: async () => ({}) as never,
+  };
+  return { ...base, ...overrides };
+}
+
+export async function listen(app: express.Express): Promise<{ server: Server; base: string; port: number }> {
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const port = (server.address() as AddressInfo).port;
+  return { server, base: `http://127.0.0.1:${port}`, port };
+}
+
+export const postJson = (base: string, path: string, body?: unknown) =>
+  fetch(base + path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+/** Raw GET with full control over the Host and forwarding headers (fetch forbids setting Host). */
+export function rawGet(port: number, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c: string) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}

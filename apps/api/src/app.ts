@@ -3,8 +3,11 @@ import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml } from "@waybill/sdk";
 import { z } from "zod";
+import { SwrCache } from "./cache.js";
+import { type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
-import { HttpError, type ApiService } from "./types.js";
+import { HttpError, type ApiService, type StateInfo } from "./types.js";
+import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
 
 const hex = (bytes?: number) =>
   z
@@ -80,7 +83,35 @@ export const schemas = {
     mode: z.enum(["simulate-external", "already-sent"]),
     payer: address.optional(),
   }),
+  webhookVerify: z.object({
+    payloadJson: z.string().min(1).max(16_384),
+    signatureHeader: z.string().max(256),
+  }),
+  webhookTest: z.object({ invoiceId: z.number().int().min(1).max(2 ** 32).default(1003) }),
 };
+
+/** Stale-while-revalidate cache for the live `GET /api/state` snapshot (15 s TTL). */
+export function createStateCache(service: Pick<ApiService, "state">): SwrCache<StateInfo> {
+  return new SwrCache(() => service.state(), {
+    onBackgroundError: (e) => console.warn(`[api] state cache refresh failed: ${errorMessage(e)}`),
+  });
+}
+
+/** `"2403854309"` stroops to `"240.3854309"`. */
+export function fromE7(value: string | number | bigint): string {
+  let v: bigint;
+  try {
+    v = BigInt(value);
+  } catch {
+    return String(value);
+  }
+  const neg = v < 0n;
+  const abs = neg ? -v : v;
+  const frac = (abs % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return `${neg ? "-" : ""}${abs / 10_000_000n}${frac ? `.${frac}` : ""}`;
+}
+
+const isFresh = (req: Request): boolean => req.query.fresh === "1" || req.query.fresh === "true";
 
 /** Fixed-window per-IP limiter for write endpoints (protects sponsor funds). */
 export function rateLimit(max: number, windowMs: number) {
@@ -122,12 +153,18 @@ export interface AppOptions {
   /** Optional Telegram bot (`POST /api/telegram/webhook`). */
   telegram?: TelegramOptions;
   telegramLimitPerMinute?: number;
+  /** Shared `/api/state` cache (index.ts warms it at startup); one is created when omitted. */
+  stateCache?: SwrCache<StateInfo>;
+  /** Signed webhook hub; an ephemeral-key hub is created when omitted. */
+  webhooks?: WebhookHub;
+  /** Recorded Testnet proof transactions, listed by the discovery endpoints. */
+  proofs?: DiscoveryProof[];
 }
 
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", "loopback");
+  app.set("trust proxy", 1);
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -140,11 +177,73 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   });
   app.use(express.json({ limit: "32kb" }));
   const writes = rateLimit(opts.writeLimitPerMinute ?? 40, 60_000);
+  const stateCache = opts.stateCache ?? createStateCache(service);
+  const webhooks = opts.webhooks ?? new WebhookHub();
+
+  const emit = (input: EmitInput): void => {
+    try {
+      webhooks.emit(input);
+    } catch (e) {
+      console.warn(`[api] webhook emit failed: ${errorMessage(e)}`);
+    }
+  };
+  /**
+   * Runs a chain mutation, drops the cached state (even on failure, since a
+   * failed call may still have landed a top-up or partial write), then emits
+   * the signed webhooks for the successful result.
+   */
+  const mutate = async <T>(run: () => Promise<T>, after?: (result: T) => void | Promise<void>): Promise<T> => {
+    let result: T;
+    try {
+      result = await run();
+    } finally {
+      stateCache.invalidate();
+    }
+    if (after) {
+      try {
+        await after(result);
+      } catch (e) {
+        console.warn(`[api] webhook emit failed: ${errorMessage(e)}`);
+      }
+    }
+    return result;
+  };
+  /** Emits `milestone.released`, then `invoice.completed` when the last milestone just went out. */
+  const afterRelease = async (id: number, milestoneIndex: number, txHash: string): Promise<void> => {
+    emit({ eventType: "milestone.released", invoiceId: id, summary: `Invoice #${id}: milestone ${milestoneIndex + 1} released and split`, data: { milestoneIndex, txHash } });
+    const detail = await service.getInvoice(id).catch(() => null);
+    const inv = detail?.invoice;
+    if (inv?.status === "Completed") {
+      emit({
+        eventType: "invoice.completed",
+        invoiceId: id,
+        summary: `Invoice #${id} completed: all ${inv.milestones.length} milestones released`,
+        data: { releasedAmount: fromE7(inv.released_amount), paySymbol: inv.pay_symbol, txHash },
+      });
+    }
+  };
 
   app.get("/api/health", (_req, res) => {
     res.json(service.health());
   });
-  app.get("/api/state", wrap(() => service.state()));
+  app.get(
+    "/api/state",
+    wrap(async (req, res) => {
+      const r = await stateCache.get({ fresh: isFresh(req) });
+      res.setHeader("X-Waybill-Cache", r.status);
+      res.setHeader("Cache-Control", "no-store");
+      return r.value;
+    }),
+  );
+  app.get(
+    "/api/invoices",
+    wrap(async (req, res) => {
+      const r = await stateCache.get({ fresh: isFresh(req) });
+      res.setHeader("X-Waybill-Cache", r.status);
+      res.setHeader("Cache-Control", "no-store");
+      return { count: r.value.invoices.length, invoices: r.value.invoices, fetchedAt: r.value.fetchedAt };
+    }),
+  );
   app.get(
     "/api/quote",
     wrap(async (req) => {
@@ -165,7 +264,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   app.post(
     "/api/passkey/deploy",
     writes,
-    wrap(async (req) => service.deployPasskey(schemas.deployPasskey.parse(req.body))),
+    wrap(async (req) => {
+      const input = schemas.deployPasskey.parse(req.body);
+      return mutate(() => service.deployPasskey(input));
+    }),
   );
   app.post(
     "/api/passkey/verify",
@@ -175,12 +277,36 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   app.post(
     "/api/invoices/create",
     writes,
-    wrap(async (req) => service.createInvoice(schemas.createInvoice.parse(req.body))),
+    wrap(async (req) => {
+      const input = schemas.createInvoice.parse(req.body);
+      return mutate(
+        () => service.createInvoice(input),
+        (r) =>
+          emit({
+            eventType: "invoice.created",
+            invoiceId: r.invoiceId,
+            summary: `Invoice #${r.invoiceId} created: ${input.reference}, ${input.amount} ${input.currency} payable in ${input.pay}`,
+            data: { reference: input.reference, currency: input.currency, amount: input.amount, pay: input.pay, milestones: input.milestones.length, muxedAddress: r.muxedAddress, txHash: r.txHash },
+          }),
+      );
+    }),
   );
   app.post(
     "/api/invoices/:id/fund-demo",
     writes,
-    wrap(async (req) => service.fundDemo(schemas.invoiceId.parse(req.params.id))),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      return mutate(
+        () => service.fundDemo(id),
+        (r) =>
+          emit({
+            eventType: "invoice.funded",
+            invoiceId: id,
+            summary: `Invoice #${id} funded: ${fromE7(r.fundedStroops)} locked in escrow at FX rate ${fromE7(r.lockedRate)}`,
+            data: { fundedAmount: fromE7(r.fundedStroops), lockedFxRate: fromE7(r.lockedRate), muxedAddress: r.muxedAddress, txHash: r.txHash, method: "demo-passkey" },
+          }),
+      );
+    }),
   );
   app.post(
     "/api/invoices/:id/fund/prepare",
@@ -191,9 +317,12 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/:id/fund/submit",
     writes,
     wrap(async (req) => {
-      schemas.invoiceId.parse(req.params.id);
+      const id = schemas.invoiceId.parse(req.params.id);
       const b = schemas.submit.parse(req.body);
-      return service.submitPrepared(b.requestId, b);
+      return mutate(
+        () => service.submitPrepared(b.requestId, b),
+        (r) => emit({ eventType: "invoice.funded", invoiceId: id, summary: `Invoice #${id} funded by the payer's passkey`, data: { txHash: r.txHash, method: "payer-passkey" } }),
+      );
     }),
   );
   app.post(
@@ -207,29 +336,106 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/:id/release/submit",
     writes,
     wrap(async (req) => {
-      schemas.invoiceId.parse(req.params.id);
+      const id = schemas.invoiceId.parse(req.params.id);
       const b = schemas.submit.parse(req.body);
-      return service.submitPrepared(b.requestId, b);
+      return mutate(
+        () => service.submitPrepared(b.requestId, b),
+        (r) => {
+          const idx = (r.result as { milestone_index?: unknown } | null)?.milestone_index;
+          return afterRelease(id, typeof idx === "number" ? idx : 0, r.txHash);
+        },
+      );
     }),
   );
   app.post(
     "/api/invoices/:id/release",
     writes,
-    wrap(async (req) =>
-      service.releaseDemo(schemas.invoiceId.parse(req.params.id), schemas.releaseDemo.parse(req.body ?? {}).milestoneIndex),
-    ),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { milestoneIndex } = schemas.releaseDemo.parse(req.body ?? {});
+      return mutate(
+        () => service.releaseDemo(id, milestoneIndex),
+        (r) => afterRelease(id, milestoneIndex, r.txHash),
+      );
+    }),
   );
   app.post(
     "/api/invoices/:id/refund",
     writes,
-    wrap(async (req) => service.refund(schemas.invoiceId.parse(req.params.id), schemas.refund.parse(req.body ?? {}).execute)),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { execute } = schemas.refund.parse(req.body ?? {});
+      if (!execute) return service.refund(id, false);
+      return mutate(
+        () => service.refund(id, true),
+        (r) => {
+          if (!r.executed) return;
+          emit({
+            eventType: "invoice.refunded",
+            invoiceId: id,
+            summary: `Invoice #${id} refunded: ${fromE7(r.executed.refundedStroops)} returned to the payer`,
+            data: { refundedAmount: fromE7(r.executed.refundedStroops), txHash: r.executed.txHash },
+          });
+        },
+      );
+    }),
   );
   app.post(
     "/api/invoices/:id/reconcile",
     writes,
-    wrap(async (req) => service.reconcile(schemas.invoiceId.parse(req.params.id), schemas.reconcile.parse(req.body ?? {}))),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const input = schemas.reconcile.parse(req.body ?? {});
+      return mutate(
+        () => service.reconcile(id, input),
+        (r) =>
+          emit({
+            eventType: "invoice.reconciled",
+            invoiceId: id,
+            summary: `Invoice #${id} reconciled: a plain transfer of ${fromE7(r.fundedStroops)} to its W... address is now locked in escrow`,
+            data: { mode: r.mode, payer: r.payer, fundedAmount: fromE7(r.fundedStroops), fundingMethod: r.fundingMethod, muxedAddress: r.muxedAddress, transferTxHash: r.transfer?.txHash ?? null, txHash: r.txHash },
+          }),
+      );
+    }),
   );
   app.post("/api/self-test", writes, wrap(() => service.selfTest()));
+
+  // Signed webhooks: recent events, HMAC verification and a synthetic test event.
+  app.get("/api/webhooks/events", (_req, res) => {
+    const events = webhooks.recent();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ...webhooks.describe(), count: events.length, events });
+  });
+  app.post("/api/webhooks/verify", rateLimit(Math.max(opts.writeLimitPerMinute ?? 0, 120), 60_000), (req, res) => {
+    const b = schemas.webhookVerify.parse(req.body ?? {});
+    res.json({ valid: webhooks.verify(b.payloadJson, b.signatureHeader), algorithm: "HMAC-SHA256", header: WEBHOOK_SIGNATURE_HEADER, keyFingerprint: webhooks.fingerprint });
+  });
+  app.post("/api/webhooks/test", writes, (req, res) => {
+    const { invoiceId } = schemas.webhookTest.parse(req.body ?? {});
+    const event = webhooks.emit({
+      eventType: "invoice.funded",
+      invoiceId,
+      test: true,
+      summary: `Test event: invoice #${invoiceId} funded (synthetic, no transaction submitted)`,
+      data: { txHash: null, method: "test" },
+    });
+    res.setHeader(WEBHOOK_SIGNATURE_HEADER, event.signatureHeader);
+    res.setHeader(WEBHOOK_EVENT_HEADER, event.eventType);
+    res.json({ event, header: WEBHOOK_SIGNATURE_HEADER, keyFingerprint: webhooks.fingerprint });
+  });
+
+  // Agent and integrator discovery, built from the live request origin.
+  const discovery = (req: Request) => discoveryDocument(requestOrigin(req), service.health(), opts.proofs ?? [], webhooks);
+  app.get("/llms.txt", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.type("text/plain; charset=utf-8").send(llmsTxt(discovery(req)));
+  });
+  app.get("/.well-known/waybill.json", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.type("application/json").send(JSON.stringify(discovery(req), null, 2));
+  });
 
   // Telegram updates all arrive from Telegram's own IPs, so the bot gets its
   // own, larger per-IP window instead of sharing the write limiter.

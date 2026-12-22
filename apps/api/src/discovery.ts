@@ -1,0 +1,183 @@
+import type { Request } from "express";
+import type { HealthInfo } from "./types.js";
+import type { WebhookHub } from "./webhooks.js";
+
+/**
+ * Agent and integrator discovery: `GET /llms.txt` (plain text) and
+ * `GET /.well-known/waybill.json` (JSON). Both are built per request from the
+ * live origin, the deployed contracts and the recorded proof transactions.
+ */
+export const TELEGRAM_BOT_HANDLE = "@waybill_pay_bot";
+export const TELEGRAM_BOT_URL = "https://t.me/waybill_pay_bot";
+export const REPOSITORY_URL = "https://github.com/bck-stack/waybill";
+
+export interface DiscoveryProof {
+  step: number;
+  title: string;
+  txHash: string;
+}
+
+const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/;
+
+/**
+ * Public origin of the request. `req.protocol` already honours
+ * `X-Forwarded-Proto` through `trust proxy`; Render hosts (`*.onrender.com`)
+ * are always https. Host names that are not plain `host[:port]` fall back to
+ * the local default so a forged Host header cannot inject text.
+ */
+export function requestOrigin(req: Request): string {
+  const rawHost = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host") || "";
+  const host = HOST_RE.test(rawHost) ? rawHost.toLowerCase() : "127.0.0.1:8788";
+  const forwarded = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const hostname = host.replace(/:\d+$/, "");
+  const https = forwarded === "https" || req.protocol === "https" || hostname.endsWith(".onrender.com");
+  return `${https ? "https" : "http"}://${host}`;
+}
+
+export const API_ROUTES: { method: "GET" | "POST"; path: string; description: string }[] = [
+  { method: "GET", path: "/api/health", description: "Network, sponsor and contract ids" },
+  { method: "GET", path: "/api/state", description: "Live ledger, Reflector FX health, escrow stats and invoices (15 s stale-while-revalidate cache, X-Waybill-Cache header, ?fresh=1 bypasses)" },
+  { method: "GET", path: "/api/invoices", description: "Invoice list from the same cached snapshot" },
+  { method: "GET", path: "/api/invoices/:id", description: "One invoice with milestone receipts and a live quote" },
+  { method: "GET", path: "/api/invoices/:id/receipt", description: "Canonical receipt JSON and its SHA-256 fingerprint" },
+  { method: "GET", path: "/api/quote?currency=EUR&amount=250&pay=XLM", description: "Live waybill-fx-guard quote" },
+  { method: "GET", path: "/api/stats", description: "Cumulative on-chain totals, SHA-256 snapshot and heartbeat log" },
+  { method: "POST", path: "/api/stats/check", description: "One read-only live heartbeat run (0 XLM)" },
+  { method: "POST", path: "/api/self-test", description: "5 read-only contract simulations (0 XLM)" },
+  { method: "POST", path: "/api/passkey/deploy", description: "Deploy a passkey smart account through the factory (fee-bumped)" },
+  { method: "POST", path: "/api/passkey/verify", description: "Verify a WebAuthn assertion on-chain (simulation)" },
+  { method: "POST", path: "/api/invoices/create", description: "Create an FX-locked milestone invoice" },
+  { method: "POST", path: "/api/invoices/:id/fund-demo", description: "Fund an invoice from the server-held demo passkey" },
+  { method: "POST", path: "/api/invoices/:id/fund/prepare", description: "Challenge for a payer passkey to sign" },
+  { method: "POST", path: "/api/invoices/:id/fund/submit", description: "Submit the signed funding" },
+  { method: "POST", path: "/api/invoices/:id/release/prepare", description: "Challenge for the creator passkey to sign" },
+  { method: "POST", path: "/api/invoices/:id/release/submit", description: "Submit the signed milestone release" },
+  { method: "POST", path: "/api/invoices/:id/release", description: "Demo milestone release" },
+  { method: "POST", path: "/api/invoices/:id/refund", description: "Simulate or execute refund_expired" },
+  { method: "POST", path: "/api/invoices/:id/reconcile", description: "Reconcile a plain SAC transfer to the invoice W... address" },
+  { method: "GET", path: "/api/webhooks/events", description: "Latest 50 signed webhook events, key fingerprint and header name" },
+  { method: "POST", path: "/api/webhooks/verify", description: "Body { payloadJson, signatureHeader } returns { valid }" },
+  { method: "POST", path: "/api/webhooks/test", description: "Emit a synthetic signed invoice.funded event (no transaction)" },
+  { method: "POST", path: "/api/telegram/webhook", description: "Telegram bot updates (read-only bot)" },
+  { method: "GET", path: "/recovery", description: "Offline refund exit HTML (0 CDNs, default-src 'none')" },
+  { method: "GET", path: "/llms.txt", description: "This guide as plain text" },
+  { method: "GET", path: "/.well-known/waybill.json", description: "This guide as JSON" },
+];
+
+export const CLI_COMMANDS = [
+  "waybill status",
+  "waybill quote --currency EUR --amount 250 --pay XLM",
+  "waybill address <invoiceId>",
+  "waybill invoice <invoiceId>",
+  "waybill verify-passkey",
+];
+
+export function discoveryDocument(origin: string, health: HealthInfo, proofs: DiscoveryProof[], webhooks: WebhookHub) {
+  const c = health.contracts;
+  return {
+    name: "Waybill",
+    description:
+      "Seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30: passkey smart accounts, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
+    version: "waybill-discovery-v1",
+    origin,
+    network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },
+    links: {
+      app: `${origin}/`,
+      checkout: `${origin}/?invoice=1003`,
+      receipt: `${origin}/?receipt=1001`,
+      stats: `${origin}/?view=stats`,
+      recovery: `${origin}/recovery`,
+      llmsTxt: `${origin}/llms.txt`,
+      wellKnown: `${origin}/.well-known/waybill.json`,
+      repository: REPOSITORY_URL,
+    },
+    contracts: {
+      "waybill-fx-guard": c.fxGuard,
+      "waybill-account-factory": c.accountFactory,
+      "waybill-escrow": c.escrow,
+      "waybill-passkey-account": { wasmHash: c.passkeyAccountWasmHash, note: "deployed per user by waybill-account-factory" },
+      reflectorOracle: c.reflectorOracle,
+      nativeXlmSac: c.nativeXlmSac,
+      usdcSac: c.usdcSac,
+    },
+    api: {
+      base: `${origin}/api`,
+      routes: API_ROUTES.map((r) => ({ ...r, url: `${origin}${r.path}` })),
+    },
+    webhooks: {
+      ...webhooks.describe(),
+      events: `${origin}/api/webhooks/events`,
+      verify: `${origin}/api/webhooks/verify`,
+      test: `${origin}/api/webhooks/test`,
+      payloadShape: { id: "evt_<24 hex>", type: "invoice.funded", created: "<unix seconds>", livemode: false, network: "stellar-testnet", test: false, data: { invoiceId: 1003, summary: "..." } },
+    },
+    telegram: { handle: TELEGRAM_BOT_HANDLE, url: TELEGRAM_BOT_URL, commands: ["/start", "/help", "/quote", "/invoice", "/stats", "/proofs"], spendsXlm: 0 },
+    cli: { package: "@waybill/cli", commands: CLI_COMMANDS },
+    proofs: proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${p.txHash}` })),
+  };
+}
+
+export type DiscoveryDocument = ReturnType<typeof discoveryDocument>;
+
+export function llmsTxt(doc: DiscoveryDocument): string {
+  const c = doc.contracts;
+  const w = doc.webhooks;
+  const lines = [
+    "# Waybill",
+    "",
+    `> ${doc.description}`,
+    "",
+    `Origin: ${doc.origin}`,
+    `Network: Stellar Testnet, Protocol ${doc.network.protocolVersion}. Testnet assets have no monetary value.`,
+    `JSON version of this file: ${doc.links.wellKnown}`,
+    "",
+    "## Links",
+    "",
+    `- App: ${doc.links.app}`,
+    `- Client checkout (invoice #1003): ${doc.links.checkout}`,
+    `- Frozen receipt (invoice #1001): ${doc.links.receipt}`,
+    `- Live stats and SHA-256 heartbeat: ${doc.links.stats}`,
+    `- Offline refund exit: ${doc.links.recovery}`,
+    `- Telegram bot ${doc.telegram.handle}: ${doc.telegram.url}`,
+    `- Source: ${doc.links.repository}`,
+    "",
+    "## Contracts (Stellar Testnet)",
+    "",
+    `- waybill-fx-guard: ${c["waybill-fx-guard"]}`,
+    `- waybill-account-factory: ${c["waybill-account-factory"]}`,
+    `- waybill-escrow: ${c["waybill-escrow"]}`,
+    `- waybill-passkey-account Wasm hash: ${c["waybill-passkey-account"].wasmHash} (one account per user, via the factory)`,
+    `- Reflector oracle: ${c.reflectorOracle}`,
+    `- Native XLM SAC: ${c.nativeXlmSac}`,
+    `- USDC SAC: ${c.usdcSac}`,
+    "",
+    "## API",
+    "",
+    ...doc.api.routes.map((r) => `- ${r.method} ${r.url}: ${r.description}`),
+    "",
+    "## Signed webhooks",
+    "",
+    `- Algorithm: ${w.algorithm} over the raw UTF-8 payloadJson`,
+    `- Header: ${w.header}: sha256=<hex>`,
+    `- Key fingerprint: ${w.keyFingerprint} (${w.keySource} key; the secret is never published)`,
+    `- Events: ${w.eventTypes.join(", ")}`,
+    `- Recent events: GET ${w.events}`,
+    `- Verify: POST ${w.verify} with { "payloadJson": "...", "signatureHeader": "sha256=..." }`,
+    `- Test: POST ${w.test}`,
+    "",
+    "## Telegram bot",
+    "",
+    `- ${doc.telegram.handle} (${doc.telegram.url}), read-only, spends 0 XLM`,
+    `- Commands: ${doc.telegram.commands.join(" ")}`,
+    "",
+    "## CLI",
+    "",
+    ...doc.cli.commands.map((cmd) => `- ${cmd}`),
+    "",
+    `## Testnet proof transactions (${doc.proofs.length})`,
+    "",
+    ...doc.proofs.map((p) => `${p.step}. ${p.txHash}: ${p.title}`),
+    "",
+  ];
+  return lines.join("\n");
+}

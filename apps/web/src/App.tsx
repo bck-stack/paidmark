@@ -4,7 +4,7 @@ import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { ReceiptView } from "./ReceiptView";
 import { StatsView } from "./StatsView";
-import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD } from "./components/Header";
+import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
 import { SelfTest } from "./components/SelfTest";
 import { Telemetry } from "./components/Telemetry";
 import { EscrowTab } from "./tabs/EscrowTab";
@@ -70,6 +70,7 @@ export function App() {
       >
         <ModeToggle />
         <LiveStatsLink />
+        <TelegramLink />
         <span className="whitespace-nowrap rounded-full border border-cobalt/25 bg-cobalt-wash px-2.5 py-1 font-semibold text-cobalt">{copy.networkBadge}</span>
       </HeaderBar>
 
