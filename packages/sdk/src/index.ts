@@ -13,6 +13,6 @@ export * from "./recovery.js";
 export * from "./errors.js";
 export * from "./stellar.js";
 export { Keypair, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
-export { Horizon, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+export { Asset, Horizon, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 export { Address, SorobanDataBuilder, rpc } from "@stellar/stellar-sdk";
 export type * from "./deployment.js";

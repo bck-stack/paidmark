@@ -399,6 +399,67 @@
       "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8",
       "wrongOriginRpId": "waybill-login.evil",
       "wrongOriginRejection": "RpIdMismatch"
+    },
+    {
+      "step": 12,
+      "title": "waybill-escrow.deposit_for_invoice #1026: live Testnet USDC stablecoin (CBIEL...DAMA) paid for 2.50 EUR invoice to CAP-84 WAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMEAAAAAAAAAAEALF4S, passkey-signed, fee-bumped",
+      "txHash": "8cd5f35285d795c86af4c765623553a0679770990a0b7e1e0683e1321ede5241",
+      "ledger": 6389736,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8cd5f35285d795c86af4c765623553a0679770990a0b7e1e0683e1321ede5241",
+      "cpuInstructions": 8641746,
+      "checkAuthCpuInstructions": 3297269,
+      "feeBumped": true,
+      "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
+      "innerSource": "GDSOKGRNFTBMBSCAZ2RPZDWRTRYF6XADGCBV5MP7B76BJZKASTAEKEJ3",
+      "passkeyAuthEntries": 1,
+      "contract": "waybill-escrow",
+      "invoiceId": 1026,
+      "settlementAsset": "USDC",
+      "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "muxedAddress": "WAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMEAAAAAAAAAAEALF4S",
+      "amountStroops": "26760949"
+    },
+    {
+      "step": 13,
+      "title": "waybill-escrow.release_milestone #1026 final milestone: live USDC stablecoin invoice Completed, 80/20 split to passkey contractor + studio with 0 stroop dust",
+      "txHash": "e1105c189b6cd09f1938fead81fe0cdf03af004acadb7b62de2ac3cec04e4451",
+      "ledger": 6389742,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e1105c189b6cd09f1938fead81fe0cdf03af004acadb7b62de2ac3cec04e4451",
+      "cpuInstructions": 5886687,
+      "checkAuthCpuInstructions": 3270486,
+      "feeBumped": true,
+      "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
+      "innerSource": "GDSOKGRNFTBMBSCAZ2RPZDWRTRYF6XADGCBV5MP7B76BJZKASTAEKEJ3",
+      "passkeyAuthEntries": 1,
+      "contract": "waybill-escrow",
+      "invoiceId": 1026,
+      "settlementAsset": "USDC",
+      "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "status": "Completed",
+      "fundedStroops": "26760949",
+      "paidOutStroops": "26760949",
+      "receipt": {
+        "invoice_id": "1026",
+        "label": "Sign-off",
+        "locked_fx_rate_e7": "10704379",
+        "milestone_index": 1,
+        "payout_amount": "13380475",
+        "payout_usd_e7": "13377541",
+        "payouts": [
+          {
+            "amount": "10704380",
+            "bps": 8000,
+            "recipient": "CAHJB2Z5GEN67XEWOGHFYEZNPOXIMIVVGEHA6O5YEAEAROOQWGQQK6BY"
+          },
+          {
+            "amount": "2676095",
+            "bps": 2000,
+            "recipient": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M"
+          }
+        ],
+        "released_at": "1797972367",
+        "released_ledger": 6389742
+      }
     }
   ],
   "setupTransactions": [
