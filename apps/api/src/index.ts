@@ -1,0 +1,46 @@
+import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import type { Deployment } from "@waybill/sdk";
+import { createApp } from "./app.js";
+import { REPO_ROOT, loadDotEnv } from "./env.js";
+import { LiveService } from "./service.js";
+import { telegramConfigFromEnv } from "./telegram.js";
+
+async function main(): Promise<void> {
+  loadDotEnv();
+  const deploymentPath = process.env.WAYBILL_DEPLOYMENTS ?? join(REPO_ROOT, "deployments", "testnet.json");
+  const deployment = JSON.parse(readFileSync(deploymentPath, "utf8")) as Deployment;
+  const service = new LiveService({
+    deployment,
+    sponsorSecret: process.env.WAYBILL_SPONSOR_SECRET || undefined,
+    channelSecret: process.env.WAYBILL_CHANNEL_SECRET || undefined,
+    demoPayerAccount: process.env.WAYBILL_DEMO_PAYER_ACCOUNT || undefined,
+    demoPayerPasskeyB64: process.env.WAYBILL_DEMO_PAYER_PASSKEY || undefined,
+    externalPayerSecret: process.env.WAYBILL_EXTERNAL_PAYER_SECRET || undefined,
+    liveRunsPath: process.env.WAYBILL_LIVE_RUNS ?? join(REPO_ROOT, "deployments", "live-runs.json"),
+  });
+  await service.init();
+  const telegram = telegramConfigFromEnv(process.env);
+  for (const w of telegram.warnings) console.warn(`[api] ${w}`);
+  const app = createApp(service, {
+    webDist: process.env.WAYBILL_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
+    recoveryHtml: process.env.WAYBILL_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "waybill-refund-exit.html"),
+    telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret },
+  });
+  console.log(
+    `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}`,
+  );
+  // PORT=0 picks a free ephemeral port; the log line reports the real one.
+  const port = Number(process.env.PORT ?? 8788);
+  const host = process.env.HOST ?? "0.0.0.0";
+  const server = app.listen(port, host, () => {
+    const actual = (server.address() as AddressInfo).port;
+    console.log(`[api] Waybill API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
+  });
+}
+
+main().catch((e: unknown) => {
+  console.error("[api] failed to start:", e instanceof Error ? e.message : e);
+  process.exit(1);
+});

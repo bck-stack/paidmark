@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f8f7f4;
+  --color-ink: #111827;
+  --color-ink-soft: #4b5563;
+  --color-ink-faint: #6b7280;
+  --color-line: #e5e7eb;
+  --color-forest: #047857;
+  --color-forest-wash: #ecfdf5;
+  --color-cobalt: #1d4ed8;
+  --color-cobalt-wash: #eff6ff;
+  --color-ochre: #b45309;
+  --color-ochre-wash: #fffbeb;
+  --color-brick: #b91c1c;
+  --color-brick-wash: #fef2f2;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.break-anywhere {
+  overflow-wrap: anywhere;
+}
+
+.print-only {
+  display: none;
+}
+
+/* Printable corporate receipt (components/PrintableReceipt.tsx). */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827;
+    overflow: visible !important;
+  }
+  body > *:not(.print-only) {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+    width: 100%;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .pr-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 16pt;
+    border-bottom: 2pt solid #111827;
+    padding-bottom: 8pt;
+    margin-bottom: 12pt;
+  }
+  .pr-brand {
+    font-size: 20pt;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .pr-title {
+    font-size: 13pt;
+    font-weight: 700;
+  }
+  .pr-right {
+    text-align: right;
+  }
+  .pr-muted {
+    color: #4b5563;
+    font-size: 9pt;
+  }
+  .pr-h2 {
+    font-size: 12pt;
+    font-weight: 700;
+    margin: 14pt 0 6pt;
+  }
+  .pr-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .pr-table th,
+  .pr-table td {
+    border: 0.75pt solid #9ca3af;
+    padding: 4pt 6pt;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .pr-table tbody th {
+    width: 28%;
+    background: #f3f4f6;
+    font-weight: 600;
+  }
+  .pr-table thead th {
+    background: #f3f4f6;
+  }
+  .pr-table tr {
+    break-inside: avoid;
+  }
+  .pr-num {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+  }
+  .pr-mono {
+    font-family: var(--font-mono);
+    font-size: 8pt;
+  }
+  .pr-sub {
+    display: block;
+    color: #4b5563;
+    font-size: 8pt;
+  }
+  .pr-name {
+    display: block;
+    font-family: var(--font-sans);
+    font-size: 9pt;
+    font-weight: 600;
+  }
+  .pr-foot {
+    margin-top: 14pt;
+    color: #4b5563;
+    font-size: 8.5pt;
+  }
+}

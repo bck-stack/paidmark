@@ -1,0 +1,167 @@
+/** Shape of `deployments/testnet.json`, written by `scripts/deploy-testnet.mjs`. */
+
+export interface DeployedContract {
+  contractId: string;
+  wasmHash: string;
+  wasmBytes: number;
+  uploadTx: string | null;
+  deployTx: string | null;
+  explorerUrl: string;
+}
+
+export interface ProofRecord {
+  step: number;
+  title: string;
+  txHash: string;
+  ledger: number;
+  explorerUrl: string;
+  cpuInstructions: number;
+  checkAuthCpuInstructions: number;
+  resourceFeeStroops: number;
+  feeChargedStroops: number | null;
+  feeBumped: boolean;
+  feeSource: string;
+  innerSource: string;
+  passkeyAuthEntries: number;
+  contract?: string;
+  invoiceId?: number;
+  muxedAddress?: string;
+  [extra: string]: unknown;
+}
+
+export interface Deployment {
+  project: string;
+  network: string;
+  protocolVersion: number;
+  networkPassphrase: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  deployedAt: string;
+  deployedAtLedger: number;
+  deployer: string;
+  contracts: {
+    fxGuard: DeployedContract;
+    passkeyAccount: { wasmHash: string; wasmBytes: number; uploadTx: string | null; note: string };
+    accountFactory: DeployedContract;
+    escrow: DeployedContract;
+  };
+  references: {
+    reflectorOracle: string;
+    reflectorOracleMainnet: string;
+    nativeXlmSac: string;
+    usdcSac: string;
+  };
+  config: { maxStalenessSecs: number; depegToleranceBps: number; defaultSlippageBps: number };
+  accounts: {
+    deployerAndFeeSponsor: string;
+    relayer: string;
+    apiSponsor: string;
+    demoPayerPasskeyAccount: string;
+    contractorPasskeyAccount: string;
+    taxVault: string;
+    studioOps: string;
+    externalPayer: string;
+  };
+  invoices: { invoiceId: number; reference: string; muxedAddress: string; expectedStatus: string }[];
+  passkeyPreview: { account: string; verified: boolean; cpuInstructions: number };
+  /** RP ID hash pinning of the demo passkey accounts. */
+  rpIdPinning?: {
+    rpId: string;
+    rpIdHash: string;
+    pinnedAccounts: string[];
+    proofStep: number;
+    proofTx: string;
+    wrongOriginRpId: string;
+    wrongOriginRejection: string;
+    accountSalt: string;
+  };
+  /** Written by `scripts/extend-ttl.mjs`: last TTL extension per ledger entry. */
+  ttl?: {
+    extendedAt: string;
+    ledger: number;
+    extendToLedgers: number;
+    entries: { label: string; kind: string; liveUntilLedger: number; estimatedExpiry: string; txHash: string | null }[];
+  };
+  proofs: ProofRecord[];
+  setupTransactions: { title: string; txHash: string; ledger: number; explorerUrl: string }[];
+  [extra: string]: unknown;
+}
+
+/** On-chain `Invoice` struct as returned by `get_invoice`, JSON-normalized. */
+export interface InvoiceJson {
+  id: string;
+  creator: string;
+  payer: string | null;
+  reference: string;
+  invoice_currency: string;
+  invoice_amount_e7: string;
+  pay_token: string;
+  pay_symbol: string;
+  max_slippage_bps: number;
+  expiry_ts: string;
+  created_at: string;
+  created_ledger: number;
+  milestones: { label: string; bps: number }[];
+  released: boolean[];
+  splits: { recipient: string; bps: number }[];
+  status: "Draft" | "Funded" | "PartiallyReleased" | "Completed" | "Refunded";
+  quoted_pay_amount_stroops: string;
+  quoted_fx_rate_e7: string;
+  funded_amount: string;
+  released_amount: string;
+  refunded_amount: string;
+  locked_pay_usd_e7: string;
+  locked_fx_rate_e7: string;
+  funded_at: string;
+  funded_ledger: number;
+  funding_method: "None" | "MuxedDeposit" | "DirectReconcile";
+}
+
+export interface MilestoneReceiptJson {
+  invoice_id: string;
+  milestone_index: number;
+  label: string;
+  payout_amount: string;
+  payout_usd_e7: string;
+  locked_fx_rate_e7: string;
+  payouts: { recipient: string; bps: number; amount: string }[];
+  released_at: string;
+  released_ledger: number;
+}
+
+export interface FxQuoteJson {
+  invoice_currency: string;
+  pay_symbol: string;
+  invoice_amount_e7: string;
+  invoice_usd_e7: string;
+  invoice_price_e7: string;
+  pay_usd_e7: string;
+  fx_rate_e7: string;
+  pay_amount_stroops: string;
+  oracle_timestamp: string;
+  ledger_sequence: number;
+}
+
+export interface FxHealthJson {
+  xlm_usd_e7: string;
+  usdc_usd_e7: string;
+  eurc_usd_e7: string;
+  usdc_depeg_healthy: boolean;
+  oldest_timestamp: string;
+  stale: boolean;
+  ledger_timestamp: string;
+  ledger_sequence: number;
+  max_staleness_secs: string;
+  depeg_tolerance_bps: number;
+}
+
+export interface EscrowStatsJson {
+  total_invoices: number;
+  funded_invoices: number;
+  completed_invoices: number;
+  refunded_invoices: number;
+  milestones_released: number;
+  direct_reconciliations: number;
+  total_funded_usd_e7: string;
+  next_invoice_id: string;
+}

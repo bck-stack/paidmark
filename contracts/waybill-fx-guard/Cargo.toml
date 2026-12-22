@@ -1,0 +1,20 @@
+[package]
+name = "waybill-fx-guard"
+description = "Live Reflector SEP-40 FX oracle guard with staleness, depeg and slippage checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+waybill-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+waybill-types = { workspace = true, features = ["testutils"] }
+

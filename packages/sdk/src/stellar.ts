@@ -1,0 +1,595 @@
+/**
+ * Live Soroban client for Waybill.
+ *
+ * Custom-account invocations use a 2-pass simulation:
+ * 1. Pass 1 (recording mode) discovers the footprint and the authorization
+ *    entries each address must sign.
+ * 2. Each entry is signed: `G...` entries with an ed25519 keypair, passkey
+ *    smart-account entries with a WebAuthn assertion whose challenge is the
+ *    entry's authorization payload (`authorizeEntry` callback returning
+ *    `{ signatureScVal }`).
+ * 3. Pass 2 (enforcing mode, signed entries attached) executes
+ *    `__check_auth` so CPU, memory and footprint are metered exactly.
+ *
+ * Gasless sponsorship wraps the signed inner transaction in a
+ * `FeeBumpTransaction` whose fee source is the sponsor, so passkey users
+ * hold 0 XLM and pay 0 fees.
+ */
+import {
+  Account,
+  Address,
+  Keypair,
+  Operation,
+  TransactionBuilder,
+  authorizeEntry,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+  type FeeBumpTransaction,
+  type Transaction,
+} from "@stellar/stellar-sdk";
+import { bytesEqual, bytesToHex } from "./bytes.js";
+import { WaybillContractError, toError } from "./errors.js";
+import type { WebAuthnSigData } from "./webauthn.js";
+
+export const TESTNET = {
+  network: "testnet",
+  rpcUrl: "https://soroban-testnet.stellar.org",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  friendbotUrl: "https://friendbot.stellar.org",
+  networkPassphrase: "Test SDF Network ; September 2015",
+  nativeSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  usdcSac: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  reflectorOracle: "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+  reflectorOracleMainnet: "CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN",
+  explorer: "https://stellar.expert/explorer/testnet",
+} as const;
+
+export const explorerTx = (hash: string): string => `${TESTNET.explorer}/tx/${hash}`;
+export const explorerContract = (id: string): string => `${TESTNET.explorer}/contract/${id}`;
+export const explorerAccount = (id: string): string => `${TESTNET.explorer}/account/${id}`;
+
+/** Signs a 32-byte Soroban authorization payload with a passkey. */
+export interface PasskeyAuthSigner {
+  kind: "passkey";
+  sign(payload: Uint8Array): Promise<WebAuthnSigData>;
+}
+
+export type AuthSigner = Keypair | PasskeyAuthSigner;
+
+/* ------------------------------------------------------------------ */
+/* ScVal builders                                                      */
+/* ------------------------------------------------------------------ */
+
+export const scv = {
+  u32: (v: number): xdr.ScVal => nativeToScVal(v, { type: "u32" }),
+  u64: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "u64" }),
+  i128: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "i128" }),
+  symbol: (v: string): xdr.ScVal => nativeToScVal(v, { type: "symbol" }),
+  string: (v: string): xdr.ScVal => nativeToScVal(v, { type: "string" }),
+  bytes: (v: Uint8Array): xdr.ScVal => nativeToScVal(v, { type: "bytes" }),
+  address: (v: string): xdr.ScVal => new Address(v).toScVal(),
+  void: (): xdr.ScVal => xdr.ScVal.scvVoid(),
+  option: (v: xdr.ScVal | null | undefined): xdr.ScVal => v ?? xdr.ScVal.scvVoid(),
+  vec: (items: xdr.ScVal[]): xdr.ScVal => xdr.ScVal.scvVec(items),
+  /** A `#[contracttype]` struct: symbol-keyed map with keys sorted. */
+  struct: (fields: Record<string, xdr.ScVal>): xdr.ScVal =>
+    xdr.ScVal.scvMap(
+      Object.keys(fields)
+        .sort()
+        .map((k) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: fields[k]! })),
+    ),
+  /** A unit-variant `#[contracttype]` enum value, for example `Other(Symbol)`. */
+  enumVariant: (name: string, value?: xdr.ScVal): xdr.ScVal =>
+    xdr.ScVal.scvVec(value ? [xdr.ScVal.scvSymbol(name), value] : [xdr.ScVal.scvSymbol(name)]),
+};
+
+/** `WebAuthnSigData` as the contract's struct ScVal. */
+export function buildWebAuthnSigScVal(sig: WebAuthnSigData): xdr.ScVal {
+  if (sig.signature.length !== 64) throw new Error("signature must be 64 bytes");
+  return scv.struct({
+    authenticator_data: scv.bytes(sig.authenticatorData),
+    client_data_json: scv.bytes(sig.clientDataJson),
+    signature: scv.bytes(sig.signature),
+  });
+}
+
+/** Converts `scValToNative` output into JSON-safe values. */
+export function toJsonSafe(v: unknown): unknown {
+  if (typeof v === "bigint") return v.toString();
+  if (v instanceof Uint8Array) return bytesToHex(v);
+  if (Array.isArray(v)) {
+    // Unit-variant enums decode as a 1-element array holding the name.
+    if (v.length === 1 && typeof v[0] === "string" && /^[A-Z][A-Za-z]*$/.test(v[0])) return v[0];
+    return v.map(toJsonSafe);
+  }
+  if (v instanceof Map) {
+    const o: Record<string, unknown> = {};
+    for (const [k, val] of v) o[String(k)] = toJsonSafe(val);
+    return o;
+  }
+  if (v && typeof v === "object") {
+    const o: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) o[k] = toJsonSafe(val);
+    return o;
+  }
+  return v ?? null;
+}
+
+export function scValToJson(v: xdr.ScVal | undefined): unknown {
+  return v === undefined ? null : toJsonSafe(scValToNative(v));
+}
+
+/* ------------------------------------------------------------------ */
+/* Simulation helpers                                                  */
+/* ------------------------------------------------------------------ */
+
+type SimSuccess = rpc.Api.SimulateTransactionSuccessResponse;
+
+export function simInstructions(sim: SimSuccess): number {
+  const wire = sim.transactionData.build().toXdrObject() as unknown as {
+    resources: { instructions: number };
+  };
+  return Number(wire.resources.instructions);
+}
+
+export function simResourceFee(sim: SimSuccess): number {
+  return Number(sim.minResourceFee);
+}
+
+function credentialAddress(entry: xdr.SorobanAuthorizationEntry): string | null {
+  const c = entry.credentials as unknown as {
+    type: string;
+    address?: { address: xdr.ScAddress };
+    addressV2?: { address: xdr.ScAddress };
+    addressWithDelegates?: { addressCredentials: { address: xdr.ScAddress } };
+  };
+  const sc =
+    c.address?.address ?? c.addressV2?.address ?? c.addressWithDelegates?.addressCredentials.address ?? null;
+  return sc ? Address.fromScAddress(sc).toString() : null;
+}
+
+export interface InvokeOptions {
+  source: Keypair;
+  contractId: string;
+  method: string;
+  args: xdr.ScVal[];
+  /** Signers for address-credential auth entries, keyed by address. */
+  signers?: Record<string, AuthSigner>;
+  /** Wrap in a FeeBumpTransaction paid by this sponsor. */
+  feeBump?: Keypair;
+  /** Auth entry validity window in ledgers. */
+  validForLedgers?: number;
+}
+
+export interface InvokeResult {
+  hash: string;
+  ledger: number;
+  returnValue: unknown;
+  cpuInstructions: number;
+  recordingCpuInstructions: number;
+  checkAuthCpuInstructions: number;
+  resourceFeeStroops: number;
+  feeChargedStroops: number | null;
+  feeBumped: boolean;
+  feeSource: string;
+  innerSource: string;
+  signedAuthEntries: number;
+  passkeyAuthEntries: number;
+  explorerUrl: string;
+}
+
+/** State held between `prepareInvoke` and `completeInvoke` (external signing). */
+export interface PendingInvocation {
+  opts: Omit<InvokeOptions, "signers">;
+  sequence: string;
+  entries: xdr.SorobanAuthorizationEntry[];
+  passkeyIndex: number;
+  passkeyAddress: string;
+  validUntil: number;
+  payload: Uint8Array;
+  recordingCpuInstructions: number;
+  createdAt: number;
+}
+
+/**
+ * The RPC client throws JSON-RPC error bodies (`{ code, message }`) as plain
+ * objects; rethrow them as `Error`s so callers never print `[object Object]`.
+ */
+async function guard<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    throw e instanceof WaybillContractError ? e : toError(e);
+  }
+}
+
+export class WaybillStellar {
+  readonly server: rpc.Server;
+  readonly networkPassphrase: string;
+  readonly readSource: string;
+
+  constructor(opts: { rpcUrl?: string; networkPassphrase?: string; readSource?: string } = {}) {
+    this.server = new rpc.Server(opts.rpcUrl ?? TESTNET.rpcUrl);
+    this.networkPassphrase = opts.networkPassphrase ?? TESTNET.networkPassphrase;
+    this.readSource = opts.readSource ?? "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
+  }
+
+  private build(source: string, sequence: string, op: xdr.Operation): Transaction {
+    return new TransactionBuilder(new Account(source, sequence), {
+      fee: "100",
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(op)
+      .setTimeout(120)
+      .build();
+  }
+
+  private async simulate(tx: Transaction): Promise<SimSuccess> {
+    const sim = await this.server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new WaybillContractError(sim.error);
+    if (rpc.Api.isSimulationRestore(sim)) throw new Error("ledger entries are archived and need a restore");
+    return sim as SimSuccess;
+  }
+
+  async latestLedger(): Promise<{ sequence: number; protocolVersion: number }> {
+    const l = await guard(() => this.server.getLatestLedger());
+    return { sequence: l.sequence, protocolVersion: Number(l.protocolVersion) };
+  }
+
+  /** Read-only simulation. Costs nothing and submits nothing. */
+  async read<T = unknown>(
+    contractId: string,
+    method: string,
+    args: xdr.ScVal[] = [],
+  ): Promise<{ value: T; cpuInstructions: number; latestLedger: number }> {
+    const op = Operation.invokeContractFunction({ contract: contractId, function: method, args });
+    const sim = await guard(() => this.simulate(this.build(this.readSource, "0", op)));
+    return {
+      value: scValToJson(sim.result?.retval) as T,
+      cpuInstructions: simInstructions(sim),
+      latestLedger: sim.latestLedger,
+    };
+  }
+
+  private async signEntries(
+    entries: xdr.SorobanAuthorizationEntry[],
+    signers: Record<string, AuthSigner>,
+    source: Keypair,
+    validUntil: number,
+  ): Promise<{ entries: xdr.SorobanAuthorizationEntry[]; signed: number; passkey: number }> {
+    const out: xdr.SorobanAuthorizationEntry[] = [];
+    let signed = 0;
+    let passkey = 0;
+    for (const entry of entries) {
+      const addr = credentialAddress(entry);
+      if (addr === null) {
+        out.push(entry);
+        continue;
+      }
+      const signer = signers[addr] ?? (addr === source.publicKey() ? source : undefined);
+      if (!signer) throw new Error(`no signer for auth entry of ${addr}`);
+      if (signer instanceof Keypair) {
+        out.push(await authorizeEntry(entry, signer, validUntil, this.networkPassphrase));
+      } else {
+        out.push(
+          await authorizeEntry(
+            entry,
+            async (_preimage: unknown, payload: Uint8Array) => ({
+              signatureScVal: buildWebAuthnSigScVal(await signer.sign(Uint8Array.from(payload))),
+            }),
+            validUntil,
+            this.networkPassphrase,
+          ),
+        );
+        passkey++;
+      }
+      signed++;
+    }
+    return { entries: out, signed, passkey };
+  }
+
+  private async finalize(
+    opts: Omit<InvokeOptions, "signers">,
+    sequence: string,
+    entries: xdr.SorobanAuthorizationEntry[],
+    signedCount: number,
+    passkeyCount: number,
+    recordingCpu: number,
+    pass1: SimSuccess | null,
+  ): Promise<InvokeResult> {
+    const src = opts.source.publicKey();
+    let tx: Transaction;
+    let enforcingSim: SimSuccess;
+    if (signedCount > 0 || !pass1) {
+      const op = Operation.invokeContractFunction({
+        contract: opts.contractId,
+        function: opts.method,
+        args: opts.args,
+        auth: entries,
+      });
+      const tx2 = this.build(src, sequence, op);
+      enforcingSim = await this.simulate(tx2);
+      tx = rpc.assembleTransaction(tx2, enforcingSim).build();
+    } else {
+      const op = Operation.invokeContractFunction({
+        contract: opts.contractId,
+        function: opts.method,
+        args: opts.args,
+        auth: entries,
+      });
+      enforcingSim = pass1;
+      tx = rpc.assembleTransaction(this.build(src, sequence, op), pass1).build();
+    }
+    tx.sign(opts.source);
+    let envelope: Transaction | FeeBumpTransaction = tx;
+    if (opts.feeBump) {
+      const fb = TransactionBuilder.buildFeeBumpTransaction(opts.feeBump, tx.fee, tx, this.networkPassphrase);
+      fb.sign(opts.feeBump);
+      envelope = fb;
+    }
+    const sent = await this.server.sendTransaction(envelope);
+    if (sent.status === "ERROR") {
+      throw new Error(`transaction rejected: ${JSON.stringify(toJsonSafe(sent.errorResult ?? sent))}`);
+    }
+    const final = await this.server.pollTransaction(sent.hash, {
+      attempts: 40,
+      sleepStrategy: rpc.BasicSleepStrategy,
+    });
+    if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new Error(`transaction ${sent.hash} failed with status ${final.status}`);
+    }
+    const ok = final as rpc.Api.GetSuccessfulTransactionResponse;
+    const cpu = simInstructions(enforcingSim);
+    return {
+      hash: sent.hash,
+      ledger: ok.ledger,
+      returnValue: scValToJson(ok.returnValue),
+      cpuInstructions: cpu,
+      recordingCpuInstructions: recordingCpu,
+      checkAuthCpuInstructions: passkeyCount > 0 ? Math.max(0, cpu - recordingCpu) : 0,
+      resourceFeeStroops: simResourceFee(enforcingSim),
+      feeChargedStroops: await this.feeCharged(sent.hash),
+      feeBumped: Boolean(opts.feeBump),
+      feeSource: opts.feeBump ? opts.feeBump.publicKey() : src,
+      innerSource: src,
+      signedAuthEntries: signedCount,
+      passkeyAuthEntries: passkeyCount,
+      explorerUrl: explorerTx(sent.hash),
+    };
+  }
+
+  /** Fee actually charged, from Horizon (null if Horizon has not indexed it yet). */
+  async feeCharged(hash: string): Promise<number | null> {
+    for (let i = 0; i < 5; i++) {
+      try {
+        const res = await fetch(`${TESTNET.horizonUrl}/transactions/${hash}`);
+        if (res.ok) {
+          const j = (await res.json()) as { fee_charged?: string };
+          if (j.fee_charged) return Number(j.fee_charged);
+        }
+      } catch {
+        /* Horizon may lag the RPC by a ledger; retry. */
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return null;
+  }
+
+  /** Builds, signs (2-pass for custom accounts), optionally fee-bumps and submits. */
+  invoke(opts: InvokeOptions): Promise<InvokeResult> {
+    return guard(() => this.invokeInner(opts));
+  }
+
+  private async invokeInner(opts: InvokeOptions): Promise<InvokeResult> {
+    const src = opts.source.publicKey();
+    const account = await this.server.getAccount(src);
+    const sequence = account.sequenceNumber();
+    const op = Operation.invokeContractFunction({ contract: opts.contractId, function: opts.method, args: opts.args });
+    const pass1 = await this.simulate(this.build(src, sequence, op));
+    const recordingCpu = simInstructions(pass1);
+    const latest = await this.server.getLatestLedger();
+    const validUntil = latest.sequence + (opts.validForLedgers ?? 100);
+    const { entries, signed, passkey } = await this.signEntries(
+      pass1.result?.auth ?? [],
+      opts.signers ?? {},
+      opts.source,
+      validUntil,
+    );
+    return this.finalize(opts, sequence, entries, signed, passkey, recordingCpu, pass1);
+  }
+
+  /**
+   * First half of an externally signed passkey invocation: returns the
+   * 32-byte payload the passkey must sign as its WebAuthn challenge.
+   */
+  prepareInvoke(
+    opts: Omit<InvokeOptions, "signers">,
+    passkeyAddress: string,
+    otherSigners: Record<string, AuthSigner> = {},
+  ): Promise<PendingInvocation> {
+    return guard(() => this.prepareInner(opts, passkeyAddress, otherSigners));
+  }
+
+  private async prepareInner(
+    opts: Omit<InvokeOptions, "signers">,
+    passkeyAddress: string,
+    otherSigners: Record<string, AuthSigner>,
+  ): Promise<PendingInvocation> {
+    const src = opts.source.publicKey();
+    const account = await this.server.getAccount(src);
+    const sequence = account.sequenceNumber();
+    const op = Operation.invokeContractFunction({ contract: opts.contractId, function: opts.method, args: opts.args });
+    const pass1 = await this.simulate(this.build(src, sequence, op));
+    const latest = await this.server.getLatestLedger();
+    const validUntil = latest.sequence + (opts.validForLedgers ?? 100);
+    const raw = pass1.result?.auth ?? [];
+    const passkeyIndex = raw.findIndex((e) => credentialAddress(e) === passkeyAddress);
+    if (passkeyIndex < 0) throw new Error(`simulation produced no auth entry for ${passkeyAddress}`);
+    let payload: Uint8Array | null = null;
+    await authorizeEntry(
+      raw[passkeyIndex]!,
+      async (_preimage: unknown, p: Uint8Array) => {
+        payload = Uint8Array.from(p);
+        return { signatureScVal: xdr.ScVal.scvVoid() };
+      },
+      validUntil,
+      this.networkPassphrase,
+    );
+    if (!payload) throw new Error("could not compute authorization payload");
+    const entries: xdr.SorobanAuthorizationEntry[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (i === passkeyIndex) {
+        entries.push(raw[i]!);
+        continue;
+      }
+      const signedPart = await this.signEntries([raw[i]!], otherSigners, opts.source, validUntil);
+      entries.push(signedPart.entries[0]!);
+    }
+    return {
+      opts,
+      sequence,
+      entries,
+      passkeyIndex,
+      passkeyAddress,
+      validUntil,
+      payload,
+      recordingCpuInstructions: simInstructions(pass1),
+      createdAt: Date.now(),
+    };
+  }
+
+  /** Second half: attaches the passkey assertion and submits. */
+  completeInvoke(pending: PendingInvocation, sig: WebAuthnSigData): Promise<InvokeResult> {
+    return guard(() => this.completeInner(pending, sig));
+  }
+
+  private async completeInner(pending: PendingInvocation, sig: WebAuthnSigData): Promise<InvokeResult> {
+    const entries = [...pending.entries];
+    entries[pending.passkeyIndex] = await authorizeEntry(
+      pending.entries[pending.passkeyIndex]!,
+      async (_preimage: unknown, p: Uint8Array) => {
+        if (!bytesEqual(Uint8Array.from(p), pending.payload)) throw new Error("authorization payload changed");
+        return { signatureScVal: buildWebAuthnSigScVal(sig) };
+      },
+      pending.validUntil,
+      this.networkPassphrase,
+    );
+    const signedCount = entries.filter((e) => credentialAddress(e) !== null).length;
+    // Auth signatures bind the nonce and expiry, not the tx sequence, so a
+    // fresh sequence keeps the relayer usable between prepare and submit.
+    const fresh = await this.server.getAccount(pending.opts.source.publicKey());
+    return this.finalize(pending.opts, fresh.sequenceNumber(), entries, signedCount, 1, pending.recordingCpuInstructions, null);
+  }
+
+  /** Token balance via a read-only SAC `balance` simulation. */
+  async tokenBalance(tokenId: string, holder: string): Promise<bigint> {
+    const r = await this.read<string>(tokenId, "balance", [scv.address(holder)]);
+    return BigInt(r.value ?? "0");
+  }
+
+  /** Classic payment-free SAC transfer signed by `from`. */
+  async transfer(tokenId: string, from: Keypair, to: string, amount: bigint, feeBump?: Keypair): Promise<InvokeResult> {
+    return this.invoke({
+      source: from,
+      contractId: tokenId,
+      method: "transfer",
+      args: [scv.address(from.publicKey()), scv.address(to), scv.i128(amount)],
+      feeBump,
+    });
+  }
+}
+
+/** Funds a Testnet account through Friendbot. */
+export async function friendbotFund(publicKey: string): Promise<void> {
+  const res = await fetch(`${TESTNET.friendbotUrl}?addr=${encodeURIComponent(publicKey)}`);
+  if (!res.ok) {
+    const body = await res.text();
+    if (!/createAccountAlreadyExist|already funded/i.test(body)) {
+      throw new Error(`friendbot failed for ${publicKey}: ${res.status}`);
+    }
+  }
+}
+
+export async function accountExists(publicKey: string): Promise<boolean> {
+  const res = await fetch(`${TESTNET.horizonUrl}/accounts/${publicKey}`);
+  return res.ok;
+}
+
+/** Native XLM balance of a classic `G...` account in stroops, from Horizon (null when missing). */
+export async function nativeBalanceStroops(publicKey: string, horizonUrl: string = TESTNET.horizonUrl): Promise<bigint | null> {
+  const res = await fetch(`${horizonUrl}/accounts/${publicKey}`);
+  if (!res.ok) return null;
+  const j = (await res.json()) as { balances?: { asset_type: string; balance: string }[] };
+  const native = j.balances?.find((b) => b.asset_type === "native")?.balance;
+  if (!native) return null;
+  const [whole, frac = ""] = native.split(".");
+  return BigInt(whole!) * 10_000_000n + BigInt((frac + "0000000").slice(0, 7));
+}
+
+/**
+ * Testnet only. Friendbot only funds new accounts, so this funds a fresh
+ * throwaway keypair and merges it into `destination` (an existing `G...`
+ * account), adding about 10,000 Testnet XLM.
+ */
+export async function friendbotMergeInto(chain: WaybillStellar, destination: string): Promise<{ hash: string; via: string }> {
+  const tmp = Keypair.random();
+  await friendbotFund(tmp.publicKey());
+  const account = await guard(() => chain.server.getAccount(tmp.publicKey()));
+  const tx = new TransactionBuilder(account, { fee: "1000", networkPassphrase: chain.networkPassphrase })
+    .addOperation(Operation.accountMerge({ destination }))
+    .setTimeout(120)
+    .build();
+  tx.sign(tmp);
+  const sent = await guard(() => chain.server.sendTransaction(tx));
+  if (sent.status === "ERROR") {
+    throw new Error(`account merge rejected: ${JSON.stringify(toJsonSafe(sent.errorResult ?? sent))}`);
+  }
+  const final = await guard(() => chain.server.pollTransaction(sent.hash, { attempts: 40, sleepStrategy: rpc.BasicSleepStrategy }));
+  if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+    throw new Error(`account merge ${sent.hash} failed with status ${final.status}`);
+  }
+  return { hash: sent.hash, via: tmp.publicKey() };
+}
+
+export interface XlmTopUpResult {
+  holder: string;
+  balanceBeforeStroops: bigint;
+  balanceAfterStroops: bigint;
+  /** SAC transfer from the sponsor, null when the holder already had enough. */
+  topUpTxHash: string | null;
+  /** Friendbot merge into the sponsor, null when the sponsor had enough. */
+  sponsorRefill: { hash: string; via: string } | null;
+}
+
+/**
+ * Testnet only. Keeps `holder` (any `G...` or `C...` address) at or above
+ * `min` stroops of native XLM: when it is lower, the sponsor sends
+ * `target - balance`. A sponsor that would drop under `sponsorFloor` is
+ * first refilled with a Friendbot merge. `submit` serializes sponsor-sourced
+ * transactions (pass the caller's mutex).
+ */
+export async function ensureXlmBalance(opts: {
+  chain: WaybillStellar;
+  sponsor: Keypair;
+  holder: string;
+  min: bigint;
+  target: bigint;
+  sponsorFloor?: bigint;
+  horizonUrl?: string;
+  submit?: <T>(fn: () => Promise<T>) => Promise<T>;
+}): Promise<XlmTopUpResult> {
+  const { chain, sponsor, holder } = opts;
+  const before = await chain.tokenBalance(TESTNET.nativeSac, holder);
+  if (before >= opts.min) {
+    return { holder, balanceBeforeStroops: before, balanceAfterStroops: before, topUpTxHash: null, sponsorRefill: null };
+  }
+  const need = (opts.target > opts.min ? opts.target : opts.min) - before;
+  const floor = opts.sponsorFloor ?? 1_000n * 10_000_000n;
+  const sponsorBal = (await nativeBalanceStroops(sponsor.publicKey(), opts.horizonUrl)) ?? 0n;
+  const sponsorRefill = sponsorBal < need + floor ? await friendbotMergeInto(chain, sponsor.publicKey()) : null;
+  const submit = opts.submit ?? (<T>(fn: () => Promise<T>) => fn());
+  const r = await submit(() => chain.transfer(TESTNET.nativeSac, sponsor, holder, need));
+  return { holder, balanceBeforeStroops: before, balanceAfterStroops: before + need, topUpTxHash: r.hash, sponsorRefill };
+}

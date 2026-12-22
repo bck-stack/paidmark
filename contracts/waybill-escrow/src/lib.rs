@@ -1,0 +1,775 @@
+//! `waybill-escrow`: CAP-84 muxed invoice registry with FX-locked funding,
+//! milestone release, automatic split payouts and expiry refunds.
+//!
+//! Every invoice has a unique muxed contract deposit address
+//! `W... = (escrow contract, invoice id)`. Payments to that address carry the
+//! invoice id in the address itself, so no memo is ever needed.
+//!
+//! Storage rule: the host rejects `MuxedAddress` as a storage key, so the
+//! invoice id is extracted with `MuxedAddress::id()` and every key uses the
+//! plain `u64` id.
+#![no_std]
+
+use soroban_sdk::{
+    contract, contractevent, contractimpl, contracttype, token, Address, Env, MuxedAddress, String,
+    Symbol, Vec,
+};
+use waybill_types::{
+    bps_share, checked_add, checked_sub, usd_value_e7, validate_milestones, validate_splits,
+    within_slippage, FxGuardClient, FxQuote, MilestoneSpec, SplitRule, WaybillError,
+    MAX_SLIPPAGE_BPS,
+};
+
+#[cfg(test)]
+mod test;
+
+/// First invoice id. Ids are sequential from here.
+pub const FIRST_INVOICE_ID: u64 = 1001;
+/// Longest allowed invoice lifetime (366 days).
+pub const MAX_INVOICE_LIFETIME_SECS: u64 = 366 * 86_400;
+/// Maximum invoice reference length in bytes.
+pub const MAX_REFERENCE_LEN: u32 = 64;
+/// Maximum page size for `list_invoice_ids`.
+pub const MAX_PAGE: u32 = 50;
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InvoiceStatus {
+    Draft,
+    Funded,
+    PartiallyReleased,
+    Completed,
+    Refunded,
+}
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum FundingMethod {
+    None,
+    MuxedDeposit,
+    DirectReconcile,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Invoice {
+    pub id: u64,
+    pub creator: Address,
+    pub payer: Option<Address>,
+    pub reference: String,
+    pub invoice_currency: Symbol,
+    pub invoice_amount_e7: i128,
+    pub pay_token: Address,
+    pub pay_symbol: Symbol,
+    pub max_slippage_bps: u32,
+    pub expiry_ts: u64,
+    pub created_at: u64,
+    pub created_ledger: u32,
+    pub milestones: Vec<MilestoneSpec>,
+    pub released: Vec<bool>,
+    pub splits: Vec<SplitRule>,
+    pub status: InvoiceStatus,
+    pub quoted_pay_amount_stroops: i128,
+    pub quoted_fx_rate_e7: i128,
+    pub funded_amount: i128,
+    pub released_amount: i128,
+    pub refunded_amount: i128,
+    pub locked_pay_usd_e7: i128,
+    pub locked_fx_rate_e7: i128,
+    pub funded_at: u64,
+    pub funded_ledger: u32,
+    pub funding_method: FundingMethod,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitPayout {
+    pub recipient: Address,
+    pub bps: u32,
+    pub amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReceipt {
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub label: String,
+    pub payout_amount: i128,
+    pub payout_usd_e7: i128,
+    pub locked_fx_rate_e7: i128,
+    pub payouts: Vec<SplitPayout>,
+    pub released_at: u64,
+    pub released_ledger: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowStats {
+    pub total_invoices: u32,
+    pub funded_invoices: u32,
+    pub completed_invoices: u32,
+    pub refunded_invoices: u32,
+    pub milestones_released: u32,
+    pub direct_reconciliations: u32,
+    pub total_funded_usd_e7: i128,
+    pub next_invoice_id: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowConfig {
+    pub admin: Address,
+    pub fx_guard: Address,
+}
+
+#[contracttype]
+enum DataKey {
+    Config,
+    Stats,
+    PayToken(Symbol),
+    Tracked(Address),
+    Invoice(u64),
+    Receipts(u64),
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceCreated {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub creator: Address,
+    pub invoice_currency: Symbol,
+    pub invoice_amount_e7: i128,
+    pub pay_symbol: Symbol,
+    pub quoted_pay_amount_stroops: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceFunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+}
+
+#[contractevent(topics = ["direct_deposit_reconciled"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceDirectDepositReconciled {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReleased {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub payout_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceRefunded {
+    #[topic]
+    pub invoice_id: u64,
+    pub payer: Option<Address>,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayTokenRegistered {
+    #[topic]
+    pub symbol: Symbol,
+    pub token: Address,
+}
+
+#[contract]
+pub struct Escrow;
+
+fn bump_instance(env: &Env) {
+    waybill_types::ttl::bump_instance(env);
+}
+
+fn load_config(env: &Env) -> Result<EscrowConfig, WaybillError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Config)
+        .ok_or(WaybillError::NotInitialized)
+}
+
+fn load_stats(env: &Env) -> EscrowStats {
+    env.storage()
+        .instance()
+        .get(&DataKey::Stats)
+        .unwrap_or(EscrowStats {
+            total_invoices: 0,
+            funded_invoices: 0,
+            completed_invoices: 0,
+            refunded_invoices: 0,
+            milestones_released: 0,
+            direct_reconciliations: 0,
+            total_funded_usd_e7: 0,
+            next_invoice_id: FIRST_INVOICE_ID,
+        })
+}
+
+fn save_stats(env: &Env, stats: &EscrowStats) {
+    env.storage().instance().set(&DataKey::Stats, stats);
+    bump_instance(env);
+}
+
+fn load_invoice(env: &Env, id: u64) -> Result<Invoice, WaybillError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Invoice(id))
+        .ok_or(WaybillError::InvoiceNotFound)
+}
+
+fn save_invoice(env: &Env, invoice: &Invoice) {
+    let key = DataKey::Invoice(invoice.id);
+    env.storage().persistent().set(&key, invoice);
+    waybill_types::ttl::bump_persistent(env, &key);
+}
+
+fn tracked(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Tracked(token.clone()))
+        .unwrap_or(0)
+}
+
+fn set_tracked(env: &Env, token: &Address, value: i128) {
+    let key = DataKey::Tracked(token.clone());
+    env.storage().persistent().set(&key, &value);
+    waybill_types::ttl::bump_persistent(env, &key);
+}
+
+fn add_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), WaybillError> {
+    let v = checked_add(tracked(env, token), delta)?;
+    set_tracked(env, token, v);
+    Ok(())
+}
+
+fn sub_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), WaybillError> {
+    let v = checked_sub(tracked(env, token), delta)?;
+    if v < 0 {
+        return Err(WaybillError::MathOverflow);
+    }
+    set_tracked(env, token, v);
+    Ok(())
+}
+
+/// Live quote from `waybill-fx-guard`, with the guard's own error codes
+/// propagated (for example `StaleOraclePrice`).
+fn live_quote(env: &Env, invoice: &Invoice) -> Result<FxQuote, WaybillError> {
+    let cfg = load_config(env)?;
+    quote(
+        env,
+        &cfg.fx_guard,
+        &invoice.invoice_currency,
+        invoice.invoice_amount_e7,
+        &invoice.pay_symbol,
+    )
+}
+
+fn quote(
+    env: &Env,
+    fx_guard: &Address,
+    invoice_currency: &Symbol,
+    amount_e7: i128,
+    pay_symbol: &Symbol,
+) -> Result<FxQuote, WaybillError> {
+    match FxGuardClient::new(env, fx_guard).try_quote_settlement(
+        invoice_currency,
+        &amount_e7,
+        pay_symbol,
+    ) {
+        Ok(Ok(q)) => Ok(q),
+        Err(Ok(e)) => Err(e),
+        _ => Err(WaybillError::OracleUnavailable),
+    }
+}
+
+/// Shared checks before an invoice may be funded: `Draft`, not expired,
+/// payer binding, live slippage guard.
+fn prepare_funding(
+    env: &Env,
+    invoice: &mut Invoice,
+    payer: &Address,
+) -> Result<FxQuote, WaybillError> {
+    if invoice.status != InvoiceStatus::Draft {
+        return Err(WaybillError::InvalidInvoiceState);
+    }
+    if env.ledger().timestamp() > invoice.expiry_ts {
+        return Err(WaybillError::InvalidInvoiceState);
+    }
+    match &invoice.payer {
+        Some(bound) if bound != payer => return Err(WaybillError::Unauthorized),
+        Some(_) => {}
+        None => invoice.payer = Some(payer.clone()),
+    }
+    let live = live_quote(env, invoice)?;
+    if !within_slippage(
+        invoice.quoted_pay_amount_stroops,
+        live.pay_amount_stroops,
+        invoice.max_slippage_bps,
+    )? {
+        return Err(WaybillError::SlippageExceeded);
+    }
+    Ok(live)
+}
+
+fn lock_funding(
+    env: &Env,
+    invoice: &mut Invoice,
+    amount: i128,
+    live: &FxQuote,
+    method: FundingMethod,
+) -> Result<(), WaybillError> {
+    invoice.status = InvoiceStatus::Funded;
+    invoice.funded_amount = amount;
+    invoice.locked_pay_usd_e7 = usd_value_e7(amount, live.pay_usd_e7)?;
+    invoice.locked_fx_rate_e7 = live.fx_rate_e7;
+    invoice.funded_at = env.ledger().timestamp();
+    invoice.funded_ledger = env.ledger().sequence();
+    invoice.funding_method = method;
+    add_tracked(env, &invoice.pay_token, amount)?;
+    save_invoice(env, invoice);
+    let mut stats = load_stats(env);
+    stats.funded_invoices = stats.funded_invoices.saturating_add(1);
+    stats.total_funded_usd_e7 = checked_add(stats.total_funded_usd_e7, invoice.locked_pay_usd_e7)?;
+    if method == FundingMethod::DirectReconcile {
+        stats.direct_reconciliations = stats.direct_reconciliations.saturating_add(1);
+    }
+    save_stats(env, &stats);
+    Ok(())
+}
+
+fn refund_remaining(env: &Env, invoice: &mut Invoice) -> Result<i128, WaybillError> {
+    match invoice.status {
+        InvoiceStatus::Draft | InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
+        _ => return Err(WaybillError::InvalidInvoiceState),
+    }
+    let remaining = checked_sub(invoice.funded_amount, invoice.released_amount)?;
+    if remaining > 0 {
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(WaybillError::InvalidInvoiceState)?;
+        token::Client::new(env, &invoice.pay_token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(payer),
+            &remaining,
+        );
+        sub_tracked(env, &invoice.pay_token, remaining)?;
+    }
+    invoice.refunded_amount = remaining;
+    invoice.status = InvoiceStatus::Refunded;
+    save_invoice(env, invoice);
+    let mut stats = load_stats(env);
+    stats.refunded_invoices = stats.refunded_invoices.saturating_add(1);
+    save_stats(env, &stats);
+    InvoiceRefunded {
+        invoice_id: invoice.id,
+        payer: invoice.payer.clone(),
+        amount: remaining,
+    }
+    .publish(env);
+    Ok(remaining)
+}
+
+#[contractimpl]
+impl Escrow {
+    pub fn __constructor(env: Env, admin: Address, fx_guard: Address) -> Result<(), WaybillError> {
+        if env.storage().instance().has(&DataKey::Config) {
+            return Err(WaybillError::AlreadyInitialized);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::Config, &EscrowConfig { admin, fx_guard });
+        save_stats(&env, &load_stats(&env));
+        Ok(())
+    }
+
+    /// Admin-only: registers the token contract accepted for `symbol`, so an
+    /// invoice can never pair the `XLM` price with an unrelated token.
+    pub fn set_pay_token(env: Env, symbol: Symbol, token: Address) -> Result<(), WaybillError> {
+        let cfg = load_config(&env)?;
+        cfg.admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PayToken(symbol.clone()), &token);
+        bump_instance(&env);
+        PayTokenRegistered { symbol, token }.publish(&env);
+        Ok(())
+    }
+
+    pub fn get_pay_token(env: Env, symbol: Symbol) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PayToken(symbol))
+    }
+
+    pub fn get_config(env: Env) -> Result<EscrowConfig, WaybillError> {
+        load_config(&env)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_invoice(
+        env: Env,
+        creator: Address,
+        payer: Option<Address>,
+        reference: String,
+        invoice_currency: Symbol,
+        invoice_amount_e7: i128,
+        pay_token: Address,
+        pay_symbol: Symbol,
+        max_slippage_bps: u32,
+        expiry_ts: u64,
+        milestones: Vec<MilestoneSpec>,
+        splits: Vec<SplitRule>,
+    ) -> Result<u64, WaybillError> {
+        creator.require_auth();
+        let cfg = load_config(&env)?;
+        if invoice_amount_e7 <= 0 {
+            return Err(WaybillError::AmountTooLow);
+        }
+        if max_slippage_bps > MAX_SLIPPAGE_BPS {
+            return Err(WaybillError::SlippageExceeded);
+        }
+        let now = env.ledger().timestamp();
+        if expiry_ts <= now || expiry_ts - now > MAX_INVOICE_LIFETIME_SECS {
+            return Err(WaybillError::InvalidExpiry);
+        }
+        let ref_len = reference.len();
+        if ref_len == 0 || ref_len > MAX_REFERENCE_LEN {
+            return Err(WaybillError::InvalidInvoiceState);
+        }
+        let registered: Option<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PayToken(pay_symbol.clone()));
+        if registered != Some(pay_token.clone()) {
+            return Err(WaybillError::WrongContractAddress);
+        }
+        validate_milestones(&milestones)?;
+        validate_splits(&splits)?;
+
+        let q = quote(
+            &env,
+            &cfg.fx_guard,
+            &invoice_currency,
+            invoice_amount_e7,
+            &pay_symbol,
+        )?;
+
+        let mut stats = load_stats(&env);
+        let id = stats.next_invoice_id;
+        stats.next_invoice_id = id.checked_add(1).ok_or(WaybillError::MathOverflow)?;
+        stats.total_invoices = stats.total_invoices.saturating_add(1);
+
+        let mut released = Vec::new(&env);
+        for _ in 0..milestones.len() {
+            released.push_back(false);
+        }
+        let invoice = Invoice {
+            id,
+            creator: creator.clone(),
+            payer,
+            reference,
+            invoice_currency: invoice_currency.clone(),
+            invoice_amount_e7,
+            pay_token,
+            pay_symbol: pay_symbol.clone(),
+            max_slippage_bps,
+            expiry_ts,
+            created_at: now,
+            created_ledger: env.ledger().sequence(),
+            milestones,
+            released,
+            splits,
+            status: InvoiceStatus::Draft,
+            quoted_pay_amount_stroops: q.pay_amount_stroops,
+            quoted_fx_rate_e7: q.fx_rate_e7,
+            funded_amount: 0,
+            released_amount: 0,
+            refunded_amount: 0,
+            locked_pay_usd_e7: 0,
+            locked_fx_rate_e7: 0,
+            funded_at: 0,
+            funded_ledger: 0,
+            funding_method: FundingMethod::None,
+        };
+        save_invoice(&env, &invoice);
+        save_stats(&env, &stats);
+
+        InvoiceCreated {
+            invoice_id: id,
+            creator,
+            invoice_currency,
+            invoice_amount_e7,
+            pay_symbol,
+            quoted_pay_amount_stroops: q.pay_amount_stroops,
+        }
+        .publish(&env);
+        Ok(id)
+    }
+
+    /// Funds an invoice by paying its CAP-84 muxed address `W...`. The
+    /// invoice id comes from the address itself, so no memo is needed.
+    pub fn deposit_for_invoice(
+        env: Env,
+        payer: Address,
+        to_muxed: MuxedAddress,
+        amount: i128,
+    ) -> Result<Invoice, WaybillError> {
+        payer.require_auth();
+        if to_muxed.address() != env.current_contract_address() {
+            return Err(WaybillError::WrongContractAddress);
+        }
+        let invoice_id = to_muxed.id().ok_or(WaybillError::MissingInvoiceId)?;
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        if amount < live.pay_amount_stroops {
+            return Err(WaybillError::AmountTooLow);
+        }
+        token::Client::new(&env, &invoice.pay_token).transfer(&payer, &to_muxed, &amount);
+        lock_funding(
+            &env,
+            &mut invoice,
+            amount,
+            &live,
+            FundingMethod::MuxedDeposit,
+        )?;
+        InvoiceFunded {
+            invoice_id,
+            payer,
+            amount,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// Locks a plain token transfer that was sent straight to the invoice's
+    /// `W...` address (for example from an exchange or an external wallet)
+    /// into the invoice.
+    ///
+    /// Permissionless when the invoice already has a bound payer, because a
+    /// refund can then only reach that payer. When no payer is bound,
+    /// `payer` must authorize so nobody can claim someone else's deposit.
+    pub fn reconcile_direct_muxed_deposit(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Result<Invoice, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        if invoice.payer.is_none() {
+            payer.require_auth();
+        }
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        let balance =
+            token::Client::new(&env, &invoice.pay_token).balance(&env.current_contract_address());
+        let unallocated = checked_sub(balance, tracked(&env, &invoice.pay_token))?;
+        if unallocated < live.pay_amount_stroops {
+            return Err(WaybillError::AmountTooLow);
+        }
+        let target = live
+            .pay_amount_stroops
+            .max(invoice.quoted_pay_amount_stroops);
+        let lock = unallocated.min(target);
+        lock_funding(
+            &env,
+            &mut invoice,
+            lock,
+            &live,
+            FundingMethod::DirectReconcile,
+        )?;
+        InvoiceDirectDepositReconciled {
+            invoice_id,
+            payer,
+            amount: lock,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// Payer-approved release of one milestone, split atomically across all
+    /// recipients. The last unreleased milestone takes the exact remaining
+    /// balance and the last recipient takes the rounding remainder, so no
+    /// stroop is ever stranded.
+    pub fn release_milestone(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<MilestoneReceipt, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(WaybillError::InvalidInvoiceState)?;
+        payer.require_auth();
+        match invoice.status {
+            InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
+            _ => return Err(WaybillError::InvalidInvoiceState),
+        }
+        if milestone_index >= invoice.milestones.len() {
+            return Err(WaybillError::InvalidMilestoneIndex);
+        }
+        if invoice.released.get_unchecked(milestone_index) {
+            return Err(WaybillError::MilestoneAlreadyReleased);
+        }
+        let unreleased = invoice.released.iter().filter(|r| !*r).count();
+        let milestone = invoice.milestones.get_unchecked(milestone_index);
+        let payout = if unreleased == 1 {
+            checked_sub(invoice.funded_amount, invoice.released_amount)?
+        } else {
+            bps_share(invoice.funded_amount, milestone.bps)?
+        };
+
+        let token_client = token::Client::new(&env, &invoice.pay_token);
+        let contract = env.current_contract_address();
+        let mut payouts = Vec::new(&env);
+        let mut distributed: i128 = 0;
+        let n = invoice.splits.len();
+        for i in 0..n {
+            let split = invoice.splits.get_unchecked(i);
+            let share = if i + 1 == n {
+                checked_sub(payout, distributed)?
+            } else {
+                bps_share(payout, split.bps)?
+            };
+            distributed = checked_add(distributed, share)?;
+            if share > 0 {
+                token_client.transfer(&contract, MuxedAddress::from(&split.recipient), &share);
+            }
+            payouts.push_back(SplitPayout {
+                recipient: split.recipient.clone(),
+                bps: split.bps,
+                amount: share,
+            });
+        }
+
+        invoice.released.set(milestone_index, true);
+        invoice.released_amount = checked_add(invoice.released_amount, payout)?;
+        sub_tracked(&env, &invoice.pay_token, payout)?;
+        let all_released = invoice.released.iter().all(|r| r);
+        invoice.status = if all_released {
+            InvoiceStatus::Completed
+        } else {
+            InvoiceStatus::PartiallyReleased
+        };
+        save_invoice(&env, &invoice);
+
+        let payout_usd_e7 = if invoice.funded_amount > 0 {
+            waybill_types::checked_div(
+                waybill_types::checked_mul(invoice.locked_pay_usd_e7, payout)?,
+                invoice.funded_amount,
+            )?
+        } else {
+            0
+        };
+        let receipt = MilestoneReceipt {
+            invoice_id,
+            milestone_index,
+            label: milestone.label.clone(),
+            payout_amount: payout,
+            payout_usd_e7,
+            locked_fx_rate_e7: invoice.locked_fx_rate_e7,
+            payouts,
+            released_at: env.ledger().timestamp(),
+            released_ledger: env.ledger().sequence(),
+        };
+        let rkey = DataKey::Receipts(invoice_id);
+        let mut receipts: Vec<MilestoneReceipt> = env
+            .storage()
+            .persistent()
+            .get(&rkey)
+            .unwrap_or(Vec::new(&env));
+        receipts.push_back(receipt.clone());
+        env.storage().persistent().set(&rkey, &receipts);
+        waybill_types::ttl::bump_persistent(&env, &rkey);
+
+        let mut stats = load_stats(&env);
+        stats.milestones_released = stats.milestones_released.saturating_add(1);
+        if all_released {
+            stats.completed_invoices = stats.completed_invoices.saturating_add(1);
+        }
+        save_stats(&env, &stats);
+
+        MilestoneReleased {
+            invoice_id,
+            milestone_index,
+            payout_amount: payout,
+        }
+        .publish(&env);
+        Ok(receipt)
+    }
+
+    /// Permissionless after expiry: returns all unreleased escrow to the
+    /// payer and marks the invoice `Refunded`.
+    pub fn refund_expired(env: Env, invoice_id: u64) -> Result<i128, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        if env.ledger().timestamp() <= invoice.expiry_ts {
+            return Err(WaybillError::InvoiceNotExpired);
+        }
+        refund_remaining(&env, &mut invoice)
+    }
+
+    /// Creator-authorized voluntary cancellation at any time before
+    /// completion. Unreleased escrow goes back to the payer.
+    pub fn cancel_invoice(env: Env, invoice_id: u64) -> Result<i128, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        invoice.creator.require_auth();
+        refund_remaining(&env, &mut invoice)
+    }
+
+    pub fn get_invoice(env: Env, invoice_id: u64) -> Result<Invoice, WaybillError> {
+        load_invoice(&env, invoice_id)
+    }
+
+    /// Live settlement quote for an existing invoice.
+    pub fn quote_invoice(env: Env, invoice_id: u64) -> Result<FxQuote, WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        live_quote(&env, &invoice)
+    }
+
+    /// Invoice ids `FIRST_INVOICE_ID + start ..`, at most `limit` (capped at 50).
+    pub fn list_invoice_ids(env: Env, start: u32, limit: u32) -> Vec<u64> {
+        let next = load_stats(&env).next_invoice_id;
+        let mut out = Vec::new(&env);
+        let mut id = FIRST_INVOICE_ID.saturating_add(start as u64);
+        let cap = limit.min(MAX_PAGE);
+        while id < next && out.len() < cap {
+            out.push_back(id);
+            id += 1;
+        }
+        out
+    }
+
+    pub fn get_receipts(env: Env, invoice_id: u64) -> Vec<MilestoneReceipt> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Receipts(invoice_id))
+            .unwrap_or(Vec::new(&env))
+    }
+
+    pub fn get_stats(env: Env) -> EscrowStats {
+        load_stats(&env)
+    }
+
+    /// Escrowed amount of `token` currently allocated to invoices.
+    pub fn tracked_balance(env: Env, token: Address) -> i128 {
+        tracked(&env, &token)
+    }
+}

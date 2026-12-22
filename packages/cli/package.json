@@ -1,0 +1,23 @@
+{
+  "name": "@waybill/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Waybill command line: live Protocol 30 status, Reflector quotes, CAP-84 addresses, invoices and passkey verification.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "waybill": "./dist/index.js" },
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@waybill/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

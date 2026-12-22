@@ -1,0 +1,555 @@
+#!/usr/bin/env node
+/**
+ * Deploys the 4 Waybill contracts to Stellar Testnet and records live proof
+ * transactions in deployments/testnet.json.
+ *
+ * Usage: node scripts/deploy-testnet.mjs [--skip-build]
+ *
+ * The deployer is the Stellar CLI identity named by WAYBILL_DEPLOYER_IDENTITY
+ * (default: waybill-dev). Its secret is read in memory from
+ * `stellar keys show` and never written anywhere. Freshly generated Testnet
+ * helper keys (sponsor, relayer, demo payer passkey) are written only to the
+ * gitignored .env file so the API can operate the demo.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Horizon,
+  Keypair,
+  Operation,
+  TransactionBuilder,
+  TESTNET,
+  WaybillStellar,
+  createSoftwarePasskey,
+  deriveInvoiceAddress,
+  explorerContract,
+  explorerTx,
+  exportSoftwarePasskey,
+  friendbotFund,
+  fromE7,
+  bytesToHex,
+  buildWebAuthnSigScVal,
+  rpIdHash,
+  scv,
+  signWithSoftwarePasskey,
+  toE7,
+} from "../packages/sdk/dist/index.js";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const WASM_DIR = join(ROOT, "target", "wasm32v1-none", "release");
+const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
+const STALENESS_SECS = 900;
+const DEPEG_BPS = 200;
+const SLIPPAGE_BPS = 150;
+const INVOICE_EUR = "25";
+/** RP ID of the server-held demo passkeys; their accounts pin SHA-256 of it. */
+const DEMO_RP_ID = "waybill.local";
+const PHISHING_RP_ID = "waybill-login.evil";
+const STELLAR = process.platform === "win32" ? "stellar.exe" : "stellar";
+
+const log = (...a) => console.log("[deploy]", ...a);
+
+function cli(args, { capture = true } = {}) {
+  const r = spawnSync(STELLAR, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) {
+    throw new Error(`stellar ${args.slice(0, 3).join(" ")} failed:\n${r.stderr}\n${r.stdout}`);
+  }
+  const hashes = [...(r.stderr + "\n" + r.stdout).matchAll(/\b([0-9a-f]{64})\b/g)].map((m) => m[1]);
+  return { stdout: capture ? r.stdout.trim() : "", stderr: r.stderr, hashes };
+}
+
+function lastLine(s) {
+  return s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? "";
+}
+
+const MIN_DEPLOYER_XLM = 9_000;
+/** Upper bound of the Testnet upload fee per Wasm byte seen in December 2026 (about 0.19 XLM). */
+const UPLOAD_XLM_PER_BYTE = 0.25;
+
+async function nativeBalance(publicKey) {
+  const res = await fetch(`${TESTNET.horizonUrl}/accounts/${publicKey}`);
+  if (!res.ok) return 0;
+  const j = await res.json();
+  return Number(j.balances.find((b) => b.asset_type === "native")?.balance ?? 0);
+}
+
+/**
+ * Testnet Wasm uploads are priced by code size (about 0.19 XLM per byte in
+ * December 2026). If the deployer is low, fund a throwaway account with
+ * Friendbot and merge it into the deployer. Testnet only.
+ */
+async function ensureDeployerFunds(deployer, minXlm = MIN_DEPLOYER_XLM) {
+  let balance = await nativeBalance(deployer.publicKey());
+  log(`deployer balance ${balance.toFixed(2)} XLM (need ${minXlm.toFixed(0)})`);
+  while (balance < minXlm) {
+    const temp = Keypair.random();
+    await friendbotFund(temp.publicKey());
+    const acct = await new Horizon.Server(TESTNET.horizonUrl).loadAccount(temp.publicKey());
+    const tx = new TransactionBuilder(acct, { fee: "1000", networkPassphrase: TESTNET.networkPassphrase })
+      .addOperation(Operation.accountMerge({ destination: deployer.publicKey() }))
+      .setTimeout(60)
+      .build();
+    tx.sign(temp);
+    await new Horizon.Server(TESTNET.horizonUrl).submitTransaction(tx);
+    balance = await nativeBalance(deployer.publicKey());
+    log(`merged a Friendbot-funded Testnet account into the deployer: ${balance.toFixed(2)} XLM`);
+  }
+}
+
+async function main() {
+  const skipBuild = process.argv.includes("--skip-build");
+  const deployerPublic = execFileSync(STELLAR, ["keys", "address", IDENTITY], { encoding: "utf8" }).trim();
+  const deployer = Keypair.fromSecret(
+    execFileSync(STELLAR, ["keys", "show", IDENTITY], { encoding: "utf8" }).trim(),
+  );
+  if (deployer.publicKey() !== deployerPublic) throw new Error("identity mismatch");
+  log(`deployer ${deployerPublic} (${IDENTITY})`);
+
+  const chain = new WaybillStellar({ readSource: deployerPublic });
+  const latest = await chain.latestLedger();
+  if (latest.protocolVersion < 30) throw new Error(`Testnet protocol is ${latest.protocolVersion}, need 30`);
+  log(`Testnet protocol ${latest.protocolVersion}, ledger ${latest.sequence}`);
+
+  await ensureDeployerFunds(deployer);
+
+  if (!skipBuild) {
+    log("building WASM with stellar contract build");
+    cli(["contract", "build"], { capture: false });
+  }
+
+  const proofs = [];
+  const setupTxs = [];
+  const record = (step, title, r, extra = {}) => {
+    const p = {
+      step,
+      title,
+      txHash: r.hash,
+      ledger: r.ledger,
+      explorerUrl: explorerTx(r.hash),
+      cpuInstructions: r.cpuInstructions,
+      checkAuthCpuInstructions: r.checkAuthCpuInstructions,
+      resourceFeeStroops: r.resourceFeeStroops,
+      feeChargedStroops: r.feeChargedStroops,
+      feeBumped: r.feeBumped,
+      feeSource: r.feeSource,
+      innerSource: r.innerSource,
+      passkeyAuthEntries: r.passkeyAuthEntries,
+      ...extra,
+    };
+    proofs.push(p);
+    log(`proof ${step}: ${title} -> ${r.hash} (ledger ${r.ledger}, cpu ${r.cpuInstructions})`);
+    return p;
+  };
+  const setup = (title, r, extra = {}) => {
+    setupTxs.push({ title, txHash: r.hash, ledger: r.ledger, explorerUrl: explorerTx(r.hash), ...extra });
+    log(`setup: ${title} -> ${r.hash}`);
+  };
+
+  /* -------- 1. upload + deploy contracts -------- */
+  const upload = async (name) => {
+    const wasm = join(WASM_DIR, `${name}.wasm`);
+    if (!existsSync(wasm)) throw new Error(`missing ${wasm}; run stellar contract build`);
+    // Upload rent scales with code size (a 28 KB escrow simulated about
+    // 5,400 XLM), so top up before every upload, not only once at start.
+    await ensureDeployerFunds(deployer, Math.ceil(readFileSync(wasm).length * UPLOAD_XLM_PER_BYTE) + 1_500);
+    const r = cli(["contract", "upload", "--wasm", wasm, "--source", IDENTITY, "--network", "testnet"]);
+    const hash = lastLine(r.stdout);
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error(`unexpected upload output: ${r.stdout}`);
+    const txHash = r.hashes.find((h) => h !== hash) ?? null;
+    log(`uploaded ${name}: wasm ${hash}${txHash ? ` (tx ${txHash})` : " (already on ledger)"}`);
+    return { wasmHash: hash, uploadTx: txHash, sizeBytes: readFileSync(wasm).length };
+  };
+  const deploy = (wasmHash, ctorArgs) => {
+    const r = cli([
+      "contract",
+      "deploy",
+      "--wasm-hash",
+      wasmHash,
+      "--source",
+      IDENTITY,
+      "--network",
+      "testnet",
+      "--",
+      ...ctorArgs,
+    ]);
+    const id = lastLine(r.stdout);
+    if (!/^C[A-Z2-7]{55}$/.test(id)) throw new Error(`unexpected deploy output: ${r.stdout}`);
+    return { contractId: id, deployTx: r.hashes.find((h) => h !== wasmHash) ?? null };
+  };
+
+  const fxWasm = await upload("waybill_fx_guard");
+  const accountWasm = await upload("waybill_passkey_account");
+  const factoryWasm = await upload("waybill_account_factory");
+  const escrowWasm = await upload("waybill_escrow");
+  await ensureDeployerFunds(deployer);
+
+  const fx = deploy(fxWasm.wasmHash, [
+    "--admin", deployerPublic,
+    "--reflector_oracle", TESTNET.reflectorOracle,
+    "--max_staleness_secs", String(STALENESS_SECS),
+    "--depeg_tolerance_bps", String(DEPEG_BPS),
+  ]);
+  log(`fx-guard ${fx.contractId}`);
+  const factory = deploy(factoryWasm.wasmHash, ["--admin", deployerPublic, "--account_wasm_hash", accountWasm.wasmHash]);
+  log(`account-factory ${factory.contractId}`);
+  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId]);
+  log(`escrow ${escrow.contractId}`);
+
+  /* -------- 2. helper Testnet accounts -------- */
+  const relayer = Keypair.random();
+  const sponsor = Keypair.random();
+  const taxVault = Keypair.random();
+  const studioOps = Keypair.random();
+  const externalPayer = Keypair.random();
+  for (const [name, kp] of [
+    ["relayer", relayer],
+    ["api sponsor", sponsor],
+    ["tax vault", taxVault],
+    ["studio ops", studioOps],
+    ["external payer", externalPayer],
+  ]) {
+    await friendbotFund(kp.publicKey());
+    log(`friendbot funded ${name} ${kp.publicKey()}`);
+  }
+
+  setup(
+    "Register XLM native SAC as escrow settlement token",
+    await chain.invoke({
+      source: deployer,
+      contractId: escrow.contractId,
+      method: "set_pay_token",
+      args: [scv.symbol("XLM"), scv.address(TESTNET.nativeSac)],
+    }),
+  );
+  setup(
+    "Register Testnet USDC SAC as escrow settlement token",
+    await chain.invoke({
+      source: deployer,
+      contractId: escrow.contractId,
+      method: "set_pay_token",
+      args: [scv.symbol("USDC"), scv.address(TESTNET.usdcSac)],
+    }),
+  );
+
+  /* -------- Tx 1: live Reflector quote -------- */
+  const amountE7 = toE7(INVOICE_EUR);
+  const quoteTx = await chain.invoke({
+    source: deployer,
+    contractId: fx.contractId,
+    method: "quote_settlement",
+    args: [scv.symbol("EURC"), scv.i128(amountE7), scv.symbol("XLM")],
+  });
+  const q = quoteTx.returnValue;
+  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from live Reflector EURC and XLM prices", quoteTx, {
+    contract: "waybill-fx-guard",
+    quote: q,
+    summary: `25 EUR = ${fromE7(q.pay_amount_stroops, 7)} XLM (EURC $${fromE7(q.invoice_price_e7, 4)}, XLM $${fromE7(q.pay_usd_e7, 4)})`,
+  });
+
+  /* -------- Tx 2 / 3: passkey smart accounts via factory (fee-bumped) -------- */
+  const payerKey = await createSoftwarePasskey(DEMO_RP_ID);
+  const contractorKey = await createSoftwarePasskey(DEMO_RP_ID);
+  const pinnedRpIdHash = await rpIdHash(DEMO_RP_ID);
+  const deployAccount = (pk) =>
+    chain.invoke({
+      source: relayer,
+      feeBump: deployer,
+      contractId: factory.contractId,
+      method: "deploy_passkey_account",
+      args: [scv.bytes(pk.credentialId), scv.bytes(pk.publicKey), scv.option(null), scv.bytes(pinnedRpIdHash)],
+    });
+  const payerDeploy = await deployAccount(payerKey);
+  const payerAccount = payerDeploy.returnValue;
+  record(2, `waybill-account-factory.deploy_passkey_account: demo payer passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, payerDeploy, {
+    contract: "waybill-account-factory",
+    account: payerAccount,
+    credentialIdHex: bytesToHex(payerKey.credentialId),
+    publicKeyHex: bytesToHex(payerKey.publicKey),
+    rpId: DEMO_RP_ID,
+    rpIdHash: bytesToHex(pinnedRpIdHash),
+  });
+  const contractorDeploy = await deployAccount(contractorKey);
+  const contractorAccount = contractorDeploy.returnValue;
+  record(3, `waybill-account-factory.deploy_passkey_account: contractor passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, contractorDeploy, {
+    contract: "waybill-account-factory",
+    account: contractorAccount,
+    credentialIdHex: bytesToHex(contractorKey.credentialId),
+    publicKeyHex: bytesToHex(contractorKey.publicKey),
+    rpId: DEMO_RP_ID,
+    rpIdHash: bytesToHex(pinnedRpIdHash),
+  });
+  for (const account of [payerAccount, contractorAccount]) {
+    const signer = (await chain.read(account, "get_signer")).value;
+    if (signer.rp_id_hash !== bytesToHex(pinnedRpIdHash)) throw new Error(`${account} is not pinned to ${DEMO_RP_ID}`);
+  }
+  const predicted = (await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey)])).value;
+  if (predicted !== payerAccount) throw new Error("predict_address(credential_id, public_key) does not match the deployed account");
+  log(`accounts pinned to sha256(${DEMO_RP_ID}) = ${bytesToHex(pinnedRpIdHash)}; salt binds credential id and public key`);
+
+  // Zero-fee simulation: the deployed account verifies a real assertion.
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const previewSig = await signWithSoftwarePasskey(payerKey, challenge);
+  const preview = await chain.read(payerAccount, "verify_assertion_preview", [
+    scv.bytes(challenge),
+    buildWebAuthnSigScVal(previewSig),
+  ]);
+  if (preview.value !== true) throw new Error("verify_assertion_preview did not return true");
+  log(`verify_assertion_preview simulated: true, cpu ${preview.cpuInstructions}`);
+
+  // Settlement funds for the demo payer smart account (it still pays 0 fees).
+  setup(
+    "Fund demo payer passkey account with 700 Testnet XLM (settlement funds, not fees)",
+    await chain.transfer(TESTNET.nativeSac, deployer, payerAccount, toE7("700")),
+  );
+
+  const payerSigner = { kind: "passkey", sign: (payload) => signWithSoftwarePasskey(payerKey, payload) };
+  const milestones = scv.vec([
+    scv.struct({ label: scv.string("Delivery"), bps: scv.u32(5000) }),
+    scv.struct({ label: scv.string("Sign-off"), bps: scv.u32(5000) }),
+  ]);
+  const splits = scv.vec([
+    scv.struct({ recipient: scv.address(contractorAccount), bps: scv.u32(8000) }),
+    scv.struct({ recipient: scv.address(taxVault.publicKey()), bps: scv.u32(1500) }),
+    scv.struct({ recipient: scv.address(studioOps.publicKey()), bps: scv.u32(500) }),
+  ]);
+  const expiry = Math.floor(Date.now() / 1000) + 30 * 86_400;
+  const createInvoice = (reference, payer) =>
+    chain.invoke({
+      source: deployer,
+      contractId: escrow.contractId,
+      method: "create_invoice",
+      args: [
+        scv.address(deployerPublic),
+        scv.option(payer ? scv.address(payer) : null),
+        scv.string(reference),
+        scv.symbol("EURC"),
+        scv.i128(amountE7),
+        scv.address(TESTNET.nativeSac),
+        scv.symbol("XLM"),
+        scv.u32(SLIPPAGE_BPS),
+        scv.u64(expiry),
+        milestones,
+        splits,
+      ],
+    });
+  const liveQuote = async (id) =>
+    BigInt((await chain.read(escrow.contractId, "quote_invoice", [scv.u64(id)])).value.pay_amount_stroops);
+  const depositWithPasskey = async (id) => {
+    const amount = await liveQuote(id);
+    const w = deriveInvoiceAddress(escrow.contractId, id);
+    const r = await chain.invoke({
+      source: relayer,
+      feeBump: deployer,
+      contractId: escrow.contractId,
+      method: "deposit_for_invoice",
+      args: [scv.address(payerAccount), scv.address(w), scv.i128(amount)],
+      signers: { [payerAccount]: payerSigner },
+    });
+    return { r, amount, w };
+  };
+
+  /* -------- Tx 4: create invoice #1001 -------- */
+  const c1 = await createInvoice("Q4 Design Retainer", null);
+  const id1 = Number(c1.returnValue);
+  const w1 = deriveInvoiceAddress(escrow.contractId, id1);
+  record(4, `waybill-escrow.create_invoice #${id1}: 25 EUR, milestones 50/50, split 80/15/5`, c1, {
+    contract: "waybill-escrow",
+    invoiceId: id1,
+    muxedAddress: w1,
+  });
+
+  /* -------- Tx 5: passkey deposit to W... -------- */
+  const d1 = await depositWithPasskey(id1);
+  record(5, `waybill-escrow.deposit_for_invoice #${id1}: XLM paid to CAP-84 address ${w1} with no memo, passkey-signed, fee-bumped`, d1.r, {
+    contract: "waybill-escrow",
+    invoiceId: id1,
+    muxedAddress: w1,
+    amountStroops: d1.amount.toString(),
+  });
+
+  /* -------- Tx 6 / 7: passkey releases -------- */
+  const release = (id, idx) =>
+    chain.invoke({
+      source: relayer,
+      feeBump: deployer,
+      contractId: escrow.contractId,
+      method: "release_milestone",
+      args: [scv.u64(id), scv.u32(idx)],
+      signers: { [payerAccount]: payerSigner },
+    });
+  const payerXlmBefore = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
+  const r0 = await release(id1, 0);
+  const payerXlmAfter = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
+  record(6, `waybill-escrow.release_milestone #${id1} milestone 0: WebAuthn secp256r1 __check_auth by passkey account, gasless FeeBumpTransaction`, r0, {
+    contract: "waybill-escrow",
+    invoiceId: id1,
+    passkeyAccount: payerAccount,
+    passkeyXlmSpentStroops: (payerXlmBefore - payerXlmAfter).toString(),
+    receipt: r0.returnValue,
+  });
+  const r1 = await release(id1, 1);
+  const inv1 = (await chain.read(escrow.contractId, "get_invoice", [scv.u64(id1)])).value;
+  const paid = r1.returnValue.payouts.reduce((a, p) => a + BigInt(p.amount), 0n) +
+    r0.returnValue.payouts.reduce((a, p) => a + BigInt(p.amount), 0n);
+  if (paid !== BigInt(inv1.funded_amount)) throw new Error("split payouts do not sum to the funded amount");
+  record(7, `waybill-escrow.release_milestone #${id1} milestone 1: invoice Completed, 3-way split with 0 stroop dust`, r1, {
+    contract: "waybill-escrow",
+    invoiceId: id1,
+    status: inv1.status,
+    fundedStroops: inv1.funded_amount,
+    paidOutStroops: paid.toString(),
+    receipt: r1.returnValue,
+  });
+
+  /* -------- Tx 8: direct SAC transfer to W... + reconcile -------- */
+  const c2 = await createInvoice("Brand Sprint (external wallet)", externalPayer.publicKey());
+  const id2 = Number(c2.returnValue);
+  const w2 = deriveInvoiceAddress(escrow.contractId, id2);
+  setup(`waybill-escrow.create_invoice #${id2} bound to external payer`, c2, { invoiceId: id2 });
+  const amount2 = await liveQuote(id2);
+  const direct = await chain.transfer(TESTNET.nativeSac, externalPayer, w2, amount2);
+  record(8, `Plain SAC token.transfer from an external wallet straight to ${w2} (invoice #${id2}), no memo`, direct, {
+    contract: "native XLM SAC",
+    invoiceId: id2,
+    muxedAddress: w2,
+    amountStroops: amount2.toString(),
+  });
+  const rec = await chain.invoke({
+    source: relayer,
+    contractId: escrow.contractId,
+    method: "reconcile_direct_muxed_deposit",
+    args: [scv.u64(id2), scv.address(externalPayer.publicKey())],
+  });
+  record(9, `waybill-escrow.reconcile_direct_muxed_deposit #${id2}: permissionless memo-less reconciliation`, rec, {
+    contract: "waybill-escrow",
+    invoiceId: id2,
+    fundingMethod: rec.returnValue.funding_method,
+  });
+
+  /* -------- Tx 10: active funded invoice for judges -------- */
+  const c3 = await createInvoice("Website Rebuild Phase 2", null);
+  const id3 = Number(c3.returnValue);
+  setup(`waybill-escrow.create_invoice #${id3}`, c3, { invoiceId: id3 });
+  const d3 = await depositWithPasskey(id3);
+  record(10, `waybill-escrow.deposit_for_invoice #${id3}: funded and left open for live release testing`, d3.r, {
+    contract: "waybill-escrow",
+    invoiceId: id3,
+    muxedAddress: d3.w,
+    amountStroops: d3.amount.toString(),
+  });
+
+  /* -------- Tx 11: RP-ID pinned passkey verification -------- */
+  const rpChallenge = crypto.getRandomValues(new Uint8Array(32));
+  const rpSig = await signWithSoftwarePasskey(payerKey, rpChallenge);
+  const phishingSig = await signWithSoftwarePasskey({ ...payerKey, rpId: PHISHING_RP_ID }, rpChallenge);
+  let wrongOriginRejection = "accepted";
+  try {
+    await chain.read(payerAccount, "verify_assertion_preview", [scv.bytes(rpChallenge), buildWebAuthnSigScVal(phishingSig)]);
+  } catch (e) {
+    wrongOriginRejection = e?.errorName ?? String(e?.message ?? e);
+  }
+  if (wrongOriginRejection !== "RpIdMismatch") throw new Error(`wrong-origin assertion was not rejected with RpIdMismatch: ${wrongOriginRejection}`);
+  const rpTx = await chain.invoke({
+    source: deployer,
+    contractId: payerAccount,
+    method: "verify_assertion_preview",
+    args: [scv.bytes(rpChallenge), buildWebAuthnSigScVal(rpSig)],
+  });
+  if (rpTx.returnValue !== true) throw new Error("pinned verify_assertion_preview did not return true");
+  record(
+    11,
+    `waybill-passkey-account.verify_assertion_preview on the RP-ID-pinned demo payer: assertion for ${DEMO_RP_ID} verified on-chain; the same key signing for ${PHISHING_RP_ID} is rejected with RpIdMismatch (#26)`,
+    rpTx,
+    {
+      contract: "waybill-passkey-account",
+      account: payerAccount,
+      rpId: DEMO_RP_ID,
+      rpIdHash: bytesToHex(pinnedRpIdHash),
+      wrongOriginRpId: PHISHING_RP_ID,
+      wrongOriginRejection,
+    },
+  );
+
+  const stats = (await chain.read(escrow.contractId, "get_stats")).value;
+  const health = (await chain.read(fx.contractId, "health")).value;
+  const finalLedger = await chain.latestLedger();
+
+  const out = {
+    project: "waybill",
+    network: "testnet",
+    protocolVersion: finalLedger.protocolVersion,
+    networkPassphrase: TESTNET.networkPassphrase,
+    rpcUrl: TESTNET.rpcUrl,
+    horizonUrl: TESTNET.horizonUrl,
+    deployedAt: new Date().toISOString(),
+    deployedAtLedger: latest.sequence,
+    deployer: deployerPublic,
+    contracts: {
+      fxGuard: { contractId: fx.contractId, wasmHash: fxWasm.wasmHash, wasmBytes: fxWasm.sizeBytes, uploadTx: fxWasm.uploadTx, deployTx: fx.deployTx, explorerUrl: explorerContract(fx.contractId) },
+      passkeyAccount: { wasmHash: accountWasm.wasmHash, wasmBytes: accountWasm.sizeBytes, uploadTx: accountWasm.uploadTx, note: "Deployed per user by waybill-account-factory" },
+      accountFactory: { contractId: factory.contractId, wasmHash: factoryWasm.wasmHash, wasmBytes: factoryWasm.sizeBytes, uploadTx: factoryWasm.uploadTx, deployTx: factory.deployTx, explorerUrl: explorerContract(factory.contractId) },
+      escrow: { contractId: escrow.contractId, wasmHash: escrowWasm.wasmHash, wasmBytes: escrowWasm.sizeBytes, uploadTx: escrowWasm.uploadTx, deployTx: escrow.deployTx, explorerUrl: explorerContract(escrow.contractId) },
+    },
+    references: {
+      reflectorOracle: TESTNET.reflectorOracle,
+      reflectorOracleMainnet: TESTNET.reflectorOracleMainnet,
+      nativeXlmSac: TESTNET.nativeSac,
+      usdcSac: TESTNET.usdcSac,
+    },
+    config: { maxStalenessSecs: STALENESS_SECS, depegToleranceBps: DEPEG_BPS, defaultSlippageBps: SLIPPAGE_BPS },
+    accounts: {
+      deployerAndFeeSponsor: deployerPublic,
+      relayer: relayer.publicKey(),
+      apiSponsor: sponsor.publicKey(),
+      demoPayerPasskeyAccount: payerAccount,
+      contractorPasskeyAccount: contractorAccount,
+      taxVault: taxVault.publicKey(),
+      studioOps: studioOps.publicKey(),
+      externalPayer: externalPayer.publicKey(),
+    },
+    invoices: [
+      { invoiceId: id1, reference: "Q4 Design Retainer", muxedAddress: w1, expectedStatus: "Completed" },
+      { invoiceId: id2, reference: "Brand Sprint (external wallet)", muxedAddress: w2, expectedStatus: "Funded" },
+      { invoiceId: id3, reference: "Website Rebuild Phase 2", muxedAddress: d3.w, expectedStatus: "Funded" },
+    ],
+    passkeyPreview: { account: payerAccount, verified: true, cpuInstructions: preview.cpuInstructions },
+    rpIdPinning: {
+      rpId: DEMO_RP_ID,
+      rpIdHash: bytesToHex(pinnedRpIdHash),
+      pinnedAccounts: [payerAccount, contractorAccount],
+      proofStep: 11,
+      proofTx: rpTx.hash,
+      wrongOriginRpId: PHISHING_RP_ID,
+      wrongOriginRejection,
+      accountSalt: "sha256(credential_id || public_key)",
+    },
+    stats,
+    fxHealthAtDeploy: health,
+    proofs,
+    setupTransactions: setupTxs,
+  };
+  mkdirSync(join(ROOT, "deployments"), { recursive: true });
+  writeFileSync(join(ROOT, "deployments", "testnet.json"), JSON.stringify(out, null, 2) + "\n");
+  log("wrote deployments/testnet.json");
+
+  const exported = await exportSoftwarePasskey(payerKey);
+  const env = [
+    "# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file.",
+    `WAYBILL_SPONSOR_SECRET=${sponsor.secret()}`,
+    `WAYBILL_CHANNEL_SECRET=${relayer.secret()}`,
+    `WAYBILL_DEMO_PAYER_ACCOUNT=${payerAccount}`,
+    `WAYBILL_DEMO_PAYER_PASSKEY=${Buffer.from(JSON.stringify(exported)).toString("base64")}`,
+    `WAYBILL_EXTERNAL_PAYER_SECRET=${externalPayer.secret()}`,
+    "PORT=8788",
+    "",
+  ].join("\n");
+  writeFileSync(join(ROOT, ".env"), env);
+  log("wrote .env (gitignored) with Testnet helper keys for the API demo");
+}
+
+main().catch((e) => {
+  console.error("[deploy] FAILED:", e?.stack ?? e);
+  process.exit(1);
+});

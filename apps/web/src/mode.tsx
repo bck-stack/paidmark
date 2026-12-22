@@ -1,0 +1,124 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+
+/**
+ * Plain English vs Technical copy. Persisted in localStorage and mirrored
+ * in the `?mode=plain|technical` URL parameter; Plain is the default.
+ */
+export type Mode = "plain" | "technical";
+
+const STORAGE_KEY = "waybill-mode";
+
+function readInitialMode(): Mode {
+  const fromUrl = new URLSearchParams(window.location.search).get("mode");
+  if (fromUrl === "plain" || fromUrl === "technical") return fromUrl;
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    if (stored === "plain" || stored === "technical") return stored;
+  } catch {
+    /* storage blocked */
+  }
+  return "plain";
+}
+
+export const COPY = {
+  plain: {
+    headerTagline: "Get paid from anywhere in 5 seconds",
+    networkBadge: "Live on Stellar",
+    testnetBadge: "Test money only",
+    eyebrow: "Invoicing for freelancers and studios",
+    heroTitle: "Get paid in euros. Zero wallet setup.",
+    heroSubtitle:
+      "Send one link. Your client pays with FaceID, zero gas fees, and no memo codes, and your split hits contractor and tax accounts in 5 seconds.",
+    heroNote: "Everything below runs live on the Stellar test network with test money.",
+    tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
+    selfTestTitle: "Check that it all works live (5 seconds)",
+    selfTestSubtitle: "Reads the live contracts without sending money. Costs nothing.",
+    selfTestLabels: [
+      "Live euro, dollar and XLM exchange rates",
+      "One payment address per invoice",
+      "FaceID-style signature checked by the contract",
+      "Protection against bad exchange rates",
+      "Network fees covered for your client",
+    ],
+    telemetry: { network: "Stellar test network", eurUsd: "EUR/USD", sponsorOn: "Fees covered (clients pay $0)", sponsorLow: "Fee sponsor low" },
+    liveStats: "Live Stats",
+    invoiceBuilderSubtitle: "Bill in EUR or USD. Your client pays in digital dollars or XLM at today's live rate.",
+    quoteTitle: "Live exchange rate",
+    quoteSubtitle: "Today's rate from the Reflector price feed, locked when your client pays",
+    depositLabel: "Payment address for this invoice",
+    invoicesTitle: "Your invoices",
+    proofsContractsTitle: "Live contracts",
+  },
+  technical: {
+    headerTagline: "Stablecoin invoicing and milestone escrow",
+    networkBadge: "Protocol 30",
+    testnetBadge: "Testnet only",
+    eyebrow: "Stellar Hacks: Full Orbit",
+    heroTitle: "Seed-free, gasless, memo-less stablecoin invoicing on Stellar Protocol 30.",
+    heroSubtitle:
+      "CAP-51 WebAuthn secp256r1 passkey smart accounts, FeeBumpTransaction sponsorship, CAP-84 W... invoice routing, and Reflector SEP-40 FX-locked milestone escrow.",
+    heroNote: "Every button below runs against contracts deployed on Stellar Testnet.",
+    tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
+    selfTestTitle: "5-second judge self-test",
+    selfTestSubtitle: "Read-only simulations against the deployed Testnet contracts. Spends 0 XLM.",
+    selfTestLabels: [
+      "Reflector EURC / USDC / XLM live prices",
+      "CAP-84 W... invoice lookup",
+      "On-chain WebAuthn secp256r1 verification",
+      "Slippage guard rejection (SlippageExceeded)",
+      "Fee-bump sponsor readiness",
+    ],
+    telemetry: { network: "Stellar Testnet Protocol", eurUsd: "Reflector EUR/USD", sponsorOn: "Gas Sponsor Active (0 XLM User Fee)", sponsorLow: "Gas Sponsor Low" },
+    liveStats: "Live Stats",
+    invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in XLM or USDC, priced live by Reflector SEP-40.",
+    quoteTitle: "Live Reflector FX quote",
+    quoteSubtitle: "waybill-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
+    depositLabel: "CAP-84 W... deposit address",
+    invoicesTitle: "Testnet invoices",
+    proofsContractsTitle: "Deployed contracts",
+  },
+} as const;
+
+export type Copy = (typeof COPY)[Mode];
+
+interface ModeValue {
+  mode: Mode;
+  setMode: (m: Mode) => void;
+  copy: Copy;
+}
+
+const ModeContext = createContext<ModeValue>({ mode: "plain", setMode: () => undefined, copy: COPY.plain });
+
+export function ModeProvider({ children }: { children: ReactNode }) {
+  const [mode, setModeState] = useState<Mode>(readInitialMode);
+
+  const setMode = useCallback((m: Mode) => {
+    setModeState(m);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, m);
+    } catch {
+      /* storage blocked */
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set("mode", m);
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.mode = mode;
+  }, [mode]);
+
+  const value = useMemo(() => ({ mode, setMode, copy: COPY[mode] }), [mode, setMode]);
+  return <ModeContext.Provider value={value}>{children}</ModeContext.Provider>;
+}
+
+export function useMode(): ModeValue {
+  return useContext(ModeContext);
+}
+
+/** Keeps the current mode when linking to another view of the app. */
+export function withMode(href: string, mode: Mode): string {
+  const url = new URL(href, window.location.origin);
+  url.searchParams.set("mode", mode);
+  return `${url.pathname}${url.search}`;
+}

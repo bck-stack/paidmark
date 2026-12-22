@@ -1,0 +1,381 @@
+import { useEffect, useMemo, useState } from "react";
+import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@waybill/sdk/browser";
+import { api, type AppState, type TxInfo } from "../api";
+import { Qr } from "../components/Qr";
+import { SavingsCalculator } from "../components/SavingsCalculator";
+import { useMode } from "../mode";
+import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
+import { cpu, usd } from "../format";
+import { payLink } from "../receipts";
+import { PayrollBatch } from "./PayrollBatch";
+import { signChallenge, type WalletRecord } from "../wallet";
+
+interface Row {
+  label: string;
+  bps: number;
+}
+interface SplitRow {
+  name: string;
+  recipient: string;
+  bps: number;
+}
+
+interface Created {
+  invoiceId: number;
+  muxedAddress: string;
+  txHash: string;
+  quote: FxQuoteJson;
+  pay: string;
+  currency: string;
+  amount: string;
+  payerMode: "demo" | "wallet";
+  reference: string;
+}
+
+/** Tab 2: a Single Invoice builder (default) or a multi-contractor Payroll Batch. */
+export function InvoiceTab(props: {
+  state: AppState | null;
+  wallet: WalletRecord | null;
+  onCreated: () => void;
+  openInvoice: (id: number) => void;
+}) {
+  const [mode, setMode] = useState<"single" | "batch">("single");
+  return (
+    <div className="space-y-5">
+      <SavingsCalculator state={props.state} />
+      <Segmented
+        value={mode}
+        onChange={setMode}
+        testIdPrefix="mode"
+        options={[
+          { value: "single", label: "Single Invoice" },
+          { value: "batch", label: "Payroll Batch" },
+        ]}
+      />
+      {mode === "single" ? <SingleInvoice {...props} /> : <PayrollBatch state={props.state} onCreated={props.onCreated} />}
+    </div>
+  );
+}
+
+function SingleInvoice({
+  state,
+  wallet,
+  onCreated,
+  openInvoice,
+}: {
+  state: AppState | null;
+  wallet: WalletRecord | null;
+  onCreated: () => void;
+  openInvoice: (id: number) => void;
+}) {
+  const { copy } = useMode();
+  const [reference, setReference] = useState("Q4 Design Retainer");
+  const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
+  const [amount, setAmount] = useState("25");
+  const [pay, setPay] = useState<"XLM" | "USDC">("XLM");
+  const [slippage, setSlippage] = useState(150);
+  const [milestones, setMilestones] = useState<Row[]>([
+    { label: "Delivery", bps: 5000 },
+    { label: "Sign-off", bps: 5000 },
+  ]);
+  const [payerMode, setPayerMode] = useState<"demo" | "wallet">("demo");
+  const [splits, setSplits] = useState<SplitRow[] | null>(null);
+  const [quote, setQuote] = useState<(FxQuoteJson & { cpuInstructions: number }) | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [created, setCreated] = useState<Created | null>(null);
+  const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string } | null>(null);
+
+  useEffect(() => {
+    if (!state || splits) return;
+    setSplits([
+      { name: "Contractor", recipient: wallet?.meta.accountAddress ?? state.deployment.accounts.contractorPasskeyAccount, bps: 8000 },
+      { name: "Tax Vault", recipient: state.deployment.accounts.taxVault, bps: 1500 },
+      { name: "Studio Ops", recipient: state.deployment.accounts.studioOps, bps: 500 },
+    ]);
+  }, [state, wallet, splits]);
+
+  useEffect(() => {
+    if (!wallet && payerMode === "wallet") setPayerMode("demo");
+  }, [wallet, payerMode]);
+
+  useEffect(() => {
+    if (!/^\d{1,9}(\.\d{1,7})?$/.test(amount) || Number(amount) <= 0) {
+      setQuote(null);
+      setQuoteError("Enter a positive amount");
+      return;
+    }
+    const t = setTimeout(() => {
+      api
+        .quote(currency, amount, pay)
+        .then((q) => {
+          setQuote(q);
+          setQuoteError(null);
+        })
+        .catch((e: unknown) => setQuoteError(e instanceof Error ? e.message : String(e)));
+    }, 350);
+    return () => clearTimeout(t);
+  }, [currency, amount, pay]);
+
+  const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
+  const spError = useMemo(() => (splits ? validateBps(splits.map((s) => s.bps)) : "loading"), [splits]);
+
+  const create = async () => {
+    if (!splits) return;
+    setBusy("create");
+    setError(null);
+    setFunded(null);
+    try {
+      const r = await api.createInvoice({
+        reference,
+        currency,
+        amount,
+        pay,
+        slippageBps: slippage,
+        expiryDays: 30,
+        milestones,
+        splits: splits.map(({ recipient, bps }) => ({ recipient, bps })),
+        payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
+      });
+      setCreated({ ...r, pay, currency, amount, payerMode, reference });
+      onCreated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const payDemo = async () => {
+    if (!created) return;
+    setBusy("pay");
+    setError(null);
+    try {
+      const r = await api.fundDemo(created.invoiceId);
+      setFunded({ tx: r.tx, fundedStroops: r.fundedStroops });
+      onCreated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const payWithWallet = async () => {
+    if (!created || !wallet) return;
+    setBusy("pay");
+    setError(null);
+    try {
+      const prep = await api.fundPrepare(created.invoiceId, wallet.meta.accountAddress);
+      const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+      const r = await api.fundSubmit(created.invoiceId, { requestId: prep.requestId, ...sigDataToJson(sig) });
+      setFunded({ tx: r.tx, fundedStroops: r.result.funded_amount });
+      onCreated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const escrowId = state?.deployment.contracts.escrow.contractId;
+  const localW = created && escrowId ? encodeMuxedContractLocal(escrowId, created.invoiceId) : null;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+      <Card>
+        <CardHeader title="Invoice builder" subtitle={copy.invoiceBuilderSubtitle} />
+        <div className="space-y-4 p-5">
+          <Field label="Reference">
+            <input className={inputClass} value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Invoice currency">
+              <Segmented value={currency} onChange={setCurrency} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
+            </Field>
+            <Field label="Settlement asset" hint={pay === "USDC" ? "Payer needs Testnet USDC; the demo payer only holds XLM." : undefined}>
+              <Segmented value={pay} onChange={setPay} options={[{ value: "XLM", label: "XLM" }, { value: "USDC", label: "USDC" }]} />
+            </Field>
+            <Field label={`Amount (${currency})`}>
+              <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
+            </Field>
+            <Field label="Slippage guard (bps)" hint="Rejects funding if live FX moves more than this since creation.">
+              <input
+                className={inputClass}
+                type="number"
+                min={0}
+                max={1000}
+                value={slippage}
+                onChange={(e) => setSlippage(Math.max(0, Math.min(1000, Number(e.target.value))))}
+              />
+            </Field>
+          </div>
+
+          <div>
+            <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Milestones</p>
+            <div className="space-y-2">
+              {milestones.map((m, i) => (
+                <div key={i} className="flex gap-2">
+                  <input
+                    className={`${inputBase} min-w-0 flex-1`}
+                    value={m.label}
+                    maxLength={64}
+                    onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                  />
+                  <input
+                    className={`${inputBase} w-24 shrink-0 text-right`}
+                    type="number"
+                    value={m.bps}
+                    onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, bps: Number(e.target.value) } : x)))}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <span className={`text-[12px] ${msError ? "text-brick" : "text-ink-faint"}`}>{msError ?? "Sums to 10,000 bps"}</span>
+              <div className="flex gap-1">
+                <Button variant="ghost" disabled={milestones.length >= 5} onClick={() => setMilestones([...milestones, { label: `Milestone ${milestones.length + 1}`, bps: 0 }])}>
+                  Add
+                </Button>
+                <Button variant="ghost" disabled={milestones.length <= 1} onClick={() => setMilestones(milestones.slice(0, -1))}>
+                  Remove
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Automatic split on release</p>
+            <div className="space-y-2">
+              {splits?.map((s, i) => (
+                <div key={s.name} className="flex items-center gap-2">
+                  <span className="w-24 shrink-0 text-[13px] font-medium">{s.name}</span>
+                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                    <AddressLink address={s.recipient} head={8} tail={6} />
+                  </span>
+                  <input
+                    className={`${inputBase} w-24 shrink-0 text-right`}
+                    type="number"
+                    value={s.bps}
+                    onChange={(e) => setSplits(splits.map((x, j) => (j === i ? { ...x, bps: Number(e.target.value) } : x)))}
+                  />
+                </div>
+              ))}
+            </div>
+            <span className={`mt-1 block text-[12px] ${spError && spError !== "loading" ? "text-brick" : "text-ink-faint"}`}>
+              {spError === "loading" ? "Loading recipients" : (spError ?? "Sums to 10,000 bps. The last recipient absorbs rounding, so 0 stroops are stranded.")}
+            </span>
+          </div>
+
+          <Field label="Payer">
+            <Segmented
+              value={payerMode}
+              onChange={setPayerMode}
+              options={
+                wallet
+                  ? [
+                      { value: "demo", label: "Demo payer passkey" },
+                      { value: "wallet", label: "My passkey wallet" },
+                    ]
+                  : [{ value: "demo", label: "Demo payer passkey" }]
+              }
+            />
+          </Field>
+
+          <ErrorNote error={error} />
+          <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
+            Create Invoice on Testnet
+          </Button>
+        </div>
+      </Card>
+
+      <div className="space-y-6">
+        <Card>
+          <CardHeader title={copy.quoteTitle} subtitle={copy.quoteSubtitle} />
+          <div className="p-5" data-testid="quote-box">
+            {quote ? (
+              <>
+                <p className="num text-[28px] font-bold tracking-tight">
+                  {fromE7(quote.pay_amount_stroops, 4)} <span className="text-[16px] text-ink-soft">{pay}</span>
+                </p>
+                <p className="num text-[13px] text-ink-faint">
+                  for {fromE7(toE7(amount), 2)} {currency} ({usd(quote.invoice_usd_e7, 2)})
+                </p>
+                <div className="mt-3 divide-y divide-line">
+                  <KV k={`Rate (${pay} per ${currency})`} v={fromE7(quote.fx_rate_e7, 7)} />
+                  <KV k={`${currency === "EUR" ? "EURC" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />
+                  <KV k={`${pay} price`} v={usd(quote.pay_usd_e7)} />
+                  <KV k="Oracle timestamp" v={new Date(Number(quote.oracle_timestamp) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />
+                  <KV k="Simulation CPU" v={cpu(quote.cpuInstructions)} />
+                </div>
+              </>
+            ) : (
+              <p className="text-[13px] text-ink-faint">{quoteError ?? "Fetching live quote..."}</p>
+            )}
+          </div>
+        </Card>
+
+        {created && (
+          <Card className="border-ink/20">
+            <CardHeader
+              title={`Checkout: invoice #${created.invoiceId}`}
+              subtitle={created.reference}
+              right={<Badge tone="forest">No memo required</Badge>}
+            />
+            <div className="p-5" data-testid="checkout-card">
+              <div className="flex flex-wrap gap-5">
+                <div className="rounded-lg border border-line p-2">
+                  <Qr value={created.muxedAddress} size={148} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">{copy.depositLabel}</p>
+                  <p className="mono mt-1 text-[12px] break-anywhere" data-testid="muxed-address">
+                    {created.muxedAddress}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <CopyButton text={created.muxedAddress} />
+                    {localW === created.muxedAddress && <Badge tone="cobalt">Verified in browser</Badge>}
+                  </div>
+                  <div className="mt-3 divide-y divide-line">
+                    <KV k="Amount due" v={`${fromE7(created.quote.pay_amount_stroops, 4)} ${created.pay}`} />
+                    <KV k="Invoice" v={`${created.amount} ${created.currency}`} />
+                    <KV k="Created in tx" v={<TxLink hash={created.txHash} />} />
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {created.payerMode === "demo" ? (
+                  <Button variant="forest" onClick={payDemo} busy={busy === "pay"} disabled={!!funded} testId="pay-demo">
+                    Pay Gaslessly on Testnet (Demo Payer)
+                  </Button>
+                ) : (
+                  <Button variant="cobalt" onClick={payWithWallet} busy={busy === "pay"} disabled={!!funded} testId="pay-wallet">
+                    Pay with my Passkey (Gasless)
+                  </Button>
+                )}
+                <Button variant="secondary" onClick={() => openInvoice(created.invoiceId)}>
+                  Open in escrow
+                </Button>
+                <PayLinkButtons invoiceId={created.invoiceId} link={payLink(created.invoiceId)} />
+              </div>
+              {funded && (
+                <div className="mt-4 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="funded-result">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="forest">FUNDED</Badge>
+                    <span className="num">{fromE7(funded.fundedStroops, 4)} {created.pay} locked in escrow</span>
+                  </div>
+                  <div className="mt-2 divide-y divide-forest/15">
+                    <KV k="Funding tx" v={<TxLink hash={funded.tx.txHash} />} />
+                    <KV k="Passkey __check_auth CPU" v={cpu(funded.tx.checkAuthCpuInstructions)} />
+                    <KV k="Fee paid by payer" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
+                  </div>
+                </div>
+              )}
+            </div>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}

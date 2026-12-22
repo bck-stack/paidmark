@@ -1,0 +1,431 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  fromE7,
+  hexToBytes,
+  plainE7,
+  sigDataToJson,
+  slippageBps,
+  splitAmount,
+  type FxQuoteJson,
+} from "@waybill/sdk/browser";
+import { api, type AppState, type InvoiceDetail, type ReconcileResult, type TxInfo } from "./api";
+import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
+import { PrintableReceipt } from "./components/PrintableReceipt";
+import { Qr } from "./components/Qr";
+import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
+import { useMode, withMode } from "./mode";
+import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
+import { cpu, currencyLabel, pct, usd } from "./format";
+import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
+import { signChallenge, type WalletRecord } from "./wallet";
+
+const STATUS_TONE = {
+  Draft: "ochre",
+  Funded: "cobalt",
+  PartiallyReleased: "cobalt",
+  Completed: "forest",
+  Refunded: "brick",
+} as const;
+
+type MarketQuote = FxQuoteJson & { cpuInstructions: number };
+
+/**
+ * Stripe-style client checkout for one invoice (`/?invoice=<id>`): no studio
+ * tabs, just what the paying client needs to pay, approve and get a receipt.
+ */
+export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number; state: AppState | null; wallet: WalletRecord | null }) {
+  const [detail, setDetail] = useState<InvoiceDetail | null>(null);
+  const [market, setMarket] = useState<MarketQuote | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [lastTx, setLastTx] = useState<(TxInfo & { what: string }) | null>(null);
+  const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
+  const [payMode, setPayMode] = useState<"passkey" | "external">("passkey");
+  const [lastReconcile, setLastReconcile] = useState<ReconcileResult | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setDetail(await api.invoice(invoiceId));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [invoiceId]);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 15_000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const inv = detail?.invoice;
+  const currency = inv ? currencyLabel(inv.invoice_currency) : "";
+  useEffect(() => {
+    if (!inv || (currency !== "EUR" && currency !== "USD")) return;
+    let live = true;
+    api
+      .quote(currency, plainE7(inv.invoice_amount_e7), inv.pay_symbol)
+      .then((q) => live && setMarket(q))
+      .catch(() => live && setMarket(null));
+    return () => {
+      live = false;
+    };
+    // Re-quote when the invoice is reloaded (every 15 s).
+  }, [inv, currency]);
+
+  useEffect(() => {
+    document.title = `Pay invoice #${invoiceId} | Waybill`;
+  }, [invoiceId]);
+
+  if (!inv || !detail) {
+    return (
+      <Shell>
+        <div className="rounded-xl border border-line bg-white p-8 text-[14px] text-ink-faint" data-testid="checkout-loading">
+          {error ? <ErrorNote error={error} /> : `Loading invoice #${invoiceId} from Stellar Testnet...`}
+        </div>
+      </Shell>
+    );
+  }
+
+  const escrowId = state?.deployment.contracts.escrow.contractId ?? "";
+  const demoAccount = state?.demoPayer.account ?? state?.deployment.accounts.demoPayerPasskeyAccount ?? null;
+  const externalAccount = state?.externalWallet?.account ?? null;
+  const isDraft = inv.status === "Draft";
+  const active = inv.status === "Funded" || inv.status === "PartiallyReleased";
+  const settled = inv.status === "Completed" || inv.status === "PartiallyReleased";
+  const canDemoPay = isDraft && (!inv.payer || inv.payer === demoAccount);
+  const canWalletPay = isDraft && !!wallet && (!inv.payer || inv.payer === wallet.meta.accountAddress);
+  const releaseSigner: "wallet" | "demo" | null = !inv.payer
+    ? null
+    : wallet && inv.payer === wallet.meta.accountAddress
+      ? "wallet"
+      : inv.payer === demoAccount || inv.payer === externalAccount
+        ? "demo"
+        : null;
+  const nextMilestone = inv.released.findIndex((r) => !r);
+  const txByMilestone = releaseTxs(detail, sessionTxs);
+  const fundingTx = detail.txs?.funding ?? null;
+
+  // Amount due: live quote while unpaid, the locked amount once funded.
+  const dueStroops = isDraft ? (detail.liveQuote?.pay_amount_stroops ?? inv.quoted_pay_amount_stroops) : inv.funded_amount;
+  const drift = isDraft && detail.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
+  const withinGuard = drift === null || drift <= inv.max_slippage_bps;
+  const payoutBase = BigInt(dueStroops || "0");
+  const splitShares = splitAmount(payoutBase, inv.splits.map((s) => s.bps));
+  const names: Record<string, string> = state
+    ? {
+        [state.deployment.accounts.contractorPasskeyAccount]: "Contractor",
+        [state.deployment.accounts.taxVault]: "Tax Vault",
+        [state.deployment.accounts.studioOps]: "Studio Ops",
+        [state.deployment.accounts.externalPayer]: "Contractor wallet",
+      }
+    : {};
+  const receipt = toReceipt(detail, escrowId, txByMilestone);
+
+  const run = async (what: string, fn: () => Promise<TxInfo>, after?: (tx: TxInfo) => void) => {
+    setBusy(what);
+    setError(null);
+    try {
+      const tx = await fn();
+      setLastTx({ ...tx, what });
+      after?.(tx);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id))).tx);
+  const reconcile = async (mode: ReconcileMode) => {
+    setBusy(mode);
+    setError(null);
+    try {
+      const r = await api.reconcile(Number(inv.id), mode);
+      setLastReconcile(r);
+      setLastTx(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const payWallet = () =>
+    run("Paid", async () => {
+      const prep = await api.fundPrepare(Number(inv.id), wallet!.meta.accountAddress);
+      const sig = await signChallenge(wallet!, hexToBytes(prep.challengeHex32));
+      return (await api.fundSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+    });
+  const release = () => {
+    const idx = nextMilestone;
+    return run(
+      `Milestone ${idx + 1} released`,
+      async () => {
+        if (releaseSigner === "wallet" && wallet) {
+          const prep = await api.releasePrepare(Number(inv.id), idx);
+          const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+          return (await api.releaseSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+        }
+        return (await api.releaseDemo(Number(inv.id), idx)).tx;
+      },
+      (tx) => setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
+    );
+  };
+
+  return (
+    <Shell>
+      <article className="overflow-hidden rounded-xl border border-line bg-white shadow-sm" data-testid="checkout-view">
+        <div className="border-b border-line px-6 py-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-faint">Invoice #{inv.id}</p>
+              <h1 className="mt-1 text-[20px] font-bold tracking-tight break-anywhere">{inv.reference}</h1>
+            </div>
+            <span data-testid="checkout-status">
+              <Badge tone={STATUS_TONE[inv.status] ?? "muted"}>{STATUS_LABEL[inv.status] ?? inv.status}</Badge>
+            </span>
+          </div>
+          <p className="num mt-4 text-[34px] leading-none font-bold tracking-tight" data-testid="checkout-amount">
+            {fromE7(inv.invoice_amount_e7, 2)} {currency}
+          </p>
+          <p className="num mt-2 text-[14px] text-ink-soft">
+            {isDraft ? "Amount due now: " : "Locked in escrow: "}
+            <span className="font-semibold text-ink">
+              {fromE7(dueStroops, 4)} {inv.pay_symbol}
+            </span>
+            {!isDraft && inv.locked_fx_rate_e7 !== "0" && (
+              <span className="text-ink-faint">
+                {" "}
+                at {fromE7(inv.locked_fx_rate_e7, 7)} {inv.pay_symbol} per {currency}
+              </span>
+            )}
+          </p>
+        </div>
+
+        <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <div className="min-w-0">
+            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Live Reflector FX</p>
+            {market ? (
+              <div className="divide-y divide-line" data-testid="checkout-quote">
+                <KV k={`Market today`} v={`${fromE7(market.pay_amount_stroops, 4)} ${inv.pay_symbol}`} />
+                <KV k={`Rate (${inv.pay_symbol} per ${currency})`} v={fromE7(market.fx_rate_e7, 7)} />
+                <KV k={`${inv.pay_symbol} price`} v={usd(market.pay_usd_e7)} />
+                <KV k="Oracle" v={new Date(Number(market.oracle_timestamp) * 1000).toISOString().slice(11, 19) + " UTC"} />
+              </div>
+            ) : (
+              <p className="text-[13px] text-ink-faint">Fetching live quote...</p>
+            )}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <Badge tone={withinGuard ? "forest" : "brick"}>
+                Slippage guard {inv.max_slippage_bps} bps{drift !== null ? `, drift ${drift} bps` : ""}
+              </Badge>
+              <Badge tone="muted">Staleness and depeg guarded</Badge>
+            </div>
+            {!withinGuard && (
+              <p className="mt-2 text-[12px] text-brick">Live FX moved beyond this invoice's guard; the contract would reject funding right now.</p>
+            )}
+          </div>
+
+          <div className="min-w-0">
+            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Deposit address</p>
+            <div className="flex items-center gap-3">
+              <div className="shrink-0 rounded-lg border border-line p-1.5">
+                <Qr value={inv.muxedAddress} size={112} />
+              </div>
+              <div className="min-w-0 text-[12px] text-ink-soft">
+                <p className="text-[13px] font-semibold text-ink">Scan to pay invoice #{inv.id}</p>
+                <p className="mt-1">One CAP-84 W... address per invoice. The full address is below, ready to copy.</p>
+              </div>
+            </div>
+            <div className="mt-3 rounded-lg border border-forest/30 bg-forest-wash px-3 py-2 text-forest" data-testid="no-memo-callout">
+              <p className="text-[13px] font-bold">No memo required (CAP-84)</p>
+              <p className="text-[12px]">This address encodes the invoice id itself, so a payment can never be misrouted by a missing memo.</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="border-b border-line px-6 py-4" data-testid="checkout-address-strip">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">CAP-84 W... address, no memo</p>
+            <CopyButton text={inv.muxedAddress} label="Copy Address" testId="checkout-copy-address" />
+          </div>
+          {/* Full width, one line on desktop; on narrow screens break-all plus
+              text-wrap: balance splits the 69 characters into even lines. */}
+          <p
+            className="mono w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-[13px] leading-relaxed break-all text-balance text-ink select-all"
+            data-testid="checkout-muxed"
+          >
+            {inv.muxedAddress}
+          </p>
+        </section>
+
+        <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-2">
+          <div className="min-w-0">
+            <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Milestones</p>
+            <ol className="space-y-1.5" data-testid="checkout-milestones">
+              {inv.milestones.map((m, i) => (
+                <li key={i} className="flex items-start justify-between gap-3 text-[13px]">
+                  <span className="min-w-0">
+                    <span className="font-semibold">
+                      {i + 1}. {m.label}
+                    </span>{" "}
+                    <span className="num text-ink-faint">({pct(m.bps)})</span>
+                    {txByMilestone[i] && (
+                      <span className="block">
+                        <TxLink hash={txByMilestone[i]!} label="Stellar Expert receipt" />
+                      </span>
+                    )}
+                  </span>
+                  {inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">Pending</Badge>}
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div className="min-w-0">
+            <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Where funds go on release</p>
+            <ul className="space-y-1.5" data-testid="checkout-splits">
+              {inv.splits.map((s, i) => (
+                <li key={s.recipient} className="flex items-center justify-between gap-3 text-[13px]">
+                  <span className="min-w-0 truncate">
+                    {names[s.recipient] && <span className="mr-1 font-semibold">{names[s.recipient]}</span>}
+                    <AddressLink address={s.recipient} head={5} tail={4} />
+                  </span>
+                  <span className="num shrink-0 text-right">
+                    <span className="font-semibold">{pct(s.bps)}</span>
+                    <span className="block text-[11px] text-ink-faint">
+                      {fromE7(splitShares[i] ?? 0n, 4)} {inv.pay_symbol}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[11px] text-ink-faint">Split atomically by the escrow contract; the last recipient absorbs rounding, 0 stroops stranded.</p>
+          </div>
+        </section>
+
+        <section className="space-y-3 px-6 py-5">
+          {isDraft && (
+            <div className="space-y-3" data-testid="pay-options">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">How do you want to pay?</p>
+                <Segmented
+                  value={payMode}
+                  onChange={setPayMode}
+                  testIdPrefix="pay-mode"
+                  options={[
+                    { value: "passkey", label: "Passkey / Gasless Demo" },
+                    { value: "external", label: "External Wallet (Varial / Freighter / SEP-0007)" },
+                  ]}
+                />
+              </div>
+              {payMode === "passkey" ? (
+                <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
+                  {canDemoPay && (
+                    <Button variant="forest" onClick={payDemo} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-demo">
+                      Pay Gaslessly on Testnet (Demo Payer)
+                    </Button>
+                  )}
+                  {canWalletPay && (
+                    <Button variant="cobalt" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-wallet">
+                      Pay with my Passkey (Gasless)
+                    </Button>
+                  )}
+                  {!canDemoPay && !canWalletPay && (
+                    <p className="text-[13px] text-ochre">This invoice is bound to a payer that is not a passkey in this browser. Try the External Wallet option.</p>
+                  )}
+                </div>
+              ) : (
+                <ExternalWalletPay inv={inv} dueStroops={dueStroops} externalAccount={externalAccount} busy={busy} withinGuard={withinGuard} onReconcile={reconcile} />
+              )}
+            </div>
+          )}
+          {active && nextMilestone >= 0 && (
+            <div>
+              <Button variant="cobalt" onClick={release} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || releaseSigner === null} testId="checkout-release">
+                Approve & Release Milestone with Passkey (0 XLM Fee)
+              </Button>
+              <p className="mt-1.5 text-[12px] text-ink-faint">
+                {releaseSigner === null
+                  ? "The payer passkey for this invoice is not in this browser."
+                  : `Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). The sponsor pays the fee through a FeeBumpTransaction.`}
+              </p>
+            </div>
+          )}
+          {RECEIPT_STATUSES.has(inv.status) && (
+            <div className="flex flex-wrap gap-2" data-testid="checkout-share-receipt">
+              <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />
+            </div>
+          )}
+          {(settled || inv.status === "Completed") && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => window.print()} testId="checkout-print">
+                Print Receipt
+              </Button>
+              <Button
+                variant="secondary"
+                testId="checkout-csv"
+                onClick={() => download(`waybill-invoice-${inv.id}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail], { [inv.id]: sessionTxs }))}
+              >
+                Download Bookkeeping CSV
+              </Button>
+            </div>
+          )}
+          {lastReconcile && (
+            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="reconcile-result">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="forest">Reconciled ({lastReconcile.fundingMethod})</Badge>
+                <TxLink hash={lastReconcile.txHash} label="reconcile_direct_muxed_deposit on Stellar Expert" />
+              </div>
+              <div className="mt-2 divide-y divide-forest/15">
+                {lastReconcile.transfer && (
+                  <KV k="Plain SAC transfer to W... (memo: none)" v={<TxLink hash={lastReconcile.transfer.txHash} />} />
+                )}
+                {lastReconcile.transfer && <KV k="Sent" v={`${fromE7(lastReconcile.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
+                <KV k="Locked into escrow" v={`${fromE7(lastReconcile.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastReconcile.payer} />} />
+                <KV k="Reconcile fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
+              </div>
+            </div>
+          )}
+          {lastTx && (
+            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="checkout-tx">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="forest">{lastTx.what}</Badge>
+                <TxLink hash={lastTx.txHash} label="View on Stellar Expert" />
+              </div>
+              <div className="mt-2 divide-y divide-forest/15">
+                <KV k="Passkey __check_auth CPU" v={cpu(lastTx.checkAuthCpuInstructions)} />
+                <KV k="Fee paid by you" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
+              </div>
+            </div>
+          )}
+          {fundingTx && !isDraft && (
+            <p className="text-[12px] text-ink-faint">
+              Funding transaction: <TxLink hash={fundingTx} />
+            </p>
+          )}
+          <ErrorNote error={error} />
+        </section>
+      </article>
+      <p className="mt-4 text-center text-[12px] text-ink-faint">
+        Share this page: <span className="mono break-anywhere">{payLink(inv.id)}</span>
+      </p>
+      {(settled || inv.status === "Completed") && <PrintableReceipt receipt={receipt} names={names} />}
+    </Shell>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  const { mode } = useMode();
+  return (
+    <div className="min-h-screen">
+      <HeaderBar width="max-w-[760px]" brand={<Brand href={withMode("/", mode)} />} aside={<OpenStudioLink href={withMode("/", mode)} />}>
+        <ModeToggle />
+        <span className="whitespace-nowrap rounded-full border border-cobalt/25 bg-cobalt-wash px-2.5 py-1 font-semibold text-cobalt">Testnet Protocol 30</span>
+      </HeaderBar>
+      <main className={`mx-auto max-w-[760px] ${PAGE_PAD} py-8`}>{children}</main>
+    </div>
+  );
+}

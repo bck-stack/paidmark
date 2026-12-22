@@ -1,0 +1,22 @@
+[package]
+name = "waybill-escrow"
+description = "CAP-84 muxed invoice registry with FX-locked milestone and split escrow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+waybill-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+waybill-types = { workspace = true, features = ["testutils"] }
+waybill-fx-guard = { path = "../waybill-fx-guard" }
+waybill-passkey-account = { path = "../waybill-passkey-account" }
+

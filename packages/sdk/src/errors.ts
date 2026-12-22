@@ -1,0 +1,120 @@
+/** `WaybillError` codes, mirrored from `contracts/waybill-types/src/error.rs`. */
+export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> = {
+  1: { name: "NotInitialized", message: "Contract is not initialized." },
+  2: { name: "AlreadyInitialized", message: "Contract is already initialized." },
+  3: { name: "InvalidPublicKey", message: "Passkey public key or credential id is invalid." },
+  4: { name: "InvalidAuthenticatorData", message: "WebAuthn authenticator data is malformed." },
+  5: { name: "UserPresenceFlagMissing", message: "WebAuthn assertion is missing the User Present flag." },
+  6: { name: "InvalidClientDataType", message: "clientDataJSON is not a webauthn.get assertion." },
+  7: { name: "ChallengeMismatch", message: "WebAuthn challenge does not match the authorization payload." },
+  8: { name: "Unauthorized", message: "Caller is not authorized for this invoice." },
+  9: { name: "InvalidSplitBps", message: "Split shares must be 1 to 5 unique recipients summing to 10,000 bps." },
+  10: { name: "InvalidMilestoneBps", message: "Milestones must be 1 to 5 entries summing to 10,000 bps." },
+  11: { name: "InvoiceNotFound", message: "Invoice not found." },
+  12: { name: "MissingInvoiceId", message: "Deposit address has no invoice id (use the W... address)." },
+  13: { name: "WrongContractAddress", message: "Address or token does not belong to this escrow." },
+  14: { name: "InvalidInvoiceState", message: "Invoice is not in a state that allows this action." },
+  15: { name: "SlippageExceeded", message: "Live FX moved beyond the invoice slippage guard." },
+  16: { name: "StaleOraclePrice", message: "Reflector price is older than the staleness window." },
+  17: { name: "StablecoinDepegged", message: "Stablecoin price is outside the depeg tolerance band." },
+  18: { name: "OracleUnavailable", message: "Reflector oracle has no price for this asset." },
+  19: { name: "MilestoneAlreadyReleased", message: "Milestone was already released." },
+  20: { name: "InvalidMilestoneIndex", message: "Milestone index is out of range." },
+  21: { name: "InvoiceNotExpired", message: "Invoice has not expired yet." },
+  22: { name: "AmountTooLow", message: "Payment is below the live settlement amount." },
+  23: { name: "MathOverflow", message: "Arithmetic overflow." },
+  24: { name: "AccountAlreadyExists", message: "A passkey account already exists for this credential." },
+  25: { name: "InvalidExpiry", message: "Expiry or configuration value is out of range." },
+  26: { name: "RpIdMismatch", message: "WebAuthn assertion was made for a different relying party (RP ID hash is pinned)." },
+};
+
+/** Extracts a `WaybillError` code from a Soroban error string, if present. */
+export function parseContractErrorCode(message: string): number | null {
+  const m = /Error\(Contract, #(\d+)\)/.exec(message);
+  return m ? Number(m[1]) : null;
+}
+
+export function describeContractError(message: string): string {
+  const code = parseContractErrorCode(message);
+  if (code === null) return message;
+  const e = WAYBILL_ERRORS[code];
+  return e ? `${e.name} (#${code}): ${e.message}` : `Contract error #${code}`;
+}
+
+const GENERIC = /^\[object [A-Za-z]+\]$/;
+const MESSAGE_KEYS = ["message", "error", "detail", "title", "reason", "statusText"] as const;
+
+function jsonOf(v: unknown): string | null {
+  try {
+    const s = JSON.stringify(v, (_k, x: unknown) =>
+      typeof x === "bigint" ? x.toString() : typeof x === "string" && GENERIC.test(x.trim()) ? undefined : x,
+    );
+    return s && s !== "{}" && s !== "[]" ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractMessage(e: unknown, depth: number): string | null {
+  if (e === null || e === undefined) return null;
+  if (typeof e === "string") return e.trim() && !GENERIC.test(e.trim()) ? e : null;
+  if (typeof e === "number" || typeof e === "boolean" || typeof e === "bigint") return String(e);
+  if (typeof e !== "object" || depth > 4) return null;
+  if (e instanceof Error) {
+    const own = extractMessage(e.message, depth + 1);
+    if (own) return own;
+    return extractMessage((e as { cause?: unknown }).cause, depth + 1) ?? `${e.name || "Error"} (no message)`;
+  }
+  const o = e as Record<string, unknown>;
+  for (const key of MESSAGE_KEYS) {
+    const v = o[key];
+    if (typeof v === "string") {
+      const text = extractMessage(v, depth + 1);
+      if (!text) continue;
+      // JSON-RPC errors: { code, message, data }.
+      const data = typeof o.data === "string" && o.data.trim() ? `: ${o.data}` : "";
+      const code = key === "message" && (typeof o.code === "number" || typeof o.code === "string") ? ` (code ${o.code})` : "";
+      return `${text}${data}${code}`;
+    }
+    if (v && typeof v === "object") {
+      const inner = extractMessage(v, depth + 1);
+      if (inner) return inner;
+    }
+  }
+  // HTTP client errors, for example Horizon: { response: { data: { title, extras } } }.
+  const response = o.response as { data?: unknown } | undefined;
+  if (response && typeof response === "object") {
+    const inner = extractMessage(response.data ?? response, depth + 1);
+    if (inner) return inner;
+  }
+  return jsonOf(o);
+}
+
+/**
+ * Readable message for any thrown value. Never returns `"[object Object]"`:
+ * it reads `message`, nested `error.message`, JSON-RPC `{ code, message,
+ * data }` and Horizon `response.data` shapes, then falls back to JSON,
+ * truncated to `maxLength` characters.
+ */
+export function errorMessage(e: unknown, maxLength = 600): string {
+  const text = extractMessage(e, 0) ?? (e && typeof e === "object" ? `unknown ${e.constructor?.name ?? "object"} error` : "unknown error");
+  return text.length > maxLength ? `${text.slice(0, Math.max(0, maxLength - 3))}...` : text;
+}
+
+/** Wraps any thrown value into an `Error` with a readable message. */
+export function toError(e: unknown): Error {
+  if (e instanceof Error && extractMessage(e.message, 0)) return e;
+  const err = new Error(errorMessage(e));
+  (err as { cause?: unknown }).cause = e;
+  return err;
+}
+
+export class WaybillContractError extends Error {
+  readonly code: number | null;
+  readonly errorName: string | null;
+  constructor(raw: string) {
+    super(describeContractError(raw));
+    this.code = parseContractErrorCode(raw);
+    this.errorName = this.code !== null ? (WAYBILL_ERRORS[this.code]?.name ?? null) : null;
+  }
+}

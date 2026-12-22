@@ -1,0 +1,35 @@
+use soroban_sdk::contracterror;
+
+/// Every error a Waybill contract can return. Codes are stable and are
+/// mirrored in `@waybill/sdk` so clients can show readable messages.
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum WaybillError {
+    NotInitialized = 1,
+    AlreadyInitialized = 2,
+    InvalidPublicKey = 3,
+    InvalidAuthenticatorData = 4,
+    UserPresenceFlagMissing = 5,
+    InvalidClientDataType = 6,
+    ChallengeMismatch = 7,
+    Unauthorized = 8,
+    InvalidSplitBps = 9,
+    InvalidMilestoneBps = 10,
+    InvoiceNotFound = 11,
+    MissingInvoiceId = 12,
+    WrongContractAddress = 13,
+    InvalidInvoiceState = 14,
+    SlippageExceeded = 15,
+    StaleOraclePrice = 16,
+    StablecoinDepegged = 17,
+    OracleUnavailable = 18,
+    MilestoneAlreadyReleased = 19,
+    InvalidMilestoneIndex = 20,
+    InvoiceNotExpired = 21,
+    AmountTooLow = 22,
+    MathOverflow = 23,
+    AccountAlreadyExists = 24,
+    InvalidExpiry = 25,
+    RpIdMismatch = 26,
+}

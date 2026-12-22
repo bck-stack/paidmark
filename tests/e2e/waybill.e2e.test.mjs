@@ -1,0 +1,372 @@
+/**
+ * Waybill end-to-end suite (`pnpm test:e2e`, Node's built-in test runner).
+ *
+ * Starts the built apps/api on a free ephemeral port (PORT=0) against the
+ * live Stellar Testnet deployment in deployments/testnet.json and checks
+ * the read paths end to end: health, state, a live fx-guard quote, the
+ * 5-check self-test (0 XLM spent), the client checkout SPA route, the 0-CDN
+ * offline refund exit page, SEP-0007 URI derivation, offline CRC16 W...
+ * parity with @stellar/stellar-sdk, bookkeeping / receipt / tax CSVs, the
+ * SHA-256 receipt fingerprint (/api/invoices/:id/receipt, /?receipt=1001),
+ * live stats (/api/stats, POST /api/stats/check, /?view=stats), the savings
+ * calculator against live Reflector rates, and deployments/live-runs.json.
+ *
+ * It submits nothing: every call is a read or a simulation, so reruns are
+ * deterministic and cost 0 XLM. Needs `pnpm build` first.
+ */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createContext, runInContext } from "node:vm";
+import {
+  BOOKKEEPING_COLUMNS,
+  RECOVERY_FILE,
+  StrKey,
+  TAX_SUMMARY_COLUMNS,
+  TESTNET,
+  auditRecoveryHtml,
+  bookkeepingCsv,
+  buildSep0007PayUri,
+  calculateRailSavings,
+  canonicalJson,
+  canonicalReceipt,
+  deriveInvoiceAddress,
+  fingerprintOf,
+  sha256Hex,
+  verifyHeartbeatRun,
+  parseSep0007PayUri,
+  receiptToCsv,
+  recoveryCspFromHtml,
+  stroopsToSep7Amount,
+  taxSplitSummary,
+  taxSummaryCsv,
+} from "../../packages/sdk/dist/index.js";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const deployment = JSON.parse(readFileSync(join(ROOT, "deployments", "testnet.json"), "utf8"));
+const ESCROW = deployment.contracts.escrow.contractId;
+const OPEN_INVOICE = 1003;
+const COMPLETED_INVOICE = 1001;
+
+let child;
+let base = "";
+let output = "";
+
+async function startApi() {
+  child = spawn(process.execPath, [join(ROOT, "apps", "api", "dist", "index.js")], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: "0", HOST: "127.0.0.1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (d) => (output += d));
+  child.stderr.on("data", (d) => (output += d));
+  for (let i = 0; i < 180; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const url = /Waybill API on (http:\/\/127\.0\.0\.1:(\d+))/.exec(output);
+    if (url) {
+      assert.notEqual(url[2], "0", "API reported port 0 instead of the bound port");
+      base = url[1];
+      return;
+    }
+    if (child.exitCode !== null) break;
+  }
+  throw new Error(`API did not start:\n${output}`);
+}
+
+async function json(path, init) {
+  const res = await fetch(base + path, init);
+  const body = await res.json();
+  return { status: res.status, body, headers: res.headers };
+}
+
+const post = (path, body) =>
+  json(path, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+before(startApi, { timeout: 120_000 });
+after(() => child?.kill());
+
+describe("API on an ephemeral port", () => {
+  let state;
+
+  it("GET /api/health reports Protocol 30 Testnet and the deployed contracts", async () => {
+    const { status, body } = await json("/api/health");
+    assert.equal(status, 200);
+    assert.equal(body.protocolVersion, 30);
+    assert.equal(body.network, "testnet");
+    assert.equal(body.contracts.escrow, ESCROW);
+    assert.equal(body.contracts.accountFactory, deployment.contracts.accountFactory.contractId);
+    assert.ok(StrKey.isValidEd25519PublicKey(body.externalWalletAccount));
+  });
+
+  it("GET /api/state returns the live ledger, Reflector prices and the recorded proofs", async () => {
+    const r = await json("/api/state");
+    assert.equal(r.status, 200);
+    state = r.body;
+    assert.ok(state.ledger.protocolVersion >= 30);
+    assert.ok(Number(state.fx.xlm_usd_e7) > 0 && Number(state.fx.eurc_usd_e7) > 0);
+    assert.equal(state.deployment.proofs.length, deployment.proofs.length);
+    for (const inv of deployment.invoices) {
+      const live = state.invoices.find((i) => Number(i.id) === inv.invoiceId);
+      assert.ok(live, `#${inv.invoiceId} missing from state`);
+      assert.equal(live.muxedAddress, inv.muxedAddress);
+    }
+  });
+
+  it("GET /api/quote runs a live fx-guard quote and validates input", async () => {
+    const ok = await json("/api/quote?currency=EUR&amount=25&pay=XLM");
+    assert.equal(ok.status, 200);
+    assert.ok(BigInt(ok.body.pay_amount_stroops) > 0n);
+    assert.ok(ok.body.cpuInstructions > 0);
+    const bad = await json("/api/quote?currency=GBP&amount=-1&pay=BTC");
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.code, "ValidationError");
+  });
+
+  it("POST /api/self-test passes all 5 checks and spends 0 XLM", { timeout: 60_000 }, async () => {
+    const { status, body } = await post("/api/self-test");
+    assert.equal(status, 200);
+    assert.equal(body.total, 5);
+    assert.equal(body.passed, 5, JSON.stringify(body.checks.filter((c) => !c.pass)));
+    assert.equal(body.xlmSpent, "0");
+  });
+
+  it(`GET /?invoice=${OPEN_INVOICE} serves the SPA with the checkout, SEP-0007 and tax summary UI`, async () => {
+    const res = await fetch(`${base}/?invoice=${OPEN_INVOICE}`);
+    const html = await res.text();
+    assert.equal(res.status, 200);
+    assert.ok(html.includes('<div id="root">'));
+    assert.match(res.headers.get("content-security-policy") ?? "", /default-src 'self'/);
+    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+    assert.ok(asset, "no JS bundle referenced");
+    const js = await (await fetch(base + asset)).text();
+    for (const needle of [
+      "checkout-view",
+      "External Wallet (Varial / Freighter / SEP-0007)",
+      "Open in Stellar Wallet (SEP-0007)",
+      "Simulate External Wallet Transfer & Reconcile",
+      "Tax & Split Summary",
+      "Download Offline Recovery HTML",
+    ]) {
+      assert.ok(js.includes(needle), `bundle is missing "${needle}"`);
+    }
+  });
+
+  it("POST /api/invoices/:id/reconcile rejects bad input (400) and non-Draft invoices (409)", async () => {
+    assert.equal((await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { mode: "steal" })).status, 400);
+    const r = await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { mode: "already-sent" });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, "InvalidInvoiceState");
+  });
+});
+
+describe("offline refund exit", () => {
+  it("GET /recovery serves the committed file with 0 external scripts, 0 CDNs and a default-src 'none' CSP", async () => {
+    const res = await fetch(`${base}/recovery`);
+    const html = await res.text();
+    assert.equal(res.status, 200);
+    assert.equal(html, readFileSync(join(ROOT, RECOVERY_FILE), "utf8"));
+    const header = res.headers.get("content-security-policy") ?? "";
+    assert.ok(header.startsWith(recoveryCspFromHtml(html)), "header CSP differs from the page's meta CSP");
+    const audit = auditRecoveryHtml(html);
+    assert.equal(audit.externalScripts, 0);
+    assert.equal(audit.externalStyles, 0);
+    assert.deepEqual(audit.cdnUrls, []);
+    assert.deepEqual(audit.networkApis, []);
+    assert.deepEqual(audit.externalResources, []);
+    assert.equal(audit.ok, true);
+    const dl = await fetch(`${base}/recovery?download=1`);
+    assert.match(dl.headers.get("content-disposition") ?? "", /attachment; filename="?waybill-refund-exit\.html/);
+  });
+
+  it("the page's inline CRC16-XModem encoder derives the same W... as @stellar/stellar-sdk", async () => {
+    const html = readFileSync(join(ROOT, RECOVERY_FILE), "utf8");
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+    const page = createContext({});
+    runInContext(script, page);
+    for (const inv of deployment.invoices) {
+      const offline = page.waybillMuxedAddress(ESCROW, inv.invoiceId);
+      assert.equal(offline, deriveInvoiceAddress(ESCROW, inv.invoiceId));
+      assert.equal(offline, inv.muxedAddress);
+      const raw = StrKey.decodeMuxedContract(offline);
+      assert.equal(Buffer.from(raw.subarray(0, 32)).toString("hex"), Buffer.from(StrKey.decodeContract(ESCROW)).toString("hex"));
+      assert.equal(Buffer.from(raw.subarray(32)).readBigUInt64BE(0), BigInt(inv.invoiceId));
+    }
+    const cmds = page.recoveryCommands(deployment, ESCROW, OPEN_INVOICE, "rescuer");
+    assert.equal(
+      cmds.refund,
+      `stellar contract invoke --id ${ESCROW} --source-account rescuer --rpc-url ${deployment.rpcUrl} --network-passphrase "${deployment.networkPassphrase}" --send=yes -- refund_expired --invoice_id ${OPEN_INVOICE}`,
+    );
+  });
+});
+
+describe("SEP-0007 and accounting exports against live invoices", () => {
+  it("builds a memo-less web+stellar:pay URI for the open invoice's W... address", async () => {
+    const { body } = await json(`/api/invoices/${OPEN_INVOICE}`);
+    const amount = stroopsToSep7Amount(body.invoice.funded_amount);
+    const uri = buildSep0007PayUri({ destination: body.invoice.muxedAddress, amount, networkPassphrase: TESTNET.networkPassphrase });
+    assert.ok(uri.startsWith(`web+stellar:pay?destination=${body.invoice.muxedAddress}&amount=${amount}&network_passphrase=`));
+    assert.doesNotMatch(uri, /memo/);
+    assert.deepEqual(parseSep0007PayUri(uri), { destination: body.invoice.muxedAddress, amount, network_passphrase: TESTNET.networkPassphrase });
+    assert.throws(() => buildSep0007PayUri({ destination: ESCROW.slice(0, -1) + "A", amount }), /destination/);
+  });
+
+  it("bookkeeping, receipt and tax summary CSVs reconcile to the stroop for completed #1001", async () => {
+    const id = deployment.invoices[0].invoiceId;
+    const { body: d } = await json(`/api/invoices/${id}`);
+    assert.equal(d.invoice.status, "Completed");
+    const book = bookkeepingCsv([{ invoice: d.invoice, receipts: d.receipts, fundingTxHash: d.txs.funding, releaseTxHashes: d.txs.releases }]).trimEnd().split("\n");
+    assert.equal(book[0], BOOKKEEPING_COLUMNS.join(","));
+    assert.equal(book.length, 1 + 1 + d.receipts.length);
+    const released = book.slice(1).reduce((a, l) => a + BigInt(l.split(",")[9]), 0n);
+    assert.equal(released, BigInt(d.invoice.funded_amount));
+    const receipt = receiptToCsv({
+      invoiceId: d.invoice.id,
+      reference: d.invoice.reference,
+      escrowContractId: ESCROW,
+      muxedAddress: d.invoice.muxedAddress,
+      network: "Stellar Testnet (Protocol 30)",
+      invoiceCurrency: d.invoice.invoice_currency,
+      invoiceAmountE7: d.invoice.invoice_amount_e7,
+      paySymbol: d.invoice.pay_symbol,
+      fundedAmount: d.invoice.funded_amount,
+      lockedFxRateE7: d.invoice.locked_fx_rate_e7,
+      lockedPayUsdE7: d.invoice.locked_pay_usd_e7,
+      fundedLedger: d.invoice.funded_ledger,
+      status: d.invoice.status,
+      milestones: d.receipts.map((r) => ({
+        milestoneIndex: r.milestone_index,
+        label: r.label,
+        payoutAmount: r.payout_amount,
+        payoutUsdE7: r.payout_usd_e7,
+        releasedAt: Number(r.released_at),
+        releasedLedger: r.released_ledger,
+        txHash: d.txs.releases[String(r.milestone_index)],
+        payouts: r.payouts,
+      })),
+    });
+    const payoutRows = receipt.trimEnd().split("\n").slice(1);
+    assert.equal(payoutRows.length, d.receipts.reduce((a, r) => a + r.payouts.length, 0));
+    assert.ok(payoutRows.every((l) => l.includes(d.invoice.muxedAddress)));
+    const roles = { taxVaults: [deployment.accounts.taxVault], studioOps: [deployment.accounts.studioOps] };
+    const s = taxSplitSummary([{ invoice: d.invoice, receipts: d.receipts }], roles);
+    assert.equal(s.invariantHolds, true);
+    assert.equal(s.strandedStroops, 0n);
+    const a = s.assets[0];
+    assert.equal(a.routed.contractor + a.routed.tax + a.routed.studio, BigInt(d.invoice.funded_amount));
+    const tax = taxSummaryCsv(s).trimEnd().split("\n");
+    assert.equal(tax[0], TAX_SUMMARY_COLUMNS.join(","));
+    assert.ok(tax[1].startsWith(`Invoice,${id},Completed,XLM,`));
+  });
+});
+
+describe("verified receipts, live stats and heartbeat", () => {
+  it(`GET /api/invoices/${COMPLETED_INVOICE}/receipt returns a SHA-256 that this process recomputes from on-chain reads`, async () => {
+    const { status, body } = await json(`/api/invoices/${COMPLETED_INVOICE}/receipt`);
+    assert.equal(status, 200);
+    assert.equal(body.algorithm, "SHA-256");
+    assert.match(body.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(await sha256Hex(body.canonicalJson), body.sha256);
+    const { body: d } = await json(`/api/invoices/${COMPLETED_INVOICE}`);
+    const local = canonicalReceipt(d.invoice, d.receipts, ESCROW);
+    assert.equal(canonicalJson(local), body.canonicalJson);
+    assert.equal(local.muxedAddress, deployment.invoices[0].muxedAddress);
+    assert.equal(local.fundedStroops, d.invoice.funded_amount);
+    assert.ok(body.txs.funding, "no funding tx hash");
+    assert.equal(Object.keys(body.txs.releases).length, 2);
+    const tampered = { ...local, fundedStroops: String(BigInt(local.fundedStroops) + 1n) };
+    assert.notEqual(await fingerprintOf(tampered), body.sha256);
+  });
+
+  it("GET /api/invoices/:id/receipt refuses Draft invoices (409) and invalid ids (400)", async () => {
+    const { body: state } = await json("/api/state");
+    const draft = state.invoices.find((i) => i.status === "Draft");
+    if (draft) {
+      const r = await json(`/api/invoices/${draft.id}/receipt`);
+      assert.equal(r.status, 409);
+      assert.equal(r.body.code, "ReceiptNotAvailable");
+    }
+    assert.equal((await json("/api/invoices/abc/receipt")).status, 400);
+  });
+
+  it("GET /api/stats returns live totals, the 0-stranded invariant, TTL status and a verifiable SHA-256", { timeout: 90_000 }, async () => {
+    const { status, body } = await json("/api/stats");
+    assert.equal(status, 200);
+    const s = body.snapshot;
+    assert.equal(await fingerprintOf(s), body.sha256);
+    assert.ok(s.passkeyAccounts >= 2, `only ${s.passkeyAccounts} passkey accounts`);
+    assert.ok(s.invoices.total >= deployment.invoices.length && s.invoices.completed >= 1);
+    assert.ok(BigInt(s.totalSettledUsdE7) > 0n);
+    assert.equal(s.strandedStroops, "0");
+    assert.ok(s.escrowBalance.every((b) => b.invariantHolds), JSON.stringify(s.escrowBalance));
+    assert.equal(s.ttl.status, "OK");
+    assert.match(s.ttl.estimatedExpiry, /^2027-/);
+    assert.match(s.reflector.fingerprint, /^[0-9a-f]{64}$/);
+    assert.ok(body.heartbeat.recorded >= 15);
+    assert.equal(body.heartbeat.validFingerprints, body.heartbeat.runs.length);
+  });
+
+  it("POST /api/stats/check runs a live 6/6 heartbeat with a valid fingerprint and 0 XLM spent", { timeout: 60_000 }, async () => {
+    const { status, body } = await post("/api/stats/check");
+    assert.equal(status, 200);
+    assert.equal(body.total, 6);
+    assert.equal(body.passed, 6, JSON.stringify(body.checks.filter((c) => !c.pass)));
+    assert.equal(body.xlmSpent, "0");
+    assert.equal(await verifyHeartbeatRun(body), true);
+    const after = await json("/api/stats");
+    assert.ok(after.body.heartbeat.session >= 1);
+  });
+
+  it("deployments/live-runs.json holds at least 15 passing live runs with valid SHA-256 fingerprints", async () => {
+    const file = JSON.parse(readFileSync(join(ROOT, "deployments", "live-runs.json"), "utf8"));
+    assert.equal(file.escrowContractId, ESCROW);
+    assert.ok(file.runs.length >= 15, `${file.runs.length} runs`);
+    assert.equal(await fingerprintOf(file.runs), file.fingerprint);
+    for (const run of file.runs) {
+      assert.equal(await verifyHeartbeatRun(run), true, `run ${run.run} fingerprint`);
+      assert.equal(run.pass, true, `run ${run.run} failed`);
+      assert.equal(run.xlmSpent, "0");
+      assert.ok(run.ledger > deployment.deployedAtLedger);
+    }
+    assert.equal(new Set(file.runs.map((r) => r.fingerprint)).size, file.runs.length);
+  });
+
+  it("serves /?view=stats and /?receipt=1001 with the stats, receipt, savings and Plain / Technical UI", async () => {
+    for (const path of ["/?view=stats", `/?receipt=${COMPLETED_INVOICE}`, "/?mode=technical"]) {
+      const res = await fetch(base + path);
+      assert.equal(res.status, 200);
+      assert.ok((await res.text()).includes('<div id="root">'));
+    }
+    const html = await (await fetch(`${base}/?receipt=${COMPLETED_INVOICE}`)).text();
+    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+    const js = await (await fetch(base + asset)).text();
+    for (const needle of [
+      "Verify SHA-256 in Browser",
+      "RECEIPT INTEGRITY VERIFIED",
+      "Share Verified Receipt",
+      "Verify Stats SHA-256",
+      "Run Live Check Now",
+      "STATS INTEGRITY VERIFIED",
+      "Cross-Border Fee & FX Savings Calculator",
+      "Get paid in euros. Zero wallet setup.",
+      "Seed-free, gasless, memo-less stablecoin invoicing on Stellar Protocol 30.",
+      "Live Stats",
+    ]) {
+      assert.ok(js.includes(needle), `bundle is missing "${needle}"`);
+    }
+  });
+
+  it("the savings calculator prices 2,500 EUR with live Reflector rates: Waybill keeps more, nothing negative", async () => {
+    const { body: state } = await json("/api/state");
+    const s = calculateRailSavings({ currency: "EUR", amount: "2500", eurUsdE7: state.fx.eurc_usd_e7, usdcUsdE7: state.fx.usdc_usd_e7, xlmUsdE7: state.fx.xlm_usd_e7 });
+    assert.equal(s.valid, true);
+    assert.equal(s.rails.waybill.totalCostUsd, 0);
+    assert.ok(s.keepMoreUsd > 100, `keeps only ${s.keepMoreUsd}`);
+    const quote = await json("/api/quote?currency=EUR&amount=2500&pay=XLM");
+    const diff = BigInt(s.xlmPreviewStroops) - BigInt(quote.body.pay_amount_stroops);
+    // Same prices give the same stroops; a Reflector tick between the two reads moves it slightly.
+    assert.ok((diff < 0n ? -diff : diff) * 100n <= BigInt(quote.body.pay_amount_stroops), `preview ${s.xlmPreviewStroops} vs quote ${quote.body.pay_amount_stroops}`);
+  });
+});
