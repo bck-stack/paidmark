@@ -21,8 +21,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Install Stellar CLI (prebuilt v30.1.0)
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz \
+            | sudo tar -xz -C /usr/local/bin stellar
+          stellar --version
       - name: Build Wasm
-        run: cargo build --workspace --target wasm32v1-none --release
+        run: stellar contract build
 
   typescript:
     runs-on: ubuntu-latest
