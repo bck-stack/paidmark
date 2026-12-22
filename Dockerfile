@@ -14,7 +14,7 @@ COPY apps apps
 COPY deployments deployments
 COPY scripts scripts
 COPY recovery recovery
-RUN pnpm build && pnpm prune --prod
+RUN pnpm build
 
 FROM node:22-slim
 WORKDIR /app
