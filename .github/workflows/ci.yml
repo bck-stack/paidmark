@@ -21,10 +21,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
-      - name: Install stellar CLI
-        run: cargo install --locked stellar-cli --version 30.1.0
       - name: Build Wasm
-        run: stellar contract build
+        run: cargo build --workspace --target wasm32v1-none --release
 
   typescript:
     runs-on: ubuntu-latest
