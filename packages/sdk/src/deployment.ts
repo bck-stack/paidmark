@@ -56,6 +56,8 @@ export interface Deployment {
     deployerAndFeeSponsor: string;
     relayer: string;
     apiSponsor: string;
+    /** Escrow arbiter (reconciler and dispute resolver); the API sponsor on the demo deployment. */
+    escrowArbiter?: string;
     demoPayerPasskeyAccount: string;
     contractorPasskeyAccount: string;
     taxVault: string;

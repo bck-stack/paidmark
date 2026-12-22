@@ -1,11 +1,13 @@
 //! `waybill-account-factory`: deploys `waybill-passkey-account` instances at
-//! deterministic addresses derived from the passkey credential id AND its
-//! public key, so a relayer can create a user's smart account in one
-//! sponsored transaction and nobody can squat that address with another key.
+//! deterministic addresses derived from the passkey credential id, its
+//! public key, the pinned RP ID hash and the recovery guardian, so a relayer
+//! can create a user's smart account in one sponsored transaction and nobody
+//! can squat that address with another key, another guardian or another
+//! relying party.
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, Address, Bytes, BytesN,
+    contract, contractevent, contractimpl, contracttype, xdr::ToXdr, Address, Bytes, BytesN,
     ContractExecutable, Env,
 };
 use waybill_types::{verify_webauthn_assertion, WaybillError, WebAuthnSigData};
@@ -18,7 +20,7 @@ enum DataKey {
     Admin,
     AccountWasm,
     Total,
-    /// Deployed account by `sha256(credential_id || public_key)`.
+    /// Deployed account by `account_salt(..)`.
     AccountBySalt(BytesN<32>),
 }
 
@@ -36,15 +38,50 @@ pub struct PasskeyAccountDeployed {
 #[contract]
 pub struct AccountFactory;
 
-/// Deployment salt `sha256(credential_id || public_key)`.
+/// Deployment salt over every value that defines who controls the account:
 ///
-/// Binding the public key into the salt means the address of an account is a
-/// commitment to the key that controls it. Someone who learns a victim's
-/// credential id before deployment can only deploy at the address of
-/// `(credential_id, attacker_key)`, never at the victim's address.
-pub fn account_salt(env: &Env, credential_id: &Bytes, public_key: &BytesN<65>) -> BytesN<32> {
-    let mut preimage = credential_id.clone();
+/// ```text
+/// sha256( u32_be(len(credential_id)) || credential_id
+///      || public_key (65 bytes)
+///      || 0x00                                   if rp_id_hash is None
+///       | 0x01 || rp_id_hash (32 bytes)          if Some
+///      || 0x00                                   if guardian is None
+///       | 0x01 || u32_be(len(x)) || x            if Some, x = XDR(guardian) )
+/// ```
+///
+/// The length prefixes and `None` / `Some` tags keep the encoding
+/// injective, so no two different parameter sets share a preimage. An
+/// address is then a commitment to its key, its RP ID pin and its guardian:
+/// someone who learns a victim's public `(credential_id, public_key)` can
+/// only deploy it with their own guardian or RP ID at a different address,
+/// never at the victim's.
+pub fn account_salt(
+    env: &Env,
+    credential_id: &Bytes,
+    public_key: &BytesN<65>,
+    guardian: &Option<Address>,
+    rp_id_hash: &Option<BytesN<32>>,
+) -> BytesN<32> {
+    let mut preimage = Bytes::new(env);
+    preimage.extend_from_array(&credential_id.len().to_be_bytes());
+    preimage.append(credential_id);
     preimage.extend_from_array(&public_key.to_array());
+    match rp_id_hash {
+        None => preimage.push_back(0),
+        Some(h) => {
+            preimage.push_back(1);
+            preimage.extend_from_array(&h.to_array());
+        }
+    }
+    match guardian {
+        None => preimage.push_back(0),
+        Some(g) => {
+            let x = g.clone().to_xdr(env);
+            preimage.push_back(1);
+            preimage.extend_from_array(&x.len().to_be_bytes());
+            preimage.append(&x);
+        }
+    }
     env.crypto().sha256(&preimage).to_bytes()
 }
 
@@ -72,9 +109,10 @@ impl AccountFactory {
         env.storage().instance().set(&DataKey::Total, &0u32);
     }
 
-    /// Deploys a passkey account for `(credential_id, public_key)` with salt
-    /// `sha256(credential_id || public_key)`. Permissionless so a fee sponsor
-    /// can submit it on the user's behalf; the user never needs XLM.
+    /// Deploys a passkey account for `(credential_id, public_key, guardian,
+    /// rp_id_hash)` at the address derived from `account_salt` over all four.
+    /// Permissionless so a fee sponsor can submit it on the user's behalf;
+    /// the user never needs XLM.
     ///
     /// `rp_id_hash` (`SHA-256(rpId)`) pins the account to one WebAuthn
     /// relying party; `None` accepts assertions from any origin.
@@ -86,7 +124,7 @@ impl AccountFactory {
         rp_id_hash: Option<BytesN<32>>,
     ) -> Result<Address, WaybillError> {
         validate(&credential_id, &public_key)?;
-        let salt = account_salt(&env, &credential_id, &public_key);
+        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
         let key = DataKey::AccountBySalt(salt.clone());
         if env.storage().persistent().has(&key) {
             return Err(WaybillError::AccountAlreadyExists);
@@ -131,16 +169,31 @@ impl AccountFactory {
         Ok(account)
     }
 
-    /// The account deployed for `(credential_id, public_key)`, if any.
-    pub fn get_account(env: Env, credential_id: Bytes, public_key: BytesN<65>) -> Option<Address> {
-        let key = DataKey::AccountBySalt(account_salt(&env, &credential_id, &public_key));
-        env.storage().persistent().get(&key)
+    /// The account deployed for `(credential_id, public_key, guardian,
+    /// rp_id_hash)`, if any.
+    pub fn get_account(
+        env: Env,
+        credential_id: Bytes,
+        public_key: BytesN<65>,
+        guardian: Option<Address>,
+        rp_id_hash: Option<BytesN<32>>,
+    ) -> Option<Address> {
+        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
+        env.storage()
+            .persistent()
+            .get(&DataKey::AccountBySalt(salt))
     }
 
-    /// The address a passkey account for `(credential_id, public_key)` has
-    /// or will have.
-    pub fn predict_address(env: Env, credential_id: Bytes, public_key: BytesN<65>) -> Address {
-        let salt = account_salt(&env, &credential_id, &public_key);
+    /// The address a passkey account for `(credential_id, public_key,
+    /// guardian, rp_id_hash)` has or will have.
+    pub fn predict_address(
+        env: Env,
+        credential_id: Bytes,
+        public_key: BytesN<65>,
+        guardian: Option<Address>,
+        rp_id_hash: Option<BytesN<32>>,
+    ) -> Address {
+        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
         env.deployer()
             .with_current_contract(salt)
             .deployed_address()

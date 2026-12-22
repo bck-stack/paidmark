@@ -27,6 +27,11 @@ export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> =
   25: { name: "InvalidExpiry", message: "Expiry or configuration value is out of range." },
   26: { name: "RpIdMismatch", message: "WebAuthn assertion was made for a different relying party (RP ID hash is pinned)." },
   27: { name: "FuturePriceTimestamp", message: "Reflector price is dated more than 60 seconds ahead of the ledger clock." },
+  28: { name: "TxAlreadyReconciled", message: "This transfer (tx_ref) was already reconciled into an invoice." },
+  29: { name: "MilestonePendingReview", message: "A delivered milestone is in its review window; it cannot be refunded or claimed yet." },
+  30: { name: "MilestoneDisputed", message: "The milestone is disputed and waits for the escrow arbiter." },
+  31: { name: "MilestoneNotDelivered", message: "The contractor has not marked this milestone delivered." },
+  32: { name: "ReviewWindowClosed", message: "The review window for this delivered milestone has closed." },
 };
 
 /** Extracts a `WaybillError` code from a Soroban error string, if present. */

@@ -94,14 +94,14 @@ footer { color: var(--faint); font-size: 12px; text-align: center; padding: 0 0 
 <h2>How the exit works</h2>
 <ol>
 <li>Every invoice has its own <span class="mono">W...</span> address: version byte 22 &lt;&lt; 3, the 32-byte escrow contract id, the 8-byte big-endian invoice id, and a CRC16-XModem checksum, base32 encoded. No memo is involved.</li>
-<li>Funds stay in the <span class="mono">waybill-escrow</span> contract until the payer approves a milestone. Waybill operators hold no key that can move them.</li>
-<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice.</li>
-<li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Reconcile it before expiry with <span class="mono">reconcile_direct_muxed_deposit</span>.</li>
+<li>Funds stay in the <span class="mono">waybill-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or the escrow arbiter settles a dispute. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
+<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice. While a delivered milestone is in review it fails with MilestonePendingReview (#29), and while one is disputed with MilestoneDisputed (#30), so a client cannot take back work that was already delivered.</li>
+<li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Before expiry, ask the escrow arbiter to reconcile it: it checks the transfer event and calls <span class="mono">reconcile_direct_muxed_deposit</span> with that transaction's hash.</li>
 </ol>
 </section>
 </main>
-<footer>Generated from deployments/testnet.json (deployed 2026-12-22T21:36:31.590Z). Network passphrase: <span class="mono">Test SDF Network ; September 2015</span>. MIT licensed.</footer>
-<script type="application/json" id="waybill-config">{"escrowContractId":"CBXDC47VKLWXTPMCINIXZNGHK6FMZZ66PKJCLRDJDBC5KVORWMZ76XV5","networkPassphrase":"Test SDF Network ; September 2015","rpcUrl":"https://soroban-testnet.stellar.org","network":"testnet","invoices":[{"invoiceId":1001,"reference":"Q4 Design Retainer","muxedAddress":"WBXDC47VKLWXTPMCINIXZNGHK6FMZZ66PKJCLRDJDBC5KVORWMZ76AAAAAAAAAAD5HOZS"},{"invoiceId":1002,"reference":"Brand Sprint (external wallet)","muxedAddress":"WBXDC47VKLWXTPMCINIXZNGHK6FMZZ66PKJCLRDJDBC5KVORWMZ76AAAAAAAAAAD5K7KS"},{"invoiceId":1003,"reference":"Website Rebuild Phase 2","muxedAddress":"WBXDC47VKLWXTPMCINIXZNGHK6FMZZ66PKJCLRDJDBC5KVORWMZ76AAAAAAAAAAD5OP3S"}],"defaultInvoiceId":1003}</script>
+<footer>Generated from deployments/testnet.json (deployed 2026-12-22T23:16:06.162Z). Network passphrase: <span class="mono">Test SDF Network ; September 2015</span>. MIT licensed.</footer>
+<script type="application/json" id="waybill-config">{"escrowContractId":"CDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY3DPS","networkPassphrase":"Test SDF Network ; September 2015","rpcUrl":"https://soroban-testnet.stellar.org","network":"testnet","invoices":[{"invoiceId":1001,"reference":"Q4 Design Retainer","muxedAddress":"WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5ERS6"},{"invoiceId":1002,"reference":"Brand Sprint (external wallet)","muxedAddress":"WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5JAB6"},{"invoiceId":1003,"reference":"Website Rebuild Phase 2","muxedAddress":"WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5NQQ6"}],"defaultInvoiceId":1003}</script>
 <script>"use strict";
 var ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 var VERSION_ACCOUNT = 48;

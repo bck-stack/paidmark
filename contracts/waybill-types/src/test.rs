@@ -350,6 +350,17 @@ fn future_skew_guard_rejects_plus_61s_and_accepts_plus_30s() {
 }
 
 #[test]
+fn round_two_error_codes_are_appended_after_27() {
+    assert_eq!(WaybillError::NotInitialized as u32, 1);
+    assert_eq!(WaybillError::FuturePriceTimestamp as u32, 27);
+    assert_eq!(WaybillError::TxAlreadyReconciled as u32, 28);
+    assert_eq!(WaybillError::MilestonePendingReview as u32, 29);
+    assert_eq!(WaybillError::MilestoneDisputed as u32, 30);
+    assert_eq!(WaybillError::MilestoneNotDelivered as u32, 31);
+    assert_eq!(WaybillError::ReviewWindowClosed as u32, 32);
+}
+
+#[test]
 fn bps_share_and_rate() {
     assert_eq!(bps_share(1_000_001, 5_000), Ok(500_000));
     assert_eq!(fx_rate_e7(10_700_000, 3_000_000), Ok(35_666_666));

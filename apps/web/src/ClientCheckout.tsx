@@ -206,6 +206,13 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
           </Button>
         </div>
       )}
+      {!exhausted && inv.payer !== null && inv.payer === demoAccount && (
+        <div className="mb-4 rounded-xl border border-line bg-paper p-4 text-[13px] text-ink-soft" data-testid="showcase-note">
+          {mode === "plain"
+            ? `Invoice #${inv.id} is a showcase invoice paid by Waybill's Testnet demo passkey, so you can try a gas-free approval right away without a wallet. To use your own fingerprint or face unlock, create a passkey in tab 1 of the app and pay an invoice with it. Once every milestone is paid out, this page offers a fresh live demo invoice.`
+            : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so judges without a wallet can test gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey account to create and pay with your own biometrics. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
+        </div>
+      )}
       <article className="overflow-hidden rounded-xl border border-line bg-white shadow-sm" data-testid="checkout-view">
         <div className="border-b border-line px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">

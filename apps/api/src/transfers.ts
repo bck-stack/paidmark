@@ -1,12 +1,13 @@
 /**
- * Creator-side verification of direct `W...` deposits.
+ * Arbiter-side verification of direct `W...` deposits.
  *
- * On an invoice without a bound payer, `reconcile_direct_muxed_deposit`
- * needs the invoice creator's authorization, so the creator is responsible
- * for binding the address that really sent the transfer. This API only
- * signs as creator after it finds SAC `transfer` events from the claimed
- * payer to the escrow, tagged with this invoice's muxed id (CAP-67 events
- * carry `to_muxed_id` in the data map), adding up to the live quote.
+ * `reconcile_direct_muxed_deposit` only accepts the escrow arbiter's
+ * authorization, because the contract cannot see who sent a past SAC
+ * transfer or which muxed id it carried. This API (the arbiter on Testnet)
+ * only signs after it finds SAC `transfer` events from the claimed payer to
+ * the escrow, tagged with this invoice's muxed id (CAP-67 events carry
+ * `to_muxed_id` in the data map), adding up to the live quote, and passes
+ * one of their tx hashes on-chain as the single-use `tx_ref`.
  */
 import { scValToNative, scv, type WaybillStellar, type xdr } from "@waybill/sdk";
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Deploys the 4 Waybill contracts to Stellar Testnet and records live proof
+ * Deploys the 4 Waybill contracts to Stellar Testnet (the escrow arbiter,
+ * which reconciles plain transfers and resolves milestone disputes, is the
+ * freshly generated API sponsor) and records live proof
  * transactions in deployments/testnet.json: proofs 1 to 11 and Proof #14
  * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
  * through `delegate_auth`, fee-bumped). Proofs 12 and 13 (live USDC
@@ -34,6 +36,7 @@ import {
   fromE7,
   bytesToHex,
   buildWebAuthnSigScVal,
+  hexToBytes,
   rpIdHash,
   scv,
   signWithSoftwarePasskey,
@@ -197,15 +200,18 @@ async function main() {
   log(`fx-guard ${fx.contractId}`);
   const factory = deploy(factoryWasm.wasmHash, ["--admin", deployerPublic, "--account_wasm_hash", accountWasm.wasmHash]);
   log(`account-factory ${factory.contractId}`);
-  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId]);
-  log(`escrow ${escrow.contractId}`);
-
-  /* -------- 2. helper Testnet accounts -------- */
+  // Helper keys exist before the escrow so the API sponsor can be its
+  // arbiter: the only party allowed to reconcile plain transfers (with a
+  // verified tx_ref) and to resolve milestone disputes.
   const relayer = Keypair.random();
   const sponsor = Keypair.random();
   const taxVault = Keypair.random();
   const studioOps = Keypair.random();
   const externalPayer = Keypair.random();
+  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId, "--arbiter", sponsor.publicKey()]);
+  log(`escrow ${escrow.contractId} (arbiter: API sponsor ${sponsor.publicKey()})`);
+
+  /* -------- 2. helper Testnet accounts -------- */
   for (const [name, kp] of [
     ["relayer", relayer],
     ["api sponsor", sponsor],
@@ -287,9 +293,15 @@ async function main() {
     const signer = (await chain.read(account, "get_signer")).value;
     if (signer.rp_id_hash !== bytesToHex(pinnedRpIdHash)) throw new Error(`${account} is not pinned to ${DEMO_RP_ID}`);
   }
-  const predicted = (await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey)])).value;
-  if (predicted !== payerAccount) throw new Error("predict_address(credential_id, public_key) does not match the deployed account");
-  log(`accounts pinned to sha256(${DEMO_RP_ID}) = ${bytesToHex(pinnedRpIdHash)}; salt binds credential id and public key`);
+  const predicted = (
+    await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), scv.option(null), scv.bytes(pinnedRpIdHash)])
+  ).value;
+  if (predicted !== payerAccount) throw new Error("predict_address(credential_id, public_key, guardian, rp_id_hash) does not match the deployed account");
+  const squatGuess = (
+    await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), scv.address(relayer.publicKey()), scv.bytes(pinnedRpIdHash)])
+  ).value;
+  if (squatGuess === payerAccount) throw new Error("a different guardian predicted the same address");
+  log(`accounts pinned to sha256(${DEMO_RP_ID}) = ${bytesToHex(pinnedRpIdHash)}; salt binds credential id, public key, RP ID hash and guardian`);
 
   // Zero-fee simulation: the deployed account verifies a real assertion.
   const challenge = crypto.getRandomValues(new Uint8Array(32));
@@ -419,16 +431,24 @@ async function main() {
     muxedAddress: w2,
     amountStroops: amount2.toString(),
   });
+  // The arbiter (API sponsor) signs, passing Proof #8's transaction hash as
+  // tx_ref; the contract stores it so the same transfer can never fund a
+  // second invoice.
   const rec = await chain.invoke({
     source: relayer,
     contractId: escrow.contractId,
     method: "reconcile_direct_muxed_deposit",
-    args: [scv.u64(id2), scv.address(externalPayer.publicKey())],
+    args: [scv.u64(id2), scv.address(externalPayer.publicKey()), scv.bytes(hexToBytes(direct.hash))],
+    signers: { [sponsor.publicKey()]: sponsor },
   });
-  record(9, `waybill-escrow.reconcile_direct_muxed_deposit #${id2}: permissionless memo-less reconciliation`, rec, {
+  const reconciledInto = (await chain.read(escrow.contractId, "get_reconciled_tx", [scv.bytes(hexToBytes(direct.hash))])).value;
+  if (Number(reconciledInto) !== id2) throw new Error(`get_reconciled_tx(${direct.hash}) is ${reconciledInto}, expected ${id2}`);
+  record(9, `waybill-escrow.reconcile_direct_muxed_deposit #${id2}: arbiter-signed memo-less reconciliation, tx_ref = Proof #8 tx hash (single use)`, rec, {
     contract: "waybill-escrow",
     invoiceId: id2,
     fundingMethod: rec.returnValue.funding_method,
+    arbiter: sponsor.publicKey(),
+    txRef: direct.hash,
   });
 
   /* -------- Tx 10: active funded invoice for judges -------- */
@@ -590,6 +610,7 @@ async function main() {
       deployerAndFeeSponsor: deployerPublic,
       relayer: relayer.publicKey(),
       apiSponsor: sponsor.publicKey(),
+      escrowArbiter: sponsor.publicKey(),
       demoPayerPasskeyAccount: payerAccount,
       contractorPasskeyAccount: contractorAccount,
       taxVault: taxVault.publicKey(),
@@ -611,7 +632,7 @@ async function main() {
       proofTx: rpTx.hash,
       wrongOriginRpId: PHISHING_RP_ID,
       wrongOriginRejection,
-      accountSalt: "sha256(credential_id || public_key)",
+      accountSalt: "sha256(len(credential_id) || credential_id || public_key || rp_id_hash option || guardian option)",
     },
     guardianRecovery: {
       account: recoveryAccount,

@@ -234,8 +234,8 @@ export function PasskeyTab({
               </span>
               <span className="block text-[12px] text-ink-faint">
                 {plain
-                  ? "A recovery helper can only swap in a new key for you. It can never move your money."
-                  : "The API sponsor is registered as guardian. Its delegate_auth is accepted only for this account's rotate_passkey, never for payments."}
+                  ? "A recovery helper can only swap in a new key for you; it cannot sign payments directly. Because a new key can then sign, on this Testnet demo the helper is the Waybill server plus your recovery code. For real money, pick an independent helper such as a multisig or hardware key."
+                  : "The API sponsor is registered as guardian. It can only invoke rotate_passkey (direct transfers from the guardian fail with Error(Auth, InvalidAction)). Because key rotation grants future signing power, Testnet demo accounts use the API sponsor + per-account recovery code for convenience, while production deployments should use an independent multisig or hardware guardian."}
               </span>
             </span>
           </label>

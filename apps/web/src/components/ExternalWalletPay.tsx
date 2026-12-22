@@ -140,11 +140,14 @@ export function ExternalWalletPay({
           </li>
         )}
         {canReconcileSent ? (
-          <li>Reconcile Already-Sent Deposit is permissionless here: the payer is bound, so a refund can only ever return to it.</li>
+          <li>
+            Reconcile Already-Sent Deposit: the escrow arbiter (this API's sponsor) first finds the payer's transfer event to this W... address, then signs{" "}
+            <span className="mono">reconcile_direct_muxed_deposit</span> with that transfer's tx hash, which can be used once. The refund can only return to the bound payer.
+          </li>
         ) : (
           <li>
-            No payer is bound yet, so the sending wallet must sign <span className="mono">reconcile_direct_muxed_deposit</span> itself. Nobody else can claim its
-            deposit or redirect its refund.
+            No payer is bound yet. Only the escrow arbiter can lock a plain transfer into an invoice, and only after it checks the transfer event (sender, amount and this
+            invoice's muxed id), so nobody else can claim the deposit or redirect its refund.
           </li>
         )}
       </ul>

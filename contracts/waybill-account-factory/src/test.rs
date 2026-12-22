@@ -27,12 +27,13 @@ fn evil_origin() -> AssertionOptions {
 fn deploys_account_at_predicted_address() {
     let (env, factory, _) = setup();
     let pk = SoftPasskey::from_seed(1);
-    let predicted = factory.predict_address(&pk.credential_id(&env), &pk.public_key(&env));
+    let predicted =
+        factory.predict_address(&pk.credential_id(&env), &pk.public_key(&env), &None, &None);
     let account =
         factory.deploy_passkey_account(&pk.credential_id(&env), &pk.public_key(&env), &None, &None);
     assert_eq!(account, predicted);
     assert_eq!(
-        factory.get_account(&pk.credential_id(&env), &pk.public_key(&env)),
+        factory.get_account(&pk.credential_id(&env), &pk.public_key(&env), &None, &None),
         Some(account.clone())
     );
     assert_eq!(factory.total_accounts(), 1);
@@ -113,7 +114,12 @@ fn multiple_accounts_get_distinct_addresses() {
         Some(guardian)
     );
     assert_eq!(
-        factory.get_account(&Bytes::from_array(&env, &[1, 2, 3]), &a.public_key(&env)),
+        factory.get_account(
+            &Bytes::from_array(&env, &[1, 2, 3]),
+            &a.public_key(&env),
+            &None,
+            &None
+        ),
         None
     );
 }
@@ -124,19 +130,115 @@ fn salt_binds_credential_id_and_public_key() {
     let victim = SoftPasskey::from_seed(40);
     let attacker = SoftPasskey::from_seed(41);
     let cid = victim.credential_id(&env);
-    let mut preimage = std::vec::Vec::from(victim.credential_id);
+    // u32_be(len) || credential_id || public_key || 0x00 (no RP ID) || 0x00 (no guardian)
+    let mut preimage = std::vec::Vec::from((victim.credential_id.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(&victim.credential_id);
     preimage.extend_from_slice(&victim.public_key_bytes());
+    preimage.extend_from_slice(&[0, 0]);
     let expected = env.crypto().sha256(&Bytes::from_slice(&env, &preimage));
     assert_eq!(
-        account_salt(&env, &cid, &victim.public_key(&env)),
+        account_salt(&env, &cid, &victim.public_key(&env), &None, &None),
         expected.to_bytes()
     );
     assert_ne!(
-        account_salt(&env, &cid, &victim.public_key(&env)),
-        account_salt(&env, &cid, &attacker.public_key(&env))
+        account_salt(&env, &cid, &victim.public_key(&env), &None, &None),
+        account_salt(&env, &cid, &attacker.public_key(&env), &None, &None)
+    );
+
+    // With an RP ID pin: 0x01 || rp_id_hash replaces the first 0x00.
+    let pinned = rp_id_hash(&env, TEST_RP_ID);
+    let mut pinned_pre = std::vec::Vec::from((victim.credential_id.len() as u32).to_be_bytes());
+    pinned_pre.extend_from_slice(&victim.credential_id);
+    pinned_pre.extend_from_slice(&victim.public_key_bytes());
+    pinned_pre.push(1);
+    pinned_pre.extend_from_slice(&pinned.to_array());
+    pinned_pre.push(0);
+    assert_eq!(
+        account_salt(
+            &env,
+            &cid,
+            &victim.public_key(&env),
+            &None,
+            &Some(pinned.clone())
+        ),
+        env.crypto()
+            .sha256(&Bytes::from_slice(&env, &pinned_pre))
+            .to_bytes()
+    );
+    // A zero RP ID hash is still distinct from no pin at all.
+    assert_ne!(
+        account_salt(
+            &env,
+            &cid,
+            &victim.public_key(&env),
+            &None,
+            &Some(BytesN::from_array(&env, &[0u8; 32]))
+        ),
+        account_salt(&env, &cid, &victim.public_key(&env), &None, &None)
     );
 }
 
+#[test]
+fn different_guardian_or_rp_id_derives_different_address() {
+    let (env, factory, _) = setup();
+    let victim = SoftPasskey::from_seed(45);
+    let cid = victim.credential_id(&env);
+    let pk = victim.public_key(&env);
+    let pinned = Some(rp_id_hash(&env, TEST_RP_ID));
+    let evil_rp = Some(rp_id_hash(&env, "waybill-login.evil"));
+    let victim_guardian = Some(Address::generate(&env));
+    let attacker_guardian = Some(Address::generate(&env));
+
+    let wanted = factory.predict_address(&cid, &pk, &victim_guardian, &pinned);
+    let variants = [
+        factory.predict_address(&cid, &pk, &attacker_guardian, &pinned),
+        factory.predict_address(&cid, &pk, &None, &pinned),
+        factory.predict_address(&cid, &pk, &victim_guardian, &evil_rp),
+        factory.predict_address(&cid, &pk, &victim_guardian, &None),
+        factory.predict_address(&cid, &pk, &None, &None),
+    ];
+    for (i, v) in variants.iter().enumerate() {
+        assert_ne!(*v, wanted, "variant {i} collides with the victim address");
+        for w in variants.iter().skip(i + 1) {
+            assert_ne!(v, w);
+        }
+    }
+
+    // The attacker front-runs with the victim's public (credential_id,
+    // public_key), their own guardian and a phishing RP ID.
+    let squat = factory.deploy_passkey_account(&cid, &pk, &attacker_guardian, &evil_rp);
+    assert_ne!(squat, wanted);
+    assert_eq!(
+        PasskeyAccountClient::new(&env, &squat)
+            .get_signer()
+            .guardian,
+        attacker_guardian
+    );
+    let squat2 = factory.deploy_passkey_account(&cid, &pk, &attacker_guardian, &pinned);
+    assert_ne!(squat2, wanted);
+    // The victim's address is still free and is not reported as existing.
+    assert_eq!(
+        factory.get_account(&cid, &pk, &victim_guardian, &pinned),
+        None
+    );
+
+    // The victim deploys at exactly the predicted address with their own
+    // guardian and RP ID pin.
+    let account = factory.deploy_passkey_account(&cid, &pk, &victim_guardian, &pinned);
+    assert_eq!(account, wanted);
+    let signer = PasskeyAccountClient::new(&env, &account).get_signer();
+    assert_eq!(signer.guardian, victim_guardian);
+    assert_eq!(signer.rp_id_hash, pinned);
+    assert_eq!(
+        factory.get_account(&cid, &pk, &victim_guardian, &pinned),
+        Some(account)
+    );
+    assert_eq!(
+        factory.get_account(&cid, &pk, &attacker_guardian, &pinned),
+        Some(squat2)
+    );
+    assert_eq!(factory.total_accounts(), 3);
+}
 #[test]
 fn same_credential_with_different_key_cannot_squat_victim_address() {
     let (env, factory, _) = setup();
@@ -144,8 +246,9 @@ fn same_credential_with_different_key_cannot_squat_victim_address() {
     let attacker = SoftPasskey::from_seed(43);
     // The attacker learned the victim's (still unused) credential id.
     let cid = victim.credential_id(&env);
-    let victim_predicted = factory.predict_address(&cid, &victim.public_key(&env));
-    let attacker_predicted = factory.predict_address(&cid, &attacker.public_key(&env));
+    let victim_predicted = factory.predict_address(&cid, &victim.public_key(&env), &None, &None);
+    let attacker_predicted =
+        factory.predict_address(&cid, &attacker.public_key(&env), &None, &None);
     assert_ne!(victim_predicted, attacker_predicted);
 
     // Front-run: the attacker deploys first with the victim's credential id.
@@ -163,11 +266,11 @@ fn same_credential_with_different_key_cannot_squat_victim_address() {
         victim.public_key(&env)
     );
     assert_eq!(
-        factory.get_account(&cid, &victim.public_key(&env)),
+        factory.get_account(&cid, &victim.public_key(&env), &None, &None),
         Some(account)
     );
     assert_eq!(
-        factory.get_account(&cid, &attacker.public_key(&env)),
+        factory.get_account(&cid, &attacker.public_key(&env), &None, &None),
         Some(squat)
     );
     assert_eq!(factory.total_accounts(), 2);

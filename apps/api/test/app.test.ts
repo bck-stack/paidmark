@@ -154,7 +154,8 @@ const stub: ApiService = {
   }),  reconcile: rec("reconcile", (id, input) => {
     if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed, not Draft", "InvalidInvoiceState");
     if (id === 1004) throw new WaybillContractError("HostError: Error(Contract, #22)");
-    if (id === 1005) throw new HttpError(403, "invoice 1005 has no bound payer, so only its creator can bind one", "CreatorSignatureRequired");
+    if (id === 1005) throw new HttpError(409, "the escrow arbiter is not this API's sponsor", "ArbiterNotManaged");
+    if (id === 1009) throw new HttpError(409, "every transfer was already reconciled", "TxAlreadyReconciled");
     if (id === 1008) throw new HttpError(403, "no transfers from the payer were found", "PayerNotVerified");
     const mode = (input as { mode: string }).mode;
     return {
@@ -163,12 +164,21 @@ const stub: ApiService = {
       muxedAddress: "W",
       payer: G,
       transfer: mode === "simulate-external" ? { txHash: "cd".repeat(32), explorerUrl: "x", amountStroops: "10", memo: null } : null,
+      txRef: "cd".repeat(32),
       txHash: tx.txHash,
       tx,
       fundedStroops: "10",
       fundingMethod: "DirectReconcile",
       lockedRate: "1",
     } as never;
+  }),
+  milestonePrepare: rec("milestonePrepare", (id, idx, action) => {
+    if (id === 1001) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
+    return { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: `${action}(${id}, ${idx})`, expiresAtLedger: 1 };
+  }),
+  claimMilestone: rec("claimMilestone", (id) => {
+    if (id === 1002) throw new HttpError(422, "claim_milestone_after_review rejected in simulation: MilestonePendingReview", "MilestonePendingReview");
+    return { txHash: tx.txHash, tx, receipt: { milestone_index: 0 } };
   }),
   selfTest: rec("selfTest", { pass: true, passed: 5, total: 5, elapsedMs: 10, xlmSpent: "0" as const, checks: [] }),
   receipt: rec("receipt", async (id) => {
@@ -524,14 +534,40 @@ describe("external wallet reconcile endpoint", () => {
   });
 });
 
-describe("unbound reconcile authorization", () => {
-  it("maps a foreign creator (CreatorSignatureRequired) and an unverified payer (PayerNotVerified) to 403", async () => {
+describe("arbiter reconcile authorization", () => {
+  it("maps an unmanaged arbiter and a reused tx_ref to 409 and an unverified payer (PayerNotVerified) to 403", async () => {
     const foreign = await post("/api/invoices/1005/reconcile", { mode: "already-sent", payer: G });
-    expect(foreign.status).toBe(403);
-    expect((await foreign.json()).code).toBe("CreatorSignatureRequired");
+    expect(foreign.status).toBe(409);
+    expect((await foreign.json()).code).toBe("ArbiterNotManaged");
+    const reused = await post("/api/invoices/1009/reconcile", { mode: "already-sent", payer: G });
+    expect(reused.status).toBe(409);
+    expect((await reused.json()).code).toBe("TxAlreadyReconciled");
     const unverified = await post("/api/invoices/1008/reconcile", { mode: "already-sent", payer: G });
     expect(unverified.status).toBe(403);
     expect((await unverified.json()).code).toBe("PayerNotVerified");
+  });
+});
+describe("contractor review window endpoints", () => {
+  it("deliver and dispute prepare route to milestonePrepare with the action and validate the index", async () => {
+    const d = await post("/api/invoices/1003/milestones/1/deliver/prepare");
+    expect(d.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 1, "deliver"] });
+    const x = await post("/api/invoices/1003/milestones/0/dispute/prepare");
+    expect(x.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "dispute"] });
+    expect((await post("/api/invoices/1003/milestones/9/deliver/prepare")).status).toBe(400);
+    expect((await post("/api/invoices/1001/milestones/0/deliver/prepare")).status).toBe(409);
+    const sub = await post("/api/invoices/1003/milestones/submit", { requestId: "nope" });
+    expect(sub.status).toBe(400);
+  });
+
+  it("claim relays claim_milestone_after_review and maps review errors to 422", async () => {
+    const ok = await post("/api/invoices/1003/milestones/0/claim");
+    expect(ok.status).toBe(200);
+    expect(calls.filter((c) => c.name === "claimMilestone").at(-1)).toEqual({ name: "claimMilestone", args: [1003, 0] });
+    const early = await post("/api/invoices/1002/milestones/0/claim");
+    expect(early.status).toBe(422);
+    expect((await early.json()).code).toBe("MilestonePendingReview");
   });
 });
 describe("verified receipts and live stats", () => {

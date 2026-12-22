@@ -1,5 +1,6 @@
 //! `waybill-escrow`: CAP-84 muxed invoice registry with FX-locked funding,
-//! milestone release, automatic split payouts and expiry refunds.
+//! milestone release, automatic split payouts, a contractor review window
+//! and expiry refunds.
 //!
 //! Every invoice has a unique muxed contract deposit address
 //! `W... = (escrow contract, invoice id)`. Payments to that address carry the
@@ -8,11 +9,19 @@
 //! Storage rule: the host rejects `MuxedAddress` as a storage key, so the
 //! invoice id is extracted with `MuxedAddress::id()` and every key uses the
 //! plain `u64` id.
+//!
+//! Roles: `admin` registers settlement tokens and rotates the arbiter.
+//! `arbiter` is the trusted reconciler and dispute resolver: it is the only
+//! party that can lock a plain SAC transfer into an invoice
+//! (`reconcile_direct_muxed_deposit`, after checking the transfer event off
+//! chain) and the only party that can settle a disputed milestone
+//! (`resolve_dispute`). It can never send escrow anywhere except to the
+//! invoice's own split recipients or leave it for the payer's refund.
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, token, Address, Env, MuxedAddress, String,
-    Symbol, Vec,
+    contract, contractevent, contractimpl, contracttype, token, Address, BytesN, Env, MuxedAddress,
+    String, Symbol, Vec,
 };
 use waybill_types::{
     bps_share, checked_add, checked_sub, usd_value_e7, validate_milestones, validate_splits,
@@ -31,6 +40,10 @@ pub const MAX_INVOICE_LIFETIME_SECS: u64 = 366 * 86_400;
 pub const MAX_REFERENCE_LEN: u32 = 64;
 /// Maximum page size for `list_invoice_ids`.
 pub const MAX_PAGE: u32 = 50;
+/// Review window after the contractor marks a milestone delivered (7 days).
+/// The payer can dispute inside it; once it passes without a dispute anyone
+/// can release the milestone with `claim_milestone_after_review`.
+pub const REVIEW_WINDOW_SECS: u64 = 7 * 86_400;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -103,6 +116,18 @@ pub struct MilestoneReceipt {
     pub released_ledger: u32,
 }
 
+/// Review state of one milestone. `delivered_at == 0` means the contractor
+/// has not marked it delivered; `review_ends_at` is then 0 too.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReview {
+    pub milestone_index: u32,
+    pub released: bool,
+    pub delivered_at: u64,
+    pub review_ends_at: u64,
+    pub disputed: bool,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EscrowStats {
@@ -121,6 +146,8 @@ pub struct EscrowStats {
 pub struct EscrowConfig {
     pub admin: Address,
     pub fx_guard: Address,
+    /// Trusted reconciler and dispute resolver.
+    pub arbiter: Address,
 }
 
 #[contracttype]
@@ -131,6 +158,12 @@ enum DataKey {
     Tracked(Address),
     Invoice(u64),
     Receipts(u64),
+    /// Transaction hash of a reconciled direct transfer -> invoice id.
+    ReconciledTx(BytesN<32>),
+    /// `(invoice id, milestone index)` -> ledger timestamp of delivery.
+    MilestoneDeliveredAt(u64, u32),
+    /// `(invoice id, milestone index)` -> `true` while disputed.
+    MilestoneDisputed(u64, u32),
 }
 
 #[contractevent]
@@ -166,6 +199,7 @@ pub struct InvoiceDirectDepositReconciled {
     pub payer: Address,
     pub amount: i128,
     pub locked_pay_usd_e7: i128,
+    pub tx_ref: BytesN<32>,
 }
 
 #[contractevent]
@@ -175,6 +209,33 @@ pub struct MilestoneReleased {
     pub invoice_id: u64,
     pub milestone_index: u32,
     pub payout_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDelivered {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub delivered_at: u64,
+    pub review_ends_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDisputeOpened {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDisputeResolved {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub released_to_contractor: bool,
 }
 
 #[contractevent]
@@ -192,6 +253,13 @@ pub struct PayTokenRegistered {
     #[topic]
     pub symbol: Symbol,
     pub token: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArbiterUpdated {
+    #[topic]
+    pub arbiter: Address,
 }
 
 #[contract]
@@ -267,6 +335,64 @@ fn sub_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), WaybillErr
         return Err(WaybillError::MathOverflow);
     }
     set_tracked(env, token, v);
+    Ok(())
+}
+
+fn delivered_at(env: &Env, invoice_id: u64, index: u32) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDeliveredAt(invoice_id, index))
+}
+
+fn is_disputed(env: &Env, invoice_id: u64, index: u32) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDisputed(invoice_id, index))
+        .unwrap_or(false)
+}
+
+fn clear_review(env: &Env, invoice_id: u64, index: u32) {
+    let store = env.storage().persistent();
+    store.remove(&DataKey::MilestoneDeliveredAt(invoice_id, index));
+    store.remove(&DataKey::MilestoneDisputed(invoice_id, index));
+}
+
+fn review_ends_at(delivered: u64) -> Result<u64, WaybillError> {
+    delivered
+        .checked_add(REVIEW_WINDOW_SECS)
+        .ok_or(WaybillError::MathOverflow)
+}
+
+/// The invoice is funded and `index` names an unreleased milestone.
+fn check_open_milestone(invoice: &Invoice, index: u32) -> Result<(), WaybillError> {
+    match invoice.status {
+        InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
+        _ => return Err(WaybillError::InvalidInvoiceState),
+    }
+    if index >= invoice.milestones.len() {
+        return Err(WaybillError::InvalidMilestoneIndex);
+    }
+    if invoice.released.get_unchecked(index) {
+        return Err(WaybillError::MilestoneAlreadyReleased);
+    }
+    Ok(())
+}
+
+/// Refunds may never take funds of a milestone the contractor has marked
+/// delivered: during review (`MilestonePendingReview`) or while disputed
+/// (`MilestoneDisputed`), the arbiter or the review window decides first.
+fn check_no_pending_review(env: &Env, invoice: &Invoice) -> Result<(), WaybillError> {
+    for i in 0..invoice.milestones.len() {
+        if invoice.released.get_unchecked(i) {
+            continue;
+        }
+        if is_disputed(env, invoice.id, i) {
+            return Err(WaybillError::MilestoneDisputed);
+        }
+        if delivered_at(env, invoice.id, i).is_some() {
+            return Err(WaybillError::MilestonePendingReview);
+        }
+    }
     Ok(())
 }
 
@@ -356,11 +482,111 @@ fn lock_funding(
     Ok(())
 }
 
+/// Releases one milestone, split atomically across all recipients. The last
+/// unreleased milestone takes the exact remaining balance and the last
+/// recipient takes the rounding remainder, so no stroop is ever stranded.
+/// Callers do the authorization.
+fn release_inner(
+    env: &Env,
+    invoice: &mut Invoice,
+    milestone_index: u32,
+) -> Result<MilestoneReceipt, WaybillError> {
+    check_open_milestone(invoice, milestone_index)?;
+    let invoice_id = invoice.id;
+    let unreleased = invoice.released.iter().filter(|r| !*r).count();
+    let milestone = invoice.milestones.get_unchecked(milestone_index);
+    let payout = if unreleased == 1 {
+        checked_sub(invoice.funded_amount, invoice.released_amount)?
+    } else {
+        bps_share(invoice.funded_amount, milestone.bps)?
+    };
+
+    let token_client = token::Client::new(env, &invoice.pay_token);
+    let contract = env.current_contract_address();
+    let mut payouts = Vec::new(env);
+    let mut distributed: i128 = 0;
+    let n = invoice.splits.len();
+    for i in 0..n {
+        let split = invoice.splits.get_unchecked(i);
+        let share = if i + 1 == n {
+            checked_sub(payout, distributed)?
+        } else {
+            bps_share(payout, split.bps)?
+        };
+        distributed = checked_add(distributed, share)?;
+        if share > 0 {
+            token_client.transfer(&contract, MuxedAddress::from(&split.recipient), &share);
+        }
+        payouts.push_back(SplitPayout {
+            recipient: split.recipient.clone(),
+            bps: split.bps,
+            amount: share,
+        });
+    }
+
+    invoice.released.set(milestone_index, true);
+    invoice.released_amount = checked_add(invoice.released_amount, payout)?;
+    sub_tracked(env, &invoice.pay_token, payout)?;
+    let all_released = invoice.released.iter().all(|r| r);
+    invoice.status = if all_released {
+        InvoiceStatus::Completed
+    } else {
+        InvoiceStatus::PartiallyReleased
+    };
+    save_invoice(env, invoice);
+    clear_review(env, invoice_id, milestone_index);
+
+    let payout_usd_e7 = if invoice.funded_amount > 0 {
+        waybill_types::checked_div(
+            waybill_types::checked_mul(invoice.locked_pay_usd_e7, payout)?,
+            invoice.funded_amount,
+        )?
+    } else {
+        0
+    };
+    let receipt = MilestoneReceipt {
+        invoice_id,
+        milestone_index,
+        label: milestone.label.clone(),
+        payout_amount: payout,
+        payout_usd_e7,
+        locked_fx_rate_e7: invoice.locked_fx_rate_e7,
+        payouts,
+        released_at: env.ledger().timestamp(),
+        released_ledger: env.ledger().sequence(),
+    };
+    let rkey = DataKey::Receipts(invoice_id);
+    let mut receipts: Vec<MilestoneReceipt> = env
+        .storage()
+        .persistent()
+        .get(&rkey)
+        .unwrap_or(Vec::new(env));
+    receipts.push_back(receipt.clone());
+    env.storage().persistent().set(&rkey, &receipts);
+    waybill_types::ttl::bump_persistent(env, &rkey);
+
+    let mut stats = load_stats(env);
+    stats.milestones_released = stats.milestones_released.saturating_add(1);
+    if all_released {
+        stats.completed_invoices = stats.completed_invoices.saturating_add(1);
+    }
+    save_stats(env, &stats);
+
+    MilestoneReleased {
+        invoice_id,
+        milestone_index,
+        payout_amount: payout,
+    }
+    .publish(env);
+    Ok(receipt)
+}
+
 fn refund_remaining(env: &Env, invoice: &mut Invoice) -> Result<i128, WaybillError> {
     match invoice.status {
         InvoiceStatus::Draft | InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
         _ => return Err(WaybillError::InvalidInvoiceState),
     }
+    check_no_pending_review(env, invoice)?;
     let remaining = checked_sub(invoice.funded_amount, invoice.released_amount)?;
     if remaining > 0 {
         let payer = invoice
@@ -391,13 +617,23 @@ fn refund_remaining(env: &Env, invoice: &mut Invoice) -> Result<i128, WaybillErr
 
 #[contractimpl]
 impl Escrow {
-    pub fn __constructor(env: Env, admin: Address, fx_guard: Address) -> Result<(), WaybillError> {
+    pub fn __constructor(
+        env: Env,
+        admin: Address,
+        fx_guard: Address,
+        arbiter: Address,
+    ) -> Result<(), WaybillError> {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(WaybillError::AlreadyInitialized);
         }
-        env.storage()
-            .instance()
-            .set(&DataKey::Config, &EscrowConfig { admin, fx_guard });
+        env.storage().instance().set(
+            &DataKey::Config,
+            &EscrowConfig {
+                admin,
+                fx_guard,
+                arbiter,
+            },
+        );
         save_stats(&env, &load_stats(&env));
         Ok(())
     }
@@ -412,6 +648,18 @@ impl Escrow {
             .set(&DataKey::PayToken(symbol.clone()), &token);
         bump_instance(&env);
         PayTokenRegistered { symbol, token }.publish(&env);
+        Ok(())
+    }
+
+    /// Admin-only: replaces the arbiter (reconciler and dispute resolver),
+    /// for example when its key is rotated.
+    pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), WaybillError> {
+        let mut cfg = load_config(&env)?;
+        cfg.admin.require_auth();
+        cfg.arbiter = arbiter.clone();
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        bump_instance(&env);
+        ArbiterUpdated { arbiter }.publish(&env);
         Ok(())
     }
 
@@ -564,24 +812,28 @@ impl Escrow {
     /// `W...` address (for example from an exchange or an external wallet)
     /// into the invoice.
     ///
-    /// Permissionless when the invoice already has a bound payer, because a
-    /// refund can then only reach that payer. When no payer is bound, the
-    /// invoice **creator** must authorize: a plain SAC transfer does not
-    /// record who it belongs to on the escrow side, so `payer.require_auth()`
-    /// would only prove that the caller controls `payer`, not that `payer`
-    /// sent the deposit. Anyone could then front-run the reconcile, bind
-    /// themselves and take milestone control and the refund. The creator
-    /// checks the incoming transfer (for example its `transfer` event) and
-    /// binds the true sender.
+    /// Arbiter-only. A contract cannot read the muxed id or the sender of a
+    /// past SAC transfer; it only sees the pooled escrow balance. Any
+    /// permissionless path therefore lets someone point another invoice
+    /// (for example one bound to themselves) at a victim's deposit and then
+    /// cancel it to receive the "refund". The arbiter checks the CAP-67
+    /// `transfer` event off chain (`from == payer`, `to == escrow`,
+    /// `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that
+    /// transaction's 32-byte hash as `tx_ref`. Each `tx_ref` can be
+    /// reconciled once (`TxAlreadyReconciled`).
     pub fn reconcile_direct_muxed_deposit(
         env: Env,
         invoice_id: u64,
         payer: Address,
+        tx_ref: BytesN<32>,
     ) -> Result<Invoice, WaybillError> {
-        let mut invoice = load_invoice(&env, invoice_id)?;
-        if invoice.payer.is_none() {
-            invoice.creator.require_auth();
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        let tx_key = DataKey::ReconciledTx(tx_ref.clone());
+        if env.storage().persistent().has(&tx_key) {
+            return Err(WaybillError::TxAlreadyReconciled);
         }
+        let mut invoice = load_invoice(&env, invoice_id)?;
         let live = prepare_funding(&env, &mut invoice, &payer)?;
         let balance =
             token::Client::new(&env, &invoice.pay_token).balance(&env.current_contract_address());
@@ -600,20 +852,28 @@ impl Escrow {
             &live,
             FundingMethod::DirectReconcile,
         )?;
+        env.storage().persistent().set(&tx_key, &invoice_id);
+        waybill_types::ttl::bump_persistent(&env, &tx_key);
         InvoiceDirectDepositReconciled {
             invoice_id,
             payer,
             amount: lock,
             locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+            tx_ref,
         }
         .publish(&env);
         Ok(invoice)
     }
 
+    /// The invoice a direct-transfer `tx_ref` was reconciled into, if any.
+    pub fn get_reconciled_tx(env: Env, tx_ref: BytesN<32>) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ReconciledTx(tx_ref))
+    }
+
     /// Payer-approved release of one milestone, split atomically across all
-    /// recipients. The last unreleased milestone takes the exact remaining
-    /// balance and the last recipient takes the rounding remainder, so no
-    /// stroop is ever stranded.
+    /// recipients with 0 stroops of dust.
     pub fn release_milestone(
         env: Env,
         invoice_id: u64,
@@ -625,105 +885,163 @@ impl Escrow {
             .clone()
             .ok_or(WaybillError::InvalidInvoiceState)?;
         payer.require_auth();
-        match invoice.status {
-            InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
-            _ => return Err(WaybillError::InvalidInvoiceState),
-        }
-        if milestone_index >= invoice.milestones.len() {
-            return Err(WaybillError::InvalidMilestoneIndex);
-        }
-        if invoice.released.get_unchecked(milestone_index) {
-            return Err(WaybillError::MilestoneAlreadyReleased);
-        }
-        let unreleased = invoice.released.iter().filter(|r| !*r).count();
-        let milestone = invoice.milestones.get_unchecked(milestone_index);
-        let payout = if unreleased == 1 {
-            checked_sub(invoice.funded_amount, invoice.released_amount)?
-        } else {
-            bps_share(invoice.funded_amount, milestone.bps)?
-        };
+        release_inner(&env, &mut invoice, milestone_index)
+    }
 
-        let token_client = token::Client::new(&env, &invoice.pay_token);
-        let contract = env.current_contract_address();
-        let mut payouts = Vec::new(&env);
-        let mut distributed: i128 = 0;
-        let n = invoice.splits.len();
-        for i in 0..n {
-            let split = invoice.splits.get_unchecked(i);
-            let share = if i + 1 == n {
-                checked_sub(payout, distributed)?
-            } else {
-                bps_share(payout, split.bps)?
-            };
-            distributed = checked_add(distributed, share)?;
-            if share > 0 {
-                token_client.transfer(&contract, MuxedAddress::from(&split.recipient), &share);
-            }
-            payouts.push_back(SplitPayout {
-                recipient: split.recipient.clone(),
-                bps: split.bps,
-                amount: share,
-            });
+    /// Lead contractor (first split recipient): marks a milestone delivered
+    /// and starts its `REVIEW_WINDOW_SECS` review window. From now on
+    /// `refund_expired` and `cancel_invoice` cannot take this milestone's
+    /// funds. Only before expiry, so a contractor cannot block a refund that
+    /// is already due.
+    pub fn mark_milestone_delivered(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<u64, WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let lead = invoice
+            .splits
+            .get(0)
+            .ok_or(WaybillError::InvalidInvoiceState)?;
+        lead.recipient.require_auth();
+        check_open_milestone(&invoice, milestone_index)?;
+        let now = env.ledger().timestamp();
+        if now > invoice.expiry_ts {
+            return Err(WaybillError::InvalidInvoiceState);
         }
-
-        invoice.released.set(milestone_index, true);
-        invoice.released_amount = checked_add(invoice.released_amount, payout)?;
-        sub_tracked(&env, &invoice.pay_token, payout)?;
-        let all_released = invoice.released.iter().all(|r| r);
-        invoice.status = if all_released {
-            InvoiceStatus::Completed
-        } else {
-            InvoiceStatus::PartiallyReleased
-        };
-        save_invoice(&env, &invoice);
-
-        let payout_usd_e7 = if invoice.funded_amount > 0 {
-            waybill_types::checked_div(
-                waybill_types::checked_mul(invoice.locked_pay_usd_e7, payout)?,
-                invoice.funded_amount,
-            )?
-        } else {
-            0
-        };
-        let receipt = MilestoneReceipt {
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(WaybillError::MilestoneDisputed);
+        }
+        if delivered_at(&env, invoice_id, milestone_index).is_some() {
+            return Err(WaybillError::MilestonePendingReview);
+        }
+        let key = DataKey::MilestoneDeliveredAt(invoice_id, milestone_index);
+        env.storage().persistent().set(&key, &now);
+        waybill_types::ttl::bump_persistent(&env, &key);
+        let ends = review_ends_at(now)?;
+        MilestoneDelivered {
             invoice_id,
             milestone_index,
-            label: milestone.label.clone(),
-            payout_amount: payout,
-            payout_usd_e7,
-            locked_fx_rate_e7: invoice.locked_fx_rate_e7,
-            payouts,
-            released_at: env.ledger().timestamp(),
-            released_ledger: env.ledger().sequence(),
-        };
-        let rkey = DataKey::Receipts(invoice_id);
-        let mut receipts: Vec<MilestoneReceipt> = env
-            .storage()
-            .persistent()
-            .get(&rkey)
-            .unwrap_or(Vec::new(&env));
-        receipts.push_back(receipt.clone());
-        env.storage().persistent().set(&rkey, &receipts);
-        waybill_types::ttl::bump_persistent(&env, &rkey);
-
-        let mut stats = load_stats(&env);
-        stats.milestones_released = stats.milestones_released.saturating_add(1);
-        if all_released {
-            stats.completed_invoices = stats.completed_invoices.saturating_add(1);
+            delivered_at: now,
+            review_ends_at: ends,
         }
-        save_stats(&env, &stats);
+        .publish(&env);
+        Ok(ends)
+    }
 
-        MilestoneReleased {
+    /// Payer-only, inside the review window of a delivered milestone: stops
+    /// the automatic claim until the arbiter calls `resolve_dispute`.
+    pub fn dispute_milestone(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<(), WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(WaybillError::InvalidInvoiceState)?;
+        payer.require_auth();
+        check_open_milestone(&invoice, milestone_index)?;
+        let delivered = delivered_at(&env, invoice_id, milestone_index)
+            .ok_or(WaybillError::MilestoneNotDelivered)?;
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(WaybillError::MilestoneDisputed);
+        }
+        if env.ledger().timestamp() >= review_ends_at(delivered)? {
+            return Err(WaybillError::ReviewWindowClosed);
+        }
+        let key = DataKey::MilestoneDisputed(invoice_id, milestone_index);
+        env.storage().persistent().set(&key, &true);
+        waybill_types::ttl::bump_persistent(&env, &key);
+        MilestoneDisputeOpened {
             invoice_id,
             milestone_index,
-            payout_amount: payout,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permissionless once a delivered milestone's review window has passed
+    /// without a dispute: releases it with the same 0-dust split as
+    /// `release_milestone`.
+    pub fn claim_milestone_after_review(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<MilestoneReceipt, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        let delivered = delivered_at(&env, invoice_id, milestone_index)
+            .ok_or(WaybillError::MilestoneNotDelivered)?;
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(WaybillError::MilestoneDisputed);
+        }
+        if env.ledger().timestamp() < review_ends_at(delivered)? {
+            return Err(WaybillError::MilestonePendingReview);
+        }
+        release_inner(&env, &mut invoice, milestone_index)
+    }
+
+    /// Arbiter-only, for a disputed milestone. `release_to_contractor`
+    /// releases it to the splits; otherwise the delivery and dispute flags
+    /// are cleared, so the payer can again cancel or wait for expiry.
+    pub fn resolve_dispute(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+        release_to_contractor: bool,
+    ) -> Result<Option<MilestoneReceipt>, WaybillError> {
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        if !is_disputed(&env, invoice_id, milestone_index) {
+            return Err(WaybillError::InvalidInvoiceState);
+        }
+        let receipt = if release_to_contractor {
+            Some(release_inner(&env, &mut invoice, milestone_index)?)
+        } else {
+            clear_review(&env, invoice_id, milestone_index);
+            None
+        };
+        MilestoneDisputeResolved {
+            invoice_id,
+            milestone_index,
+            released_to_contractor: release_to_contractor,
         }
         .publish(&env);
         Ok(receipt)
     }
 
+    /// Review state of every milestone of an invoice.
+    pub fn get_milestone_review(
+        env: Env,
+        invoice_id: u64,
+    ) -> Result<Vec<MilestoneReview>, WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let mut out = Vec::new(&env);
+        for i in 0..invoice.milestones.len() {
+            let delivered = delivered_at(&env, invoice_id, i).unwrap_or(0);
+            out.push_back(MilestoneReview {
+                milestone_index: i,
+                released: invoice.released.get_unchecked(i),
+                delivered_at: delivered,
+                review_ends_at: if delivered == 0 {
+                    0
+                } else {
+                    review_ends_at(delivered)?
+                },
+                disputed: is_disputed(&env, invoice_id, i),
+            });
+        }
+        Ok(out)
+    }
+
     /// Permissionless after expiry: returns all unreleased escrow to the
-    /// payer and marks the invoice `Refunded`.
+    /// payer and marks the invoice `Refunded`. Fails with
+    /// `MilestonePendingReview` or `MilestoneDisputed` while a delivered
+    /// milestone is unreleased.
     pub fn refund_expired(env: Env, invoice_id: u64) -> Result<i128, WaybillError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         if env.ledger().timestamp() <= invoice.expiry_ts {
@@ -733,7 +1051,8 @@ impl Escrow {
     }
 
     /// Creator-authorized voluntary cancellation at any time before
-    /// completion. Unreleased escrow goes back to the payer.
+    /// completion. Unreleased escrow goes back to the payer. Blocked the same
+    /// way as `refund_expired` while a delivered milestone is unreleased.
     pub fn cancel_invoice(env: Env, invoice_id: u64) -> Result<i128, WaybillError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         invoice.creator.require_auth();

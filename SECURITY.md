@@ -6,12 +6,14 @@ Waybill is a Testnet project. The contracts have been self-reviewed (see `AUDIT_
 
 | Actor | Can | Cannot |
 | --- | --- | --- |
-| Anyone | Create invoices for themselves, call permissionless `refund_expired` after expiry, call `reconcile_direct_muxed_deposit` on payer-bound invoices | Release milestones, redirect refunds, claim other invoices' funds, bind themselves as payer of an unbound invoice |
-| Payer (passkey account) | Fund the invoice bound to it, approve milestone releases | Release more than funded, release a milestone twice |
-| Creator | Cancel an unfinished invoice (refund goes to the payer); bind the true sender of a direct `W...` transfer as payer of an unbound invoice (`reconcile_direct_muxed_deposit`) | Take escrowed funds, rebind an invoice that already has a payer |
-| Guardian (optional) | Rotate the passkey of the account it guards (CAP-71 delegation, `rotate_passkey` only); on the Testnet demo the API sponsor, and only for callers holding the account's recovery code | Authorize payments, deposits or releases, change the pinned RP ID hash or the guardian |
+| Anyone | Create invoices for themselves, call permissionless `refund_expired` after expiry, call `claim_milestone_after_review` once a delivered milestone's review window passed without a dispute (pays the invoice's splits) | Release milestones early, redirect refunds, reconcile a direct transfer into any invoice, claim other invoices' funds, bind themselves as payer of an unbound invoice |
+| Payer (passkey account) | Fund the invoice bound to it, approve milestone releases, dispute a delivered milestone inside its 7-day review window | Release more than funded, release a milestone twice, refund or cancel funds of a milestone that is delivered and in review or disputed |
+| Lead contractor (first split recipient) | Mark an unreleased milestone delivered before expiry (`mark_milestone_delivered`), which starts the review window and blocks refunds of that milestone | Release funds itself before the window ends, mark delivery after expiry, override a dispute |
+| Creator | Cancel an unfinished invoice (refund goes to the payer) unless a delivered milestone is in review or disputed | Take escrowed funds, reconcile direct transfers, rebind an invoice that already has a payer |
+| Escrow arbiter (Testnet: API sponsor) | Reconcile a plain SAC transfer into an invoice with that transfer's `tx_ref` (once per tx), resolve a disputed milestone to the splits or back to the payer side (`resolve_dispute`) | Send escrow anywhere except the invoice's own split recipients or its bound payer, reuse a `tx_ref`, touch undisputed milestones |
+| Guardian (optional) | Invoke `rotate_passkey` on the account it guards (CAP-71 delegation); on the Testnet demo the API sponsor, and only for callers holding the account's recovery code | Sign payments, deposits or releases directly (they fail with `Error(Auth, InvalidAction)`), change the pinned RP ID hash or the guardian |
 | Sponsor relayer (API) | Pay fees, submit transactions | Sign for a passkey account; it only relays assertions the user produced |
-| Escrow admin | Register the token contract accepted for a settlement symbol | Touch invoice funds |
+| Escrow admin | Register the token contract accepted for a settlement symbol, replace the arbiter (`set_arbiter`) | Touch invoice funds |
 | fx-guard admin | Change oracle address, staleness window, depeg tolerance (bounded) | Touch funds |
 
 ## WebAuthn and secp256r1
@@ -29,29 +31,48 @@ Waybill is a Testnet project. The contracts have been self-reviewed (see `AUDIT_
 - `deposit_for_invoice` checks that the muxed address's base address is the escrow itself, so a payment cannot be pointed at another contract's `W...` address.
 - Settlement tokens are allow-listed by symbol (`set_pay_token`), so an invoice can never price a fake token as XLM.
 
-## Direct transfer reconciliation: honest limits
+## Direct transfer reconciliation: trust model
 
-A contract cannot read the muxed id of a past SAC transfer. `reconcile_direct_muxed_deposit` therefore works from the escrow's unallocated balance (`balance - tracked`):
+A contract cannot read the sender or the muxed id of a past SAC transfer; it only sees the escrow's pooled balance. `reconcile_direct_muxed_deposit` works from the unallocated part of it (`balance - tracked`), and that is why it can no longer be permissionless:
 
-- For payer-bound invoices (`payer == Some(expected)`) it is permissionless: whoever triggers it, the funds and the refund can only ever belong to `expected`.
-- For unbound invoices it requires `invoice.creator.require_auth()`. An earlier version required `payer.require_auth()` instead, which only proved that the caller controls `payer`, not that `payer` sent the transfer, so anyone could front-run the reconcile with their own address and take milestone control and the refund (`AUDIT_REPORT.md` finding 15). The creator is the party that can check who actually paid. The API signs as creator only for invoices it created, and in `already-sent` mode only after it finds SAC `transfer` events from the claimed payer to the escrow tagged with this invoice's `to_muxed_id` and adding up to at least the live quote; otherwise it answers 403 (`CreatorSignatureRequired`, `PayerNotVerified`).
-- If two direct transfers for different bound invoices are pending at the same time, reconciliation order decides which invoice locks first. Each invoice can only lock up to its own quote and the other stays reconcilable while funds remain. Off-chain indexers should confirm the transfer event's `to_muxed_id` before reconciling.
+- **Finding 18 (critical).** The previous version was permissionless whenever `invoice.payer.is_some()`. Mallory could create her own invoice bound to `payer = Mallory`, wait for an honest payer's plain transfer to *their* `W...` address, call `reconcile_direct_muxed_deposit(mallory_invoice, Mallory)` to lock the victim's money into her invoice, then `cancel_invoice` it and receive the "refund".
+- **Fix.** The call is now `reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref: BytesN<32>)` and requires `arbiter.require_auth()`. The arbiter is a role in `EscrowConfig` set at construction (the API sponsor on the Testnet deployment, replaceable by the admin with `set_arbiter`). It is a trusted relayer and indexer: before signing it verifies off chain the CAP-67 SAC `transfer` event (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, total `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. The contract stores `ReconciledTx(tx_ref) -> invoice_id` (persistent, TTL bumped) and rejects any reuse with `TxAlreadyReconciled` (#28), so one transfer can fund at most one invoice. `get_reconciled_tx(tx_ref)` exposes the mapping.
+- **API.** `POST /api/invoices/:id/reconcile` reads `get_config` and refuses with 409 `ArbiterNotManaged` when the arbiter is not its sponsor. In `already-sent` mode it requires transfer events from the payer to this invoice's `to_muxed_id` covering the live quote for bound and unbound invoices alike (403 `PayerNotVerified` otherwise), skips tx hashes that are already reconciled (409 `TxAlreadyReconciled` when none is left) and signs as the arbiter. In `simulate-external` mode the API made the transfer itself and uses its hash.
+- **Honest limits.** The arbiter is trusted to verify events correctly; a dishonest arbiter could lock an unrelated pooled deposit into a Draft invoice (the victim's funds would then follow that invoice's payer). It cannot pay itself, and the payer and splits are fixed by the invoice. Public Testnet RPC keeps events for about 7 days, so an older transfer must be verified from an archive and reconciled with the Stellar CLI by the arbiter. Payers who call `deposit_for_invoice` directly need no arbiter at all.
 
+## Contractor protection: review window and disputes
+
+Before this round only the payer could release milestones and `refund_expired` always refunded the payer, so a client could receive the work, ignore approval until expiry and take 100% back (finding 19). Now:
+
+- `mark_milestone_delivered(invoice_id, milestone_index)`: the lead contractor (`splits[0].recipient`) authorizes; the invoice must be `Funded` or `PartiallyReleased`, the milestone unreleased and not yet delivered, and the invoice not expired (so a contractor cannot block a refund that is already due). It stores `MilestoneDeliveredAt(invoice, index) = now` and starts `REVIEW_WINDOW_SECS = 7 * 86_400`.
+- `dispute_milestone`: payer only, inside the window (`ReviewWindowClosed` #32 after it, `MilestoneNotDelivered` #31 before delivery). Sets `MilestoneDisputed(invoice, index)`.
+- `claim_milestone_after_review`: permissionless once `now >= delivered_at + REVIEW_WINDOW_SECS` and not disputed (`MilestonePendingReview` #29 before, `MilestoneDisputed` #30 while disputed). It uses the same 0-dust split code as `release_milestone`.
+- `resolve_dispute(invoice_id, milestone_index, release_to_contractor)`: arbiter only, only for a disputed milestone. `true` releases it to the splits; `false` clears both flags so the payer can again cancel or wait for expiry.
+- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed. Undelivered milestones still refund normally after expiry.
+- The payer can still release a delivered or disputed milestone early with `release_milestone`. `get_milestone_review(invoice_id)` returns `{ milestone_index, released, delivered_at, review_ends_at, disputed }` per milestone; the API includes it as `milestoneReview` in `GET /api/invoices/:id`.
+- Trust limit: a disputed milestone waits for the arbiter. If the arbiter never acts, those funds stay locked (neither party can take them); production should use an arbiter with a service-level commitment or a multisig.
 ## Oracle timestamps
 
 `waybill-fx-guard` accepts a Reflector price only when its timestamp lies in `[now - max_staleness_secs, now + MAX_FUTURE_SKEW_SECS]`, with `max_staleness_secs = 900` on the Testnet deployment and `MAX_FUTURE_SKEW_SECS = 60` (`waybill_types::fx`). Older prices fail with `StaleOraclePrice` (#16), prices dated more than 60 seconds ahead of the ledger clock fail with `FuturePriceTimestamp` (#27), and `health()` reports either case as `stale`.
 
 ## CAP-71 guardian recovery
 
-- `__check_auth` accepts delegated signers only when there is exactly one, it is the registered guardian, and every auth context is this account's own `rotate_passkey`. The guardian can never move funds; the deploy script also checks live that a guardian-authorized SAC transfer from the account is rejected (Proof #14).
+- `__check_auth` accepts delegated signers only when there is exactly one, it is the registered guardian, and every auth context is this account's own `rotate_passkey`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`; the deploy script checks this live in Proof #14). Because key rotation grants future signing power, Testnet demo accounts use the API sponsor + per-account recovery code for convenience, while production deployments should use an independent multisig or hardware guardian.
 - Rotation keeps the account address, the guardian and the pinned RP ID hash. The API rejects a replacement passkey whose RP ID does not match the pin.
 - When the web app opts in (default), the API sponsor is the guardian. To stop anyone from rotating any sponsor-guarded account, `POST /api/passkey/rotate` requires the account's recovery code: `HMAC-SHA256(sponsor seed, "waybill-guardian-recovery-v1" || account)`, 128 bits, compared in constant time. It is returned only by the deploy call that created the account, never for an existing account. Users should keep a copy outside the browser.
-- This is a Testnet trust model: the sponsor operator can rotate guarded accounts. Production should register an independent guardian (a second device, a custodian contract or a multisig).
+- This is a Testnet trust model: the sponsor operator can rotate guarded accounts, and a rotated key can then sign anything for the account. Production should register an independent guardian (a multisig, a hardware key or a second device).
 
 ## Factory address binding
 
-The account address is derived from the salt `sha256(credential_id || public_key)`, and the factory stores deployments under `AccountBySalt(salt)`. `predict_address(credential_id, public_key)` and `get_account(credential_id, public_key)` take both values. An address is therefore a commitment to the key that controls it: someone who learns an unused credential id can only deploy `(credential_id, attacker_key)`, which lands at a different address, and the victim can still deploy at theirs. Covered by `salt_binds_credential_id_and_public_key` and `same_credential_with_different_key_cannot_squat_victim_address`.
+The account address is derived from a salt over all four parameters that decide who controls the account:
 
+```text
+sha256( u32_be(len(credential_id)) || credential_id || public_key
+     || (0x00 | 0x01 || rp_id_hash)
+     || (0x00 | 0x01 || u32_be(len(x)) || x) )      x = XDR(guardian)
+```
+
+The length prefixes and `None` / `Some` tags make the encoding injective. Previously the salt was `sha256(credential_id || public_key)`; since a public key is not secret, an attacker could front-run a deployment with the victim's `(credential_id, public_key)` and attach their own guardian (or a phishing RP ID), and the API would silently return that existing account (finding 20). Now `predict_address` and `get_account` take `(credential_id, public_key, guardian, rp_id_hash)`, a squatting deploy with another guardian or RP ID lands at a different address, and the victim's address stays free. As defense in depth the API also compares `get_signer().guardian` and `rp_id_hash` of an existing account with the request and refuses with 409 `AccountParamsMismatch` on any difference. Covered by `salt_binds_credential_id_and_public_key`, `same_credential_with_different_key_cannot_squat_victim_address`, `different_guardian_or_rp_id_derives_different_address` and the API `hardening.test.ts`.
 ## API
 
 - Every input is validated with Zod (hex lengths, uncompressed key prefix, address strkeys, decimal amounts, bps ranges, UUID request ids); JSON bodies are limited to 32 KB.
@@ -63,7 +84,8 @@ The account address is derived from the salt `sha256(credential_id || public_key
 - Secrets come only from environment variables or the gitignored `.env`. When they are missing, ephemeral Testnet keys are generated in memory and only public keys are logged.
 - The demo payer passkey private key is a Testnet-only key held by the API so that judges without a wallet can pay. Production would not have this.
 - Live USDC funding is bounded: one `fund-demo` (or passkey `fund/prepare`) buys at most 25 Testnet USDC on the SDEX, with `sendMax` at the Horizon path quote plus 5% and never above 1,000 XLM, and sends the payer exactly its shortfall.
-- `POST /api/invoices/:id/cancel` cancels only invoices the API created (403 otherwise) and only while they are open (409 for `Completed` or `Refunded`).
+- `POST /api/invoices/:id/cancel` cancels only invoices the API created (403 otherwise) and only while they are open (409 for `Completed` or `Refunded`); the contract additionally refuses while a delivered milestone is in review or disputed (422 `MilestonePendingReview` / `MilestoneDisputed`).
+- Milestone review routes: `POST /api/invoices/:id/milestones/:idx/deliver/prepare` (lead contractor passkey), `.../dispute/prepare` (payer passkey), `POST /api/invoices/:id/milestones/submit`, and the permissionless `POST /api/invoices/:id/milestones/:idx/claim`, which simulates first and maps contract errors to 422.
 
 ## Browser key storage
 

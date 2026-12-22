@@ -537,9 +537,9 @@ export async function renderRecoveryHtml(cfg: RecoveryConfig): Promise<string> {
 <h2>How the exit works</h2>
 <ol>
 <li>Every invoice has its own <span class="mono">W...</span> address: version byte 22 &lt;&lt; 3, the 32-byte escrow contract id, the 8-byte big-endian invoice id, and a CRC16-XModem checksum, base32 encoded. No memo is involved.</li>
-<li>Funds stay in the <span class="mono">waybill-escrow</span> contract until the payer approves a milestone. Waybill operators hold no key that can move them.</li>
-<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice.</li>
-<li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Reconcile it before expiry with <span class="mono">reconcile_direct_muxed_deposit</span>.</li>
+<li>Funds stay in the <span class="mono">waybill-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or the escrow arbiter settles a dispute. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
+<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice. While a delivered milestone is in review it fails with MilestonePendingReview (#29), and while one is disputed with MilestoneDisputed (#30), so a client cannot take back work that was already delivered.</li>
+<li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Before expiry, ask the escrow arbiter to reconcile it: it checks the transfer event and calls <span class="mono">reconcile_direct_muxed_deposit</span> with that transaction's hash.</li>
 </ol>
 </section>
 </main>

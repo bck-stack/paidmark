@@ -139,6 +139,38 @@ export function EscrowTab({
     }
   };
 
+  // Contractor protection: the lead contractor (first split recipient) marks
+  // a milestone delivered, the payer may dispute for 7 days, then anyone can
+  // claim it for the contractor. Refunds and cancels wait meanwhile.
+  const isLeadContractor = !!wallet && !!inv && inv.splits[0]?.recipient === wallet.meta.accountAddress;
+  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim") => {
+    if (!inv) return;
+    setBusy(`${action}-${idx}`);
+    setError(null);
+    try {
+      let tx: TxInfo;
+      if (action === "claim") {
+        tx = (await api.claimMilestone(Number(inv.id), idx)).tx;
+        setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
+      } else {
+        if (!wallet) throw new Error("Create or load your passkey in tab 1 first.");
+        const prep = await api.milestonePrepare(Number(inv.id), idx, action);
+        const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+        tx = (await api.milestoneSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+      }
+      const what = action === "deliver" ? `Milestone ${idx} marked delivered` : action === "dispute" ? `Milestone ${idx} disputed` : `Milestone ${idx} claimed after review`;
+      setLastTx({ ...tx, what });
+      await load(Number(inv.id));
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const day = (secs: string) => new Date(Number(secs) * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
   const simulateRefund = async () => {
     if (!inv) return;
     setBusy("refund");
@@ -321,6 +353,13 @@ export function EscrowTab({
                   const released = inv.released[idx];
                   const r = detail?.receipts.find((x) => x.milestone_index === idx);
                   const canRelease = !released && (inv.status === "Funded" || inv.status === "PartiallyReleased");
+                  const review = detail?.milestoneReview?.[idx];
+                  const delivered = !!review && review.delivered_at !== "0" && !released;
+                  const disputed = delivered && review.disputed;
+                  const reviewOpen = delivered && !disputed && nowSecs < Number(review.review_ends_at);
+                  const claimable = delivered && !disputed && nowSecs >= Number(review.review_ends_at);
+                  const canDeliver = canRelease && !delivered && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
+                  const canDispute = reviewOpen && signerKind === "wallet";
                   return (
                     <li key={idx} className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-4 py-3">
                       <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${released ? "bg-forest text-white" : "bg-paper text-ink-faint"}`}>
@@ -341,7 +380,40 @@ export function EscrowTab({
                             )}
                           </span>
                         )}
+                        {delivered && (
+                          <span className={`block text-[12px] ${disputed ? "text-brick" : "text-ink-soft"}`} data-testid={`review-${idx}`}>
+                            {disputed
+                              ? plain
+                                ? "The client disputed this milestone. The escrow arbiter decides who gets it; refunds wait until then."
+                                : "dispute_milestone: claim and refund blocked (MilestoneDisputed #30) until the arbiter calls resolve_dispute."
+                              : reviewOpen
+                                ? plain
+                                  ? `Marked delivered by the contractor. The client can dispute until ${day(review.review_ends_at)}; after that it pays out to the contractor.`
+                                  : `mark_milestone_delivered at ${day(review.delivered_at)}; review window ends ${day(review.review_ends_at)}. refund_expired and cancel_invoice fail with MilestonePendingReview (#29).`
+                                : plain
+                                  ? "Review window passed with no dispute. Anyone can now pay this milestone to the contractor."
+                                  : "Review window closed without a dispute: claim_milestone_after_review is permissionless."}
+                          </span>
+                        )}
                       </span>
+                      {!released && delivered && (
+                        <Badge tone={disputed ? "brick" : claimable ? "forest" : "ochre"}>{disputed ? "Disputed" : claimable ? "Review passed" : "In review"}</Badge>
+                      )}
+                      {claimable && (
+                        <Button variant="secondary" onClick={() => reviewAction(idx, "claim")} busy={busy === `claim-${idx}`} disabled={busy !== null} testId={`claim-${idx}`}>
+                          {plain ? "Pay contractor now" : "Claim after review"}
+                        </Button>
+                      )}
+                      {canDeliver && (
+                        <Button variant="secondary" onClick={() => reviewAction(idx, "deliver")} busy={busy === `deliver-${idx}`} disabled={busy !== null} testId={`deliver-${idx}`}>
+                          {plain ? "Mark as delivered" : "Mark delivered with Passkey"}
+                        </Button>
+                      )}
+                      {canDispute && (
+                        <Button variant="ghost" onClick={() => reviewAction(idx, "dispute")} busy={busy === `dispute-${idx}`} disabled={busy !== null} testId={`dispute-${idx}`}>
+                          {plain ? "Dispute delivery" : "Dispute with Passkey"}
+                        </Button>
+                      )}
                       {released ? (
                         <Badge tone="forest">Released</Badge>
                       ) : canRelease ? (
@@ -355,6 +427,13 @@ export function EscrowTab({
                   );
                 })}
               </ol>
+              {(inv.status === "Funded" || inv.status === "PartiallyReleased") && (
+                <p className="mt-2 text-[12px] text-ink-faint" data-testid="contractor-protection">
+                  {plain
+                    ? "Contractor protection: once the contractor marks a milestone delivered, the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
+                    : "Contractor protection: splits[0] calls mark_milestone_delivered, the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
+                </p>
+              )}
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (
                 <p className="mt-2 text-[12px] text-ochre">The payer passkey for this invoice is not in this browser, so release is disabled.</p>
               )}

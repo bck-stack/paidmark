@@ -77,6 +77,8 @@ import {
   type HealthInfo,
   type InvoiceDetail,
   type InvoiceView,
+  type MilestoneAction,
+  type MilestoneReviewJson,
   type PasskeyAccountInfo,
   type PrepareInfo,
   type ReceiptInfo,
@@ -120,7 +122,7 @@ interface InvoiceTxs {
 type Log = (msg: string) => void;
 
 interface Pending {
-  action: "fund" | "release";
+  action: "fund" | "release" | MilestoneAction;
   invoiceId: number;
   invocation: PendingInvocation;
   expires: number;
@@ -585,7 +587,26 @@ export class LiveService implements ApiService {
       }
     }
     const txs = this.txLog.get(id) ?? { funding: null, releases: {} };
-    return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } } };
+    const milestoneReview = await this.readReview(id);
+    return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } }, milestoneReview };
+  }
+
+  /** Contractor review state per milestone; null on an escrow without `get_milestone_review`. */
+  private async readReview(id: number): Promise<MilestoneReviewJson[] | null> {
+    try {
+      const v = (await this.chain.read<MilestoneReviewJson[]>(this.escrowId(), "get_milestone_review", [scv.u64(id)])).value;
+      return Array.isArray(v)
+        ? v.map((r) => ({
+            milestone_index: Number(r.milestone_index),
+            released: Boolean(r.released),
+            delivered_at: String(r.delivered_at),
+            review_ends_at: String(r.review_ends_at),
+            disputed: Boolean(r.disputed),
+          }))
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The API sponsor's Ed25519 seed keys the guardian recovery codes. */
@@ -601,11 +622,26 @@ export class LiveService implements ApiService {
     const sponsorPub = this.sponsor.publicKey();
     const guardian = input.guardian ?? (input.enableGuardian ? sponsorPub : null);
     const factory = this.d.contracts.accountFactory.contractId;
+    const guardianArg = scv.option(guardian ? scv.address(guardian) : null);
+    const rpArg = scv.option(pinned ? scv.bytes(pinned) : null);
+    // The factory salt binds credential id, public key, guardian and RP ID
+    // hash, so a lookup only matches an account deployed with all four.
     const existing = (
-      await this.chain.read<string | null>(factory, "get_account", [scv.bytes(credentialId), scv.bytes(publicKey)])
+      await this.chain.read<string | null>(factory, "get_account", [scv.bytes(credentialId), scv.bytes(publicKey), guardianArg, rpArg])
     ).value;
     if (existing) {
       const info = await this.getPasskey(existing);
+      // Defense in depth: refuse to hand back an account whose on-chain
+      // guardian or RP ID pin is not what the caller asked for.
+      const wantRp = rpIdHashHex?.toLowerCase() ?? null;
+      const haveRp = info.rpIdHashHex?.toLowerCase() ?? null;
+      if (info.guardian !== guardian || haveRp !== wantRp) {
+        throw new HttpError(
+          409,
+          `an account already exists at ${existing} but its guardian (${info.guardian ?? "none"}) or RP ID hash (${haveRp ?? "none"}) differs from the requested guardian (${guardian ?? "none"}) and RP ID hash (${wantRp ?? "none"})`,
+          "AccountParamsMismatch",
+        );
+      }
       // Credential ids and public keys are public on-chain, so a recovery
       // code is never handed out for an account this call did not create.
       return {
@@ -622,12 +658,7 @@ export class LiveService implements ApiService {
         fundedXlm: null,
       };
     }
-    const r = await this.relay(factory, "deploy_passkey_account", [
-      scv.bytes(credentialId),
-      scv.bytes(publicKey),
-      scv.option(guardian ? scv.address(guardian) : null),
-      scv.option(pinned ? scv.bytes(pinned) : null),
-    ]);
+    const r = await this.relay(factory, "deploy_passkey_account", [scv.bytes(credentialId), scv.bytes(publicKey), guardianArg, rpArg]);
     const accountAddress = r.returnValue as string;
     let fundingTxHash: string | null = null;
     if (input.fundTestXlm) fundingTxHash = await this.topUp(accountAddress, toE7(PASSKEY_FUND_XLM));
@@ -847,8 +878,49 @@ export class LiveService implements ApiService {
     return this.prepare("release", id, inv.payer, "release_milestone", [scv.u64(id), scv.u32(milestoneIndex)]);
   }
 
+  /**
+   * Contractor protection, signed by a passkey account in the browser:
+   * `deliver` is `mark_milestone_delivered` by the lead contractor (first
+   * split recipient), `dispute` is `dispute_milestone` by the payer.
+   */
+  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo> {
+    const inv = await this.readInvoice(id);
+    if (inv.status !== "Funded" && inv.status !== "PartiallyReleased") {
+      throw new HttpError(409, `invoice ${id} is ${inv.status}; only funded invoices have milestones under review`, "InvalidInvoiceState");
+    }
+    if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
+    if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
+    const signer = action === "deliver" ? inv.splits[0]?.recipient : inv.payer;
+    const role = action === "deliver" ? "lead contractor (first split recipient)" : "payer";
+    if (!signer || !(await this.isPasskeyAccount(signer))) {
+      throw new HttpError(409, `invoice ${id} ${role} is not a passkey account; it must sign ${action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone"} with its own wallet`, "Unauthorized");
+    }
+    const method = action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone";
+    return this.prepare(action, id, signer, method, [scv.u64(id), scv.u32(milestoneIndex)]);
+  }
+
+  /**
+   * Permissionless `claim_milestone_after_review`: once a delivered
+   * milestone's 7-day review window has passed without a dispute, the
+   * relayer submits the release (0 XLM for the contractor).
+   */
+  async claimMilestone(id: number, milestoneIndex: number) {
+    await this.readInvoice(id);
+    const args = [scv.u64(id), scv.u32(milestoneIndex)];
+    try {
+      await this.chain.read(this.escrowId(), "claim_milestone_after_review", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(422, `claim_milestone_after_review rejected in simulation: ${name}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "claim_milestone_after_review", args);
+    this.noteTx(id, "release", r.hash, milestoneIndex);
+    this.stateCache = null;
+    return { txHash: r.hash, tx: txInfo(r), receipt: r.returnValue };
+  }
+
   private async prepare(
-    action: "fund" | "release",
+    action: Pending["action"],
     invoiceId: number,
     signer: string,
     method: string,
@@ -885,7 +957,7 @@ export class LiveService implements ApiService {
     const sig = sigDataFromJson(sigJson);
     const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
-    else this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
+    else if (p.action === "release") this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
     this.stateCache = null;
     return { action: p.action, txHash: r.hash, tx: txInfo(r), result: r.returnValue };
   }
@@ -912,12 +984,14 @@ export class LiveService implements ApiService {
   /**
    * Memo-less external wallet funding: a plain SAC transfer to the invoice's
    * `W...` address, locked into the invoice by
-   * `reconcile_direct_muxed_deposit`. Permissionless when the invoice has a
-   * bound payer (a refund can only reach that payer). Without one, the
-   * contract requires the invoice creator's authorization, so this API only
-   * reconciles unbound invoices it created (its relayer channel is the
-   * creator), and only binds a payer whose transfer events to the `W...`
-   * address it has found on-chain.
+   * `reconcile_direct_muxed_deposit`. The contract only accepts that call
+   * from the escrow arbiter (this API's sponsor) with the 32-byte hash of
+   * the transfer transaction as `tx_ref`, each usable once. A contract
+   * cannot see who sent a past transfer or which muxed id it carried, so the
+   * arbiter checks it here first: a CAP-67 SAC `transfer` event from the
+   * payer to the escrow with `to_muxed_id == invoice id`, adding up to the
+   * live quote. That holds for bound and unbound invoices alike, so nobody
+   * can point their own invoice at someone else's deposit.
    */
   async reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult> {
     const inv = await this.readInvoice(id);
@@ -934,22 +1008,27 @@ export class LiveService implements ApiService {
     if (input.mode === "simulate-external" && payer !== extPub) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${payer}; only that wallet can send its deposit`, "Unauthorized");
     }
-    if (!inv.payer && inv.creator !== this.channel.publicKey()) {
+    const cfg = (await this.chain.read<{ arbiter?: string } | null>(this.escrowId(), "get_config")).value;
+    if (cfg?.arbiter !== this.sponsor.publicKey()) {
       throw new HttpError(
-        403,
-        `invoice ${id} has no bound payer, so only its creator ${inv.creator} can bind one: reconcile_direct_muxed_deposit needs the creator's signature (stellar contract invoke --id ${this.escrowId()} --source-account <creator> -- reconcile_direct_muxed_deposit --invoice_id ${id} --payer ${payer})`,
-        "CreatorSignatureRequired",
+        409,
+        `the escrow arbiter is ${cfg?.arbiter ?? "not configured"}, not this API's sponsor, so this API cannot reconcile direct deposits; the arbiter must sign reconcile_direct_muxed_deposit`,
+        "ArbiterNotManaged",
       );
     }
-    // Unbound: the creator authorizes, and the creator is this API's relayer
-    // channel, which is also the transaction source (source-account auth).
-    const args = [scv.u64(id), scv.address(payer)];
-    const simulate = () =>
-      this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", args).then(
+    const isReconciled = async (hash: string): Promise<boolean> =>
+      (await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(hash))])).value != null;
+
+    let transfer: ReconcileResult["transfer"] = null;
+    let txRef: string;
+    let simulate: () => Promise<string | null>;
+    const argsFor = (ref: string) => [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(ref))];
+    const simulateWith = (ref: string) => () =>
+      this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", argsFor(ref)).then(
         () => null,
         (e: unknown) => contractErrorName(e),
       );
-    let transfer: ReconcileResult["transfer"] = null;
+
     if (input.mode === "simulate-external") {
       if (inv.pay_symbol !== "XLM") {
         throw new HttpError(409, `invoice ${id} settles in ${inv.pay_symbol}; the demo external wallet only holds Testnet XLM`, "InsufficientUsdc");
@@ -963,6 +1042,9 @@ export class LiveService implements ApiService {
       const amount = BigInt((await this.liveQuote(id)).pay_amount_stroops);
       const t = await send(amount);
       let sent = amount;
+      // The API made this transfer itself, so its hash is the verified tx_ref.
+      txRef = t.hash;
+      simulate = simulateWith(txRef);
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: sent.toString(), memo: null };
       this.noteTx(id, "funding", t.hash);
       // Reflector may tick between the transfer and the reconcile; cover the gap once.
@@ -974,11 +1056,9 @@ export class LiveService implements ApiService {
           transfer = { ...transfer, amountStroops: sent.toString() };
         }
       }
-    }
-
-    if (!inv.payer && input.mode === "already-sent") {
-      // The creator's duty before binding: the claimed payer must really
-      // have sent at least the live quote to this invoice's W... address.
+    } else {
+      // The arbiter's duty before signing: the payer must really have sent at
+      // least the live quote to this invoice's W... address.
       const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
       let found: { totalStroops: bigint; txHashes: string[] };
       try {
@@ -995,10 +1075,22 @@ export class LiveService implements ApiService {
       if (found.totalStroops < live) {
         throw new HttpError(
           403,
-          `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the creator only binds the payer that actually sent the deposit`,
+          `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the arbiter only reconciles a deposit whose transfer event names this invoice`,
           "PayerNotVerified",
         );
       }
+      let fresh: string | null = null;
+      for (const h of found.txHashes) {
+        if (!(await isReconciled(h))) {
+          fresh = h;
+          break;
+        }
+      }
+      if (!fresh) {
+        throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
+      }
+      txRef = fresh;
+      simulate = simulateWith(txRef);
     }
 
     const rejected = await simulate();
@@ -1011,10 +1103,9 @@ export class LiveService implements ApiService {
             : "";
       throw new HttpError(422, `reconcile_direct_muxed_deposit rejected in simulation: ${rejected}${hint}`, rejected);
     }
-    // The server-held external wallet also signs when it is the payer, which
-    // is harmless when the contract does not ask for it.
-    const signers: Record<string, AuthSigner> = payer === extPub ? { [extPub]: this.external } : {};
-    const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", args, signers);
+    // Authorized by the escrow arbiter (the sponsor); the payer never signs.
+    const signers: Record<string, AuthSigner> = { [this.sponsor.publicKey()]: this.sponsor };
+    const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", argsFor(txRef), signers);
     const after = r.returnValue as InvoiceJson;
     if (!transfer) this.noteTx(id, "funding", r.hash);
     this.stateCache = null;
@@ -1024,6 +1115,7 @@ export class LiveService implements ApiService {
       muxedAddress: w,
       payer,
       transfer,
+      txRef,
       txHash: r.hash,
       tx: txInfo(r),
       fundedStroops: after.funded_amount,
@@ -1031,7 +1123,6 @@ export class LiveService implements ApiService {
       lockedRate: after.locked_fx_rate_e7,
     };
   }
-
   async refund(id: number, execute: boolean) {
     await this.readInvoice(id);
     let simulated: { ok: boolean; result: string };

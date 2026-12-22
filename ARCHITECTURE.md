@@ -10,12 +10,13 @@
  signs payload           --assertion-->  submit: attach signature,               waybill-passkey-account
                                          simulate (enforcing), sign inner          __check_auth: WebAuthn + secp256r1_verify
                                          as relayer, wrap in FeeBumpTransaction  waybill-escrow
-                                         paid by sponsor, send, poll               invoices, W... deposits, milestones, splits
+                                         paid by sponsor, send, poll               invoices, W... deposits, milestones, splits,
+                                                                                   review window, arbiter reconcile
  GET /api/state, /quote  ------------->  read-only simulations                   waybill-fx-guard
                                                                                    Reflector SEP-40 (EURC, USDC, XLM)
 ```
 
-- `contracts/waybill-types`: shared `WaybillError` (codes 1 to 25), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/waybill-types`: shared `WaybillError` (codes 1 to 32, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser).
@@ -42,7 +43,7 @@
 
 `__check_auth(signature_payload, signature: Option<WebAuthnSigData>, auth_contexts)`:
 
-1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can never move funds. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with the sponsor as guardian.
+1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, Testnet demo accounts use the API sponsor + per-account recovery code for convenience, while production deployments should use an independent multisig or hardware guardian. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with the sponsor as guardian.
 2. Otherwise the signature must be present and is verified by `verify_webauthn_assertion`:
    - public key starts with `0x04` (uncompressed SEC1, 65 bytes),
    - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set,
@@ -54,7 +55,7 @@
 
 Clients must normalize ECDSA signatures to low-S (`s <= n / 2`, `n = FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551`). `derToCompactLowS` and `normalizeLowS` in `@waybill/sdk` do this for both browser DER signatures and WebCrypto raw signatures.
 
-The factory derives `salt = sha256(credential_id || public_key)`, deploys with `deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), (credential_id, public_key, guardian, rp_id_hash))` (the SDK 30 replacement for the deprecated `deploy_v2`), stores `AccountBySalt(salt) -> address` and emits `PasskeyAccountDeployed`. Because the public key is part of the salt, an address commits to the key that controls it, and `predict_address` / `get_account` take `(credential_id, public_key)`. `verify_assertion` (with an optional `rp_id_hash`) lets a client prove a brand-new key verifies on-chain in a zero-fee simulation before any account exists.
+The factory derives `salt = sha256(u32_be(len(credential_id)) || credential_id || public_key || (0x00 | 0x01 || rp_id_hash) || (0x00 | 0x01 || u32_be(len) || XDR(guardian)))`, deploys with `deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), (credential_id, public_key, guardian, rp_id_hash))` (the SDK 30 replacement for the deprecated `deploy_v2`), stores `AccountBySalt(salt) -> address` and emits `PasskeyAccountDeployed`. Because the key, the RP ID pin and the guardian are all part of the salt, an address commits to everything that controls it, and `predict_address` / `get_account` take `(credential_id, public_key, guardian, rp_id_hash)`. Someone who deploys a victim's public key with another guardian or RP ID lands at a different address. `verify_assertion` (with an optional `rp_id_hash`) lets a client prove a brand-new key verifies on-chain in a zero-fee simulation before any account exists.
 
 ## Fee-bump sponsorship
 
@@ -83,7 +84,7 @@ The passkey account is never a transaction source and never pays fees. The relay
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
-`reconcile_direct_muxed_deposit(invoice_id, payer)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: none when the invoice already has a bound payer (funds and refund can only reach that payer); `invoice.creator.require_auth()` when it does not, because only the creator can check who really sent the transfer and `payer.require_auth()` would let anyone bind themselves.
+`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter)`; the arbiter (the API sponsor on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
 
 ## SEP-40 FX guard
 
@@ -103,14 +104,31 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 - Each split share is `payout * bps / 10_000` floored, except the last recipient, which takes `payout - distributed`.
 - The result is stored as a `MilestoneReceipt` (payouts, USD value, locked rate, ledger, time).
 
+## Contractor review window
+
+```text
+Funded --mark_milestone_delivered (splits[0], before expiry)--> Delivered (review until delivered_at + 7 days)
+Delivered --dispute_milestone (payer, inside window)--> Disputed
+Delivered --claim_milestone_after_review (anyone, after window)--> Released (0-dust split)
+Disputed --resolve_dispute(true) (arbiter)--> Released
+Disputed --resolve_dispute(false) (arbiter)--> Funded (flags cleared)
+any unreleased --release_milestone (payer)--> Released
+```
+
+- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64` and `MilestoneDisputed(invoice_id, index) -> bool`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed }` per milestone.
+- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32).
+- `claim_milestone_after_review` and `resolve_dispute(.., true)` share `release_inner` with `release_milestone`, so the 0-dust rules above hold for every release path. Any release clears the milestone's review keys.
+- API: `GET /api/invoices/:id` includes `milestoneReview`; `POST /api/invoices/:id/milestones/:idx/deliver/prepare` and `.../dispute/prepare` return a passkey challenge for the lead contractor or the payer, `POST /api/invoices/:id/milestones/submit` submits it, and `POST /api/invoices/:id/milestones/:idx/claim` relays the permissionless claim.
+
 ## Invariants
 
 1. `sum(milestone bps) == 10_000` and `sum(split bps) == 10_000`, 1 to 5 entries each, every entry `> 0`, no duplicate recipients.
 2. For every invoice: `released_amount + refunded_amount <= funded_amount`, and after completion `released_amount == funded_amount`.
 3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token.
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
-5. Refunds only ever pay `invoice.payer`.
-6. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
+5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review or disputed.
+6. A direct-transfer `tx_ref` funds at most one invoice.
+7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
 
 ## Storage and TTL
 

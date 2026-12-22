@@ -83,7 +83,24 @@ export interface InvoiceDetail {
   liveQuoteError: string | null;
   /** Known funding and release tx hashes (recorded proofs and txs relayed by this API). */
   txs: { funding: string | null; releases: Record<string, string> };
+  /**
+   * Contractor protection state per milestone (`get_milestone_review`):
+   * delivered, in review, disputed. Null when the escrow does not expose it.
+   */
+  milestoneReview: MilestoneReviewJson[] | null;
 }
+
+/** `waybill-escrow.get_milestone_review` entry. Timestamps are Unix seconds; 0 means not delivered. */
+export interface MilestoneReviewJson {
+  milestone_index: number;
+  released: boolean;
+  delivered_at: string;
+  review_ends_at: string;
+  disputed: boolean;
+}
+
+/** Contractor (`deliver`) or payer (`dispute`) action that needs a passkey signature. */
+export type MilestoneAction = "deliver" | "dispute";
 
 export interface CreateInvoiceInput {
   reference: string;
@@ -117,10 +134,10 @@ export type ReconcileMode = "simulate-external" | "already-sent";
 export interface ReconcileInput {
   mode: ReconcileMode;
   /**
-   * Payer to bind on an invoice without one. The contract requires the
-   * invoice creator's authorization for that, so this API only binds it on
-   * invoices it created, and only after it finds the payer's transfer
-   * events to the invoice's `W...` address.
+   * Payer to bind on an invoice without one. The contract only accepts a
+   * reconcile authorized by the escrow arbiter (this API's sponsor), and the
+   * API only signs after it finds the payer's CAP-67 `transfer` event to the
+   * invoice's `W...` address (`to_muxed_id == invoice id`).
    */
   payer?: string;
 }
@@ -131,6 +148,8 @@ export interface ReconcileResult {
   muxedAddress: string;
   payer: string;
   transfer: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
+  /** Hash of the verified transfer transaction, passed on-chain as `tx_ref` (reusable once). */
+  txRef: string;
   txHash: string;
   tx: TxInfo;
   fundedStroops: string;
@@ -330,6 +349,8 @@ export interface ApiService {
   refund(id: number, execute: boolean): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
   cancel(id: number): Promise<CancelResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
+  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
+  claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   selfTest(): Promise<SelfTestResult>;
   receipt(id: number): Promise<ReceiptInfo>;
   stats(): Promise<StatsInfo>;

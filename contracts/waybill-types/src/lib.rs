@@ -1,7 +1,7 @@
 //! Shared Waybill types used by every Waybill contract.
 //!
 //! This crate holds:
-//! - the shared `WaybillError` contract error enum (codes 1 to 27),
+//! - the shared `WaybillError` contract error enum (codes 1 to 32),
 //! - the W3C WebAuthn (ES256 / P-256) assertion verifier built on the native
 //!   `secp256r1_verify` host function, with optional RP ID hash pinning,
 //! - the SEP-40 oracle trait used to read Reflector prices,

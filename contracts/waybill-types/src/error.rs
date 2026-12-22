@@ -33,4 +33,9 @@ pub enum WaybillError {
     InvalidExpiry = 25,
     RpIdMismatch = 26,
     FuturePriceTimestamp = 27,
+    TxAlreadyReconciled = 28,
+    MilestonePendingReview = 29,
+    MilestoneDisputed = 30,
+    MilestoneNotDelivered = 31,
+    ReviewWindowClosed = 32,
 }

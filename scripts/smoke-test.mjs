@@ -232,7 +232,7 @@ async function main() {
     const pin = state.deployment.rpIdPinning;
     assert(pin && /^[0-9a-f]{64}$/.test(pin.rpIdHash), "no rpIdPinning record");
     assert(pin.wrongOriginRejection === "RpIdMismatch", `wrong-origin rejection was ${pin.wrongOriginRejection}`);
-    assert(pin.accountSalt === "sha256(credential_id || public_key)", "salt binding not recorded");
+    assert(/guardian/.test(pin.accountSalt) && /rp_id_hash/.test(pin.accountSalt) && /public_key/.test(pin.accountSalt), "salt binding of key, RP ID hash and guardian not recorded");
     const proof = state.deployment.proofs.find((p) => p.txHash === pin.proofTx);
     assert(proof, "RP-ID proof tx missing from proofs");
     return `${pin.rpId} sha256 ${pin.rpIdHash.slice(0, 10)}..., proof ${pin.proofTx.slice(0, 10)}...`;
@@ -539,10 +539,21 @@ async function main() {
       assert(r.transfer && r.transfer.memo === null, "no memo-less transfer");
       assert(r.fundingMethod === "DirectReconcile" && r.tx.feeBumped, "reconcile not fee bumped or wrong method");
       assert(r.payer === health.externalWalletAccount, "payer is not the external wallet");
+      assert(r.txRef === r.transfer.txHash, "tx_ref is not the verified transfer hash");
       const after = await ok("GET", `/api/invoices/${c.invoiceId}`);
       assert(after.invoice.status === "Funded" && after.invoice.funded_amount === r.fundedStroops, after.invoice.status);
       extInvoice = c.invoiceId;
       return `#${c.invoiceId} transfer ${r.transfer.txHash.slice(0, 10)}..., reconcile ${r.txHash.slice(0, 10)}..., ${r.fundedStroops} stroops`;
+    });
+
+    await check("Contractor review window: milestone review state is exposed and an undelivered claim is rejected (0 XLM)", async () => {
+      assert(extInvoice, "no external wallet invoice");
+      const d = await ok("GET", `/api/invoices/${extInvoice}`);
+      assert(Array.isArray(d.milestoneReview) && d.milestoneReview.length === d.invoice.milestones.length, "milestoneReview missing");
+      assert(d.milestoneReview.every((m) => m.delivered_at === "0" && !m.disputed), "unexpected review state");
+      const r = await api("POST", `/api/invoices/${extInvoice}/milestones/0/claim`);
+      assert(r.status === 422 && r.json.code === "MilestoneNotDelivered", `expected 422 MilestoneNotDelivered, got ${r.status} ${r.json?.code}`);
+      return `${d.milestoneReview.length} milestones, claim before delivery rejected with MilestoneNotDelivered (#31)`;
     });
 
     await check("External wallet payer releases both milestones (0 dust) and the tax summary invariant holds", async () => {

@@ -60,6 +60,17 @@ export interface InvoiceDetail {
   liveQuote: FxQuoteJson | null;
   liveQuoteError: string | null;
   txs: { funding: string | null; releases: Record<string, string> };
+  /** Contractor protection per milestone; null or missing on an escrow without a review window. */
+  milestoneReview?: MilestoneReview[] | null;
+}
+
+/** `get_milestone_review` entry. Unix seconds; `delivered_at === "0"` means not delivered. */
+export interface MilestoneReview {
+  milestone_index: number;
+  released: boolean;
+  delivered_at: string;
+  review_ends_at: string;
+  disputed: boolean;
 }
 
 export interface PrepareInfo {
@@ -77,6 +88,8 @@ export interface ReconcileResult {
   muxedAddress: string;
   payer: string;
   transfer: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
+  /** Verified transfer tx hash passed on-chain as `tx_ref`. */
+  txRef?: string;
   txHash: string;
   tx: TxInfo;
   fundedStroops: string;
@@ -275,6 +288,12 @@ export const api = {
     call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release/submit`, body),
   releaseDemo: (id: number, milestoneIndex: number) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
+  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute") =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`),
+  milestoneSubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) =>
+    call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
+  claimMilestone: (id: number, milestoneIndex: number) =>
+    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/claim`),
   refund: (id: number, execute: boolean) =>
     call<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>(
       "POST",

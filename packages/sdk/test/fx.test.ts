@@ -142,8 +142,13 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 27 codes, including FuturePriceTimestamp (#27)", () => {
-    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(27);
+  it("covers all 32 codes, including FuturePriceTimestamp (#27) and the round-2 codes #28 to #32", () => {
+    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(32);
     expect(WAYBILL_ERRORS[27]?.name).toBe("FuturePriceTimestamp");
+    expect(WAYBILL_ERRORS[28]?.name).toBe("TxAlreadyReconciled");
+    expect(WAYBILL_ERRORS[29]?.name).toBe("MilestonePendingReview");
+    expect(WAYBILL_ERRORS[30]?.name).toBe("MilestoneDisputed");
+    expect(WAYBILL_ERRORS[31]?.name).toBe("MilestoneNotDelivered");
+    expect(WAYBILL_ERRORS[32]?.name).toBe("ReviewWindowClosed");
   });
 });

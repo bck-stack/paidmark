@@ -88,6 +88,7 @@ export const schemas = {
   }),
   fundPrepare: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
+  milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
   submit: z.object({ requestId: z.string().uuid(), ...sigShape }),
   refund: z.object({ execute: z.boolean().default(false) }),
@@ -387,6 +388,39 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return mutate(
         () => service.releaseDemo(id, milestoneIndex),
         (r) => afterRelease(id, milestoneIndex, r.txHash),
+      );
+    }),
+  );
+  // Contractor protection: the lead contractor marks a milestone delivered,
+  // the payer may dispute inside the 7-day review window, and after it
+  // anyone can claim the milestone for the contractor.
+  for (const action of ["deliver", "dispute"] as const) {
+    app.post(
+      `/api/invoices/:id/milestones/:idx/${action}/prepare`,
+      writes,
+      wrap(async (req) =>
+        service.milestonePrepare(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), action),
+      ),
+    );
+  }
+  app.post(
+    "/api/invoices/:id/milestones/submit",
+    writes,
+    wrap(async (req) => {
+      schemas.invoiceId.parse(req.params.id);
+      const b = schemas.submit.parse(req.body);
+      return mutate(() => service.submitPrepared(b.requestId, b));
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/milestones/:idx/claim",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      return mutate(
+        () => service.claimMilestone(id, idx),
+        (r) => afterRelease(id, idx, r.txHash),
       );
     }),
   );
