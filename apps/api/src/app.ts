@@ -533,8 +533,17 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       }
       next();
     });
-    app.use(express.static(dist, { index: "index.html", maxAge: "1h" }));
+    app.use(
+      express.static(dist, {
+        index: "index.html",
+        maxAge: "1h",
+        setHeaders(res, filePath) {
+          if (filePath.endsWith("index.html")) res.setHeader("Cache-Control", "no-cache");
+        },
+      }),
+    );
     app.get(/^\/(?!api\/).*/, (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(join(dist, "index.html"));
     });
   }
