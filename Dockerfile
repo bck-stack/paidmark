@@ -1,6 +1,7 @@
 # Single container: apps/api serves the API and apps/web/dist.
 FROM node:22-slim AS build
 WORKDIR /app
+ENV CI=true
 RUN corepack enable && corepack prepare pnpm@10.28.0 --activate
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY packages/sdk/package.json packages/sdk/
