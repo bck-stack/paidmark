@@ -73,9 +73,10 @@ export const PAGE_PAD = "px-4 sm:px-6";
  * 768 px up. Below 768 px the optional `aside` item sits at the right end of
  * the brand row and the actions wrap on the row below, so nothing overlaps or
  * overflows on a phone. CSS `order` moves `aside` back to the end of the
- * action row on desktop, so it is rendered once.
+ * action row on desktop, so it is rendered once. `actionsOnPhone={false}`
+ * drops the second row on phones; the landing page repeats its links in the footer.
  */
-export function HeaderBar({ width, brand, aside, children }: { width: string; brand: ReactNode; aside?: ReactNode; children: ReactNode }) {
+export function HeaderBar({ width, brand, aside, actionsOnPhone = true, children }: { width: string; brand: ReactNode; aside?: ReactNode; actionsOnPhone?: boolean; children: ReactNode }) {
   return (
     <header className="border-b border-line bg-white" data-testid="site-header">
       <div
@@ -90,7 +91,7 @@ export function HeaderBar({ width, brand, aside, children }: { width: string; br
           </div>
         )}
         <div
-          className="order-3 flex w-full min-w-0 flex-wrap items-center gap-2 md:order-2 md:ml-auto md:w-auto md:shrink-0 md:flex-nowrap"
+          className={`order-3 ${actionsOnPhone ? "flex" : "hidden md:flex"} w-full min-w-0 flex-wrap items-center gap-2 md:order-2 md:ml-auto md:w-auto md:shrink-0 md:flex-nowrap`}
           data-testid="header-actions"
         >
           {children}

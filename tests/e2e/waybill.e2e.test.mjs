@@ -511,7 +511,9 @@ describe("verified receipts, live stats and heartbeat", () => {
       "Try with your own Passkey (Be the Client)",
       "Copy CLI Command",
       "0% protocol FX markup (excludes third-party fiat on/off-ramp fees)",
-      "Seed-free, gasless, memo-less stablecoin invoicing on Stellar Protocol 30.",
+      "Bill in euros. Settle in USDC, without gas or seeds.",
+      "Pay it as your client",
+      "Bill a client of your own",
       "Live Stats",
     ]) {
       assert.ok(js.includes(needle), `bundle is missing "${needle}"`);

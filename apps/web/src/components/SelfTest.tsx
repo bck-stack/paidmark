@@ -45,7 +45,7 @@ export function SelfTest() {
               </Badge>
             </span>
           )}
-          <Button onClick={run} busy={busy} testId="run-self-test">
+          <Button variant="secondary" onClick={run} busy={busy} testId="run-self-test">
             Run 5-Second Live Protocol 30 Check
           </Button>
         </div>

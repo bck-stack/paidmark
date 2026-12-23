@@ -23,13 +23,10 @@ function readInitialMode(): Mode {
 export const COPY = {
   plain: {
     headerTagline: "Get paid in USDC in about 5 seconds",
-    networkBadge: "Live on Stellar",
     testnetBadge: "Test money only",
-    eyebrow: "Invoicing for freelancers and studios",
     heroTitle: "Bill in euros. Get paid in USDC.",
     heroSubtitle:
-      "Send one link. Your client pays in USDC, a dollar stablecoin, with FaceID instead of a wallet, zero gas fees and no memo codes. The euro amount is converted at the live rate, and once you approve a milestone, the split hits contractor and tax accounts in about 5 seconds.",
-    heroNote: "Everything below runs live on the Stellar test network with test money.",
+      "Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
     tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
     selfTestTitle: "Check that it all works live (5 seconds)",
     selfTestSubtitle: "Reads the live contracts without sending money. Costs nothing.",
@@ -72,13 +69,10 @@ export const COPY = {
   },
   technical: {
     headerTagline: "Stablecoin invoicing and milestone escrow",
-    networkBadge: "Protocol 30",
     testnetBadge: "Testnet only",
-    eyebrow: "Stellar Hacks: Full Orbit",
-    heroTitle: "Seed-free, gasless, memo-less stablecoin invoicing on Stellar Protocol 30.",
+    heroTitle: "Bill in euros. Settle in USDC, without gas or seeds.",
     heroSubtitle:
-      "EUR or USD invoices settled in Circle USDC (or XLM) at a locked rate from the Reflector fiat EUR/USD feed, cross-checked against Chainlink and RedStone, CAP-51 WebAuthn secp256r1 passkey smart accounts as seller and buyer identity, FeeBumpTransaction sponsorship, CAP-84 W... invoice routing and milestone escrow with atomic splits and a refund path for misdirected deposits.",
-    heroNote: "Every button below runs against contracts deployed on Stellar Testnet.",
+      "Passkey smart accounts (CAP-51) as payer and seller, one CAP-84 W... address per invoice, a Reflector rate cross-checked by Chainlink and RedStone, sponsored fee bumps, and milestone escrow with atomic splits.",
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
     selfTestTitle: "5-second self-test",
     selfTestSubtitle: "Read-only simulations against the deployed Testnet contracts. Spends 0 XLM.",

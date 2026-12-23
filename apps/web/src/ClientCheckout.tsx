@@ -298,7 +298,7 @@ export function ClientCheckout({
                 <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
                   {canCreatePasskey && demoPayable && (
                     <div className="w-full" data-testid="new-passkey-pay">
-                      <Button variant="cobalt" onClick={payNewPasskey} busy={step !== null} disabled={busy !== null || !withinGuard} testId="checkout-pay-new-passkey">
+                      <Button variant="cobalt" className="w-full rounded-xl py-3.5 text-[16px]" onClick={payNewPasskey} busy={step !== null} disabled={busy !== null || !withinGuard} testId="checkout-pay-new-passkey">
                         {biometric ? "Pay with Face ID or Fingerprint" : "Pay with a New Passkey in This Browser"}
                       </Button>
                       <p className="mt-1.5 text-[12px] text-ink-faint" aria-live="polite" data-testid="new-passkey-note">

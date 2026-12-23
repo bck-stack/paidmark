@@ -78,7 +78,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - Sponsor-paid demo funding stays capped at 50 EUR / 55 USD per invoice (`apps/api/src/demo-limits.ts`); keep showcase, fresh demo, smoke and E2E invoices below it.
 - Savings copy must say "0% protocol FX markup (excludes third-party fiat on/off-ramp fees)".
 - Local servers, E2E and browser checks use port 8788 or an ephemeral port (`PORT=0`).
-- The web app must have zero horizontal overflow at 390x844 and 1440x900: below 768 px the header stacks (brand row, action row) and the tab bar is a 2 x 2 grid; from 768 px both are single rows. Never put the tab bar in an overflow (scroll) container.
+- The web app must have zero horizontal overflow at 390x844 and 1440x900: the landing header is one row at every width (below 768 px only the name and the mode toggle), checkout, receipt and stats headers stack below 768 px, and the tab bar is a 2 x 2 grid below 768 px. Never put the tab bar in an overflow (scroll) container.
 - Plain mode copy must avoid protocol jargon; keep the technical wording behind Technical mode (`useMode()`).
 - Tab 3 must open on a real invoice (#1003 first on the demo deployment, the USDC showcase next), never on an empty "select" state or a `Smoke*` / `QA*` run; automated runs stay behind the "Show automated test runs (N)" switch.
 - Batch invoice reads from the browser go through `mapLimit` (`src/api.ts`) so the public Testnet RPC preflight queue does not overflow.

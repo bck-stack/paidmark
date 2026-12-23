@@ -30,7 +30,7 @@ function Probe() {
 describe("Plain and Technical copy", () => {
   it("leads with the USDC settlement promise in Plain mode", () => {
     expect(COPY.plain.heroTitle).toBe("Bill in euros. Get paid in USDC.");
-    expect(COPY.plain.heroSubtitle).toMatch(/USDC/);
+    expect(COPY.plain.heroSubtitle).toMatch(/until the client approves your work/);
     expect(COPY.plain.invoiceBuilderSubtitle).toMatch(/USDC/);
     expect(COPY.technical.invoiceBuilderSubtitle).toMatch(/USDC \(default\)/);
   });

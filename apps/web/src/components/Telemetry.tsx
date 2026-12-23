@@ -19,7 +19,7 @@ export function Telemetry({ state, error }: { state: AppState | null; error: str
       ]
     : [{ label: error ? `Live data unavailable: ${error}` : "Connecting to Stellar Testnet..." }];
   return (
-    <div className="border-b border-line bg-paper" data-testid="telemetry">
+    <div className="border-t border-line bg-paper" data-testid="telemetry">
       <div className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-x-3 gap-y-1 px-6 py-2 text-[12px] text-ink-soft num">
         <span className={`h-2 w-2 shrink-0 rounded-full ${state ? "bg-forest" : "bg-ochre"}`} aria-hidden />
         {items.map((it, i) => (

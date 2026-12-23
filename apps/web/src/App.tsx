@@ -60,9 +60,13 @@ export function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  const showTab = (id: TabId) => {
+    setTab(id);
+    document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView({ behavior: "smooth" });
+  };
   const openInvoice = (id: number) => {
     setSelectedInvoice(id);
-    setTab("escrow");
+    showTab("escrow");
   };
 
   // Standalone views: `/?view=stats`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
@@ -77,30 +81,38 @@ export function App() {
     <div className="min-h-screen">
       <HeaderBar
         width="max-w-[1200px]"
-        brand={<Brand tagline={copy.headerTagline} size={26} />}
-        aside={<span className="whitespace-nowrap rounded-full border border-ochre/25 bg-ochre-wash px-2.5 py-1 font-semibold text-ochre">{copy.testnetBadge}</span>}
+        brand={<Brand size={28} />}
+        aside={<ModeToggle />}
+        actionsOnPhone={false}
       >
-        <ModeToggle />
+        <span className="whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-ink-soft">{copy.testnetBadge}</span>
         <LiveStatsLink />
-        <TelegramLink />
-        <span className="whitespace-nowrap rounded-full border border-cobalt/25 bg-cobalt-wash px-2.5 py-1 font-semibold text-cobalt">{copy.networkBadge}</span>
       </HeaderBar>
 
-      <Telemetry state={state} error={stateError} />
-
       <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pb-16`}>
-        <section className="pt-10 pb-6" data-tg-hero>
-          <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-cobalt">{copy.eyebrow}</p>
-          <h1 className="mt-2 max-w-[880px] text-[28px] leading-[1.15] font-bold tracking-tight text-ink sm:text-[38px] sm:leading-[1.12]" data-testid="hero-title">
-            {copy.heroTitle}
-          </h1>
-          <p className="mt-3 max-w-[840px] text-[15px] leading-relaxed text-ink-soft" data-testid="hero-subtitle">
-            {copy.heroSubtitle}
-          </p>
-          <p className="mt-2 text-[13px] text-ink-faint">{copy.heroNote}</p>
+        <section className="grid items-start gap-x-14 gap-y-8 pt-8 pb-10 sm:pt-14 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)]" data-tg-hero>
+          <div className="min-w-0 lg:pt-8">
+            <h1 className="text-[40px] leading-[1.05] font-bold tracking-tight text-balance text-ink sm:text-[60px]" data-testid="hero-title">
+              {copy.heroTitle.split(/(?<=\.) /).map((sentence) => (
+                <span key={sentence} className="block">
+                  {sentence}{" "}
+                </span>
+              ))}
+            </h1>
+            <p className="mt-5 max-w-[540px] text-[17px] leading-relaxed text-ink-soft sm:text-[19px]" data-testid="hero-subtitle">
+              {copy.heroSubtitle}
+            </p>
+            <button
+              type="button"
+              onClick={() => showTab("invoice")}
+              className="mt-6 rounded-xl border border-line bg-white px-5 py-3 text-[15px] font-semibold text-ink hover:border-ink"
+              data-testid="hero-bill"
+            >
+              Bill a client of your own
+            </button>
+          </div>
+          <LiveCheckoutBanner state={state} wallet={wallet} onOpenEscrow={openInvoice} />
         </section>
-
-        <LiveCheckoutBanner state={state} onOpenEscrow={openInvoice} />
 
         <SelfTest />
 
@@ -139,10 +151,15 @@ export function App() {
         </div>
       </main>
 
+      <Telemetry state={state} error={stateError} />
       <footer className="border-t border-line bg-white">
         <div className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2 ${PAGE_PAD} py-5 text-[12px] text-ink-faint`}>
           <span>Waybill runs on Stellar Testnet. Testnet assets have no monetary value.</span>
-          <span>MIT licensed</span>
+          <span className="flex items-center gap-3">
+            <LiveStatsLink />
+            <TelegramLink />
+            MIT licensed
+          </span>
         </div>
       </footer>
     </div>

@@ -12,9 +12,8 @@ vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
 const wrap = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
 
 describe("rails copy", () => {
-  it("ties the split time to milestone approval", () => {
-    expect(COPY.plain.heroSubtitle).toContain("once you approve a milestone, the split hits contractor and tax accounts in about 5 seconds");
-    expect(COPY.plain.heroSubtitle).not.toMatch(/split to contractor and tax accounts in/);
+  it("says that the client's approval pays out, as release_milestone requires", () => {
+    expect(COPY.plain.heroSubtitle).toContain("waits in escrow until the client approves your work, then reaches you in seconds");
   });
 
   it("shows the USDC settlement first and the third-party ramp cost inside the Waybill card", () => {
@@ -30,24 +29,33 @@ describe("rails copy", () => {
 });
 
 describe("landing flow", () => {
-  it("opens on the live USDC showcase with its checkout link and 80/15/5 split", () => {
+  it("shows the client's invoice, its split and the showcase that is already paid", () => {
     const inv = makeInvoice({ id: "1008", pay_symbol: "USDC", status: "Funded", funded_amount: "53421048" });
     const state = makeState([inv]);
     expect(showcaseInvoice(state)?.id).toBe("1008");
     const onOpen = vi.fn();
-    wrap(<LiveCheckoutBanner state={state} onOpenEscrow={onOpen} />);
-    expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008");
+    wrap(<LiveCheckoutBanner state={state} wallet={null} onOpenEscrow={onOpen} />);
+    expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008&mode=plain");
+    expect(screen.getByTestId("hero-usdc").textContent).toMatch(/Your client pays \d\.\d\d USDC/);
     const split = screen.getByTestId("banner-split").textContent!;
-    expect(split).toContain("80%");
-    expect(split).toContain("15%");
-    expect(split).toContain("5%");
+    for (const share of ["80%", "15%", "5%"]) expect(split).toContain(share);
     fireEvent.click(screen.getByTestId("banner-open-escrow"));
     expect(onOpen).toHaveBeenCalledWith(1008);
   });
 
-  it("renders nothing until state has loaded", () => {
-    const { container } = wrap(<LiveCheckoutBanner state={null} onOpenEscrow={vi.fn()} />);
-    expect(container.querySelector("[data-testid=live-checkout-banner]")).toBeNull();
+  it("offers to pay before the live state has loaded, on an invoice any payer can settle", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ error: "relayer busy" }), { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    wrap(<LiveCheckoutBanner state={null} wallet={null} onOpenEscrow={vi.fn()} />);
+    expect(screen.queryByTestId("banner-open-checkout")).toBeNull();
+    fireEvent.click(screen.getByTestId("hero-pay"));
+    expect(await screen.findByText(/relayer busy/)).toBeTruthy();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/api/invoices/create");
+    const body = JSON.parse(String(init!.body));
+    expect(body).toMatchObject({ currency: "EUR", amount: "2", pay: "USDC" });
+    expect(body).not.toHaveProperty("payer");
+    vi.unstubAllGlobals();
   });
 });
 

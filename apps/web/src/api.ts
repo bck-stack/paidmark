@@ -292,6 +292,16 @@ export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
   } as const;
 }
 
+/**
+ * The first screen's "pay it as your client": an unpaid 2 EUR invoice in USDC. A visitor without a
+ * passkey gets an invoice that any payer can settle, so its checkout opens the account and pays at once.
+ */
+export async function openClientInvoice(payer: string | null): Promise<number> {
+  if (payer) return openOwnPasskeyInvoice("USDC", payer);
+  const { reference: _, payer: __, ...terms } = ownPasskeyInvoice("USDC", "");
+  return (await api.createInvoice({ ...terms, reference: "Logo design, final files" })).invoiceId;
+}
+
 /** Creates an unfunded {@link ownPasskeyInvoice} for `payer` and returns its id; the client pays it on `/?invoice=<id>`. */
 export async function openOwnPasskeyInvoice(pay: PayAsset, payer: string): Promise<number> {
   const { invoiceId } = await api.createInvoice(ownPasskeyInvoice(pay, payer));

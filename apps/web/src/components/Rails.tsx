@@ -8,13 +8,12 @@ import {
   fromE7,
   hexToBytes,
   sigDataToJson,
-  splitAmount,
   waybillEmbedSnippet,
   SEP24_FINAL_STATUSES,
   type Sep24Transaction,
 } from "@waybill/sdk/browser";
-import { api, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
-import { useMode } from "../mode";
+import { api, openClientInvoice, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
+import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
 import { CrossChainPay } from "./CrossChainPay";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, TxLink, inputClass } from "./ui";
@@ -30,61 +29,75 @@ export function showcaseInvoice(state: AppState | null): InvoiceView | null {
   return state.invoices.find((i) => i.pay_symbol === "USDC" && (i.status === "Funded" || i.status === "PartiallyReleased")) ?? null;
 }
 
+const SPLIT_NAMES = ["Contractor", "Tax account", "Studio"];
+/** The API's default split, shown until the live showcase invoice has loaded. */
+const DEFAULT_SPLIT_BPS = [8_000, 1_500, 500];
+
 /**
- * Landing flow: the live EUR -> USDC showcase invoice, its client checkout
- * and its 80/15/5 split, before the visitor creates a wallet.
+ * First screen: the invoice as the client sees it. One press creates it on Testnet and opens its
+ * checkout, where the visitor pays as the client. Below it, the live showcase that is already paid.
  */
-export function LiveCheckoutBanner({ state, onOpenEscrow }: { state: AppState | null; onOpenEscrow: (id: number) => void }) {
+export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: AppState | null; wallet: WalletRecord | null; onOpenEscrow: (id: number) => void }) {
   const { mode } = useMode();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const inv = showcaseInvoice(state);
-  if (!inv) return null;
-  const id = Number(inv.id);
-  const funded = BigInt(inv.funded_amount || "0");
-  const shares = splitAmount(funded, inv.splits.map((s) => Number(s.bps)));
-  const names = ["Contractor", "Tax vault", "Studio ops"];
+  const rate = state ? Number(state.fx.eur_usd_e7) / Number(state.fx.usdc_usd_e7) : NaN;
+  const bps = inv?.splits.map((s) => Number(s.bps)) ?? DEFAULT_SPLIT_BPS;
+
+  const pay = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const id = await openClientInvoice(wallet?.meta.accountAddress ?? null);
+      window.location.assign(withMode(`/?invoice=${id}`, mode));
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  };
+
   return (
-    <section className="my-6 rounded-xl border border-cobalt/25 bg-cobalt-wash/60 p-4 sm:p-5" data-testid="live-checkout-banner">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-cobalt">{mode === "plain" ? "Live checkout and split preview" : "Live showcase invoice"}</p>
-          <p className="mt-1 text-[16px] font-bold text-ink">
-            Invoice #{id}: {fromE7(inv.invoice_amount_e7, 2)} EUR paid as {fromE7(inv.funded_amount, 2)} {inv.pay_symbol}
-          </p>
-          <p className="mt-0.5 text-[13px] text-ink-soft">
-            {mode === "plain"
-              ? "This is what your client sees, and how each approved milestone splits. No wallet needed to look."
-              : `${inv.reference}: ${inv.status}, locked at ${fromE7(inv.locked_fx_rate_e7, 4)} ${inv.pay_symbol}/EUR, CAP-84 ${inv.muxedAddress.slice(0, 8)}...`}
-          </p>
+    <section className="min-w-0 rounded-2xl border border-line bg-white p-5 shadow-xl shadow-ink/5 sm:p-7" data-testid="live-checkout-banner">
+      <div className="flex items-start justify-between gap-3 text-[13px] text-ink-faint">
+        <span>Invoice for your client</span>
+        <span>Logo design, final files</span>
+      </div>
+      <p className="num mt-4 text-[44px] leading-none font-bold tracking-tight text-ink sm:text-[56px]">2.00 EUR</p>
+      <p className="num mt-2 h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
+        {Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
+      </p>
+      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay()} busy={busy} testId="hero-pay">
+        {busy ? "Writing the invoice to Stellar..." : "Pay it as your client"}
+      </Button>
+      <p className="mt-2 text-center text-[13px] text-ink-faint">Test money. No app, no wallet, no sign-up.</p>
+      <ErrorNote error={error} />
+      <div className="mt-5 border-t border-line pt-4" data-testid="banner-split">
+        <p className="text-[13px] text-ink-soft">When the client approves the work, the money splits itself:</p>
+        <div className="mt-2.5 flex h-2 gap-1 overflow-hidden rounded-full" aria-hidden>
+          {bps.map((b, i) => (
+            <span key={i} className={["bg-cobalt", "bg-ochre", "bg-forest"][i % 3]} style={{ width: `${b / 100}%` }} />
+          ))}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <a
-            href={`/?invoice=${id}`}
-            className="inline-flex items-center rounded-lg border border-ink bg-ink px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-black"
-            data-testid="banner-open-checkout"
-          >
-            Open the client checkout
-          </a>
-          <Button variant="secondary" onClick={() => onOpenEscrow(id)} testId="banner-open-escrow">
-            See escrow and split
-          </Button>
+        <div className="num mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-soft">
+          {bps.map((b, i) => (
+            <span key={i}>
+              <span className="font-semibold text-ink">{b / 100}%</span> {SPLIT_NAMES[i] ?? `Recipient ${i + 1}`}
+            </span>
+          ))}
         </div>
       </div>
-      <div className="mt-3 grid gap-2 sm:grid-cols-3" data-testid="banner-split">
-        {inv.splits.map((s, i) => (
-          <div key={s.recipient} className="min-w-0 rounded-lg border border-line bg-white px-3 py-2">
-            <div className="flex items-baseline justify-between gap-2 text-[12px]">
-              <span className="font-semibold text-ink">{names[i] ?? `Recipient ${i + 1}`}</span>
-              <span className="num text-ink-faint">{(Number(s.bps) / 100).toFixed(0)}%</span>
-            </div>
-            <div className="mt-1 h-1.5 rounded-full bg-paper">
-              <div className="h-1.5 rounded-full bg-cobalt" style={{ width: `${Number(s.bps) / 100}%` }} />
-            </div>
-            <p className="num mt-1 text-[12px] text-ink-soft">
-              {fromE7((shares[i] ?? 0n).toString(), 4)} {inv.pay_symbol} over all milestones
-            </p>
-          </div>
-        ))}
-      </div>
+      {inv && (
+        <p className="mt-4 text-[13px] text-ink-faint">
+          Already paid:{" "}
+          <a href={withMode(`/?invoice=${inv.id}`, mode)} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-checkout">
+            invoice #{inv.id}
+          </a>{" "}
+          <button type="button" onClick={() => onOpenEscrow(Number(inv.id))} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-escrow">
+            and its payouts
+          </button>
+        </p>
+      )}
     </section>
   );
 }
