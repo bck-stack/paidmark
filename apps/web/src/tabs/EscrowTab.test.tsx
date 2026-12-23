@@ -131,7 +131,7 @@ describe("EscrowTab milestone review and showcase", () => {
   });
 });
 
-describe("EscrowTab honest release labels", () => {
+describe("EscrowTab release labels", () => {
   it("a demo-payer invoice releases 'as Demo Client' with the server test key", async () => {
     renderTab(makeInvoice({ id: "1037" }));
     const button = await screen.findByTestId("release-0");

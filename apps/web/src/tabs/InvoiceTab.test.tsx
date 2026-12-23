@@ -58,7 +58,7 @@ describe("InvoiceTab defaults", () => {
     await waitFor(() => expect(splitRecipients()[0]).toBe(TAX_VAULT));
   });
 
-  it("states the savings calculator's FX scope honestly", () => {
+  it("states the savings calculator's FX scope", () => {
     renderTab(false);
     expect(screen.getByTestId("savings-disclaimer").textContent).toContain("0% protocol FX markup (excludes third-party fiat on/off-ramp fees)");
     expect(screen.getByTestId("savings-rail-waybill").textContent).toContain("0% protocol markup");

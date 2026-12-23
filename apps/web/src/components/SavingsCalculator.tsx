@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { RAIL_BENCHMARKS, calculateRailSavings, fromE7, type RailCost } from "@waybill/sdk/browser";
+import { RAIL_BENCHMARKS, THIRD_PARTY_RAMP_FEE, calculateRailSavings, fromE7, type RailCost } from "@waybill/sdk/browser";
 import type { AppState } from "../api";
 import { useMode } from "../mode";
 import { Badge, Card, CardHeader, Segmented, inputBase } from "./ui";
@@ -24,15 +24,15 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
       calculateRailSavings({
         currency,
         amount,
-        eurUsdE7: state?.fx.eurc_usd_e7 ?? "0",
+        eurUsdE7: state?.fx.eur_usd_e7 ?? "0",
         usdcUsdE7: state?.fx.usdc_usd_e7,
         xlmUsdE7: state?.fx.xlm_usd_e7,
       }),
-    [currency, amount, state?.fx.eurc_usd_e7, state?.fx.usdc_usd_e7, state?.fx.xlm_usd_e7],
+    [currency, amount, state?.fx.eur_usd_e7, state?.fx.usdc_usd_e7, state?.fx.xlm_usd_e7],
   );
 
   const rateNote = state
-    ? `Live Reflector: EUR/USD ${fromE7(state.fx.eurc_usd_e7, 4)}, USDC $${fromE7(state.fx.usdc_usd_e7, 4)}, XLM $${fromE7(state.fx.xlm_usd_e7, 4)}`
+    ? `Live Reflector: EUR/USD ${fromE7(state.fx.eur_usd_e7, 4)} (fiat feed), USDC $${fromE7(state.fx.usdc_usd_e7, 4)}, XLM $${fromE7(state.fx.xlm_usd_e7, 4)}`
     : "Loading live Reflector rates...";
   const legacyName = s.cheapestAlternative === "wire" ? "a bank wire" : "a card processor";
 
@@ -89,12 +89,26 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
                 highlight
                 note={RAIL_BENCHMARKS.waybill.note}
                 extra={
-                  s.xlmPreviewStroops && (
-                    <p className="num mt-2 text-[12px] text-ink-soft" data-testid="savings-xlm-preview">
-                      Client sends <span className="font-semibold text-ink">{fromE7(s.xlmPreviewStroops, 4)} XLM</span>
-                      {s.xlmPerUnitE7 && <span className="text-ink-faint"> ({fromE7(s.xlmPerUnitE7, 4)} XLM per {currency})</span>}
-                    </p>
-                  )
+                  <>
+                    <div className="num mt-2 flex items-baseline justify-between gap-2 rounded-md border border-ochre/30 bg-ochre-wash px-2 py-1.5 text-[12px]" data-testid="savings-ramp-fee">
+                      <span className="text-ink-soft">{THIRD_PARTY_RAMP_FEE.label}</span>
+                      <span className="text-right text-ink">
+                        {money(s.rampFeeUsd.min)} to {money(s.rampFeeUsd.max)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-ink-faint">Charged by your card or bank to USDC provider, not by Waybill; not included above.</p>
+                    {s.usdcPreviewStroops && (
+                      <p className="num mt-2 text-[12px] text-ink-soft" data-testid="savings-usdc-preview">
+                        Client sends <span className="font-semibold text-ink">{fromE7(s.usdcPreviewStroops, 2)} USDC</span>
+                        {s.usdcPerUnitE7 && <span className="text-ink-faint"> ({fromE7(s.usdcPerUnitE7, 4)} USDC per {currency})</span>}
+                      </p>
+                    )}
+                    {s.xlmPreviewStroops && (
+                      <p className="num mt-0.5 text-[11px] text-ink-faint" data-testid="savings-xlm-preview">
+                        or {fromE7(s.xlmPreviewStroops, 4)} XLM on the second rail
+                      </p>
+                    )}
+                  </>
                 }
               />
             </div>

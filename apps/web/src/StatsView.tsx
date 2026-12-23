@@ -63,7 +63,7 @@ export function StatsView() {
       const runsOk = runChecks.filter(Boolean).length;
       const steps = [
         { label: "crypto.subtle SHA-256 of the canonical stats snapshot equals the published fingerprint", ok: local === info.sha256 },
-        { label: "Reflector EURC / USDC / XLM fingerprint recomputed in this browser", ok: (await reflectorFingerprint(prices)) === fx },
+        { label: "Reflector fiat EUR/USD, USDC, XLM and RedStone fingerprint recomputed in this browser", ok: (await reflectorFingerprint(prices)) === fx },
         { label: `${runsOk}/${runChecks.length} heartbeat run fingerprints recomputed in this browser`, ok: runsOk === runChecks.length && runChecks.length > 0 },
         { label: "Escrow invariant: 0 stroops stranded", ok: info.snapshot.strandedStroops === "0" },
       ];
@@ -178,7 +178,8 @@ export function StatsView() {
               </p>
               <div className="divide-y divide-line">
                 <KV k="TTL (earliest recorded entry)" v={`ledger ${s.ttl.minLiveUntilLedger.toLocaleString("en-US")}, ${s.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left`} />
-                <KV k="Reflector EURC / USDC / XLM" v={`$${fromE7(s.reflector.eurc_usd_e7, 4)} / $${fromE7(s.reflector.usdc_usd_e7, 4)} / $${fromE7(s.reflector.xlm_usd_e7, 4)}`} />
+                <KV k="Reflector EUR/USD / USDC / XLM" v={`$${fromE7(s.reflector.eur_usd_e7, 4)} / $${fromE7(s.reflector.usdc_usd_e7, 4)} / $${fromE7(s.reflector.xlm_usd_e7, 4)}`} />
+                <KV k="RedStone XLM / USDC" v={`$${fromE7(s.reflector.redstone_xlm_usd_e7 ?? "0", 4)} / $${fromE7(s.reflector.redstone_usdc_usd_e7 ?? "0", 4)} (${s.reflector.diverged ? "diverged" : "agrees with Reflector"})`} />
                 <KV k="Oracle" v={`${s.reflector.stale ? "stale" : "fresh"}, USDC peg ${s.reflector.usdc_depeg_healthy ? "healthy" : "broken"}`} />
                 <div className="py-1.5 text-[13px]">
                   <p className="text-ink-faint">Reflector SHA-256</p>
@@ -220,7 +221,7 @@ export function StatsView() {
                   <th className="px-4 py-2">Started (UTC)</th>
                   <th className="px-4 py-2">Ledger</th>
                   <th className="px-4 py-2">Checks</th>
-                  <th className="px-4 py-2">XLM / EURC</th>
+                  <th className="px-4 py-2">XLM / EUR</th>
                   <th className="px-4 py-2">Time</th>
                   <th className="py-2 pr-5 pl-4" data-testid="heartbeat-sha-header">SHA-256</th>
                 </tr>
@@ -237,7 +238,7 @@ export function StatsView() {
                         {r.passed}/{r.total} {r.pass ? "PASS" : "FAIL"}
                       </Badge>
                     </td>
-                    <td className="num px-4 py-2">{r.reflector ? `$${fromE7(r.reflector.xlm_usd_e7, 4)} / $${fromE7(r.reflector.eurc_usd_e7, 4)}` : "n/a"}</td>
+                    <td className="num px-4 py-2">{r.reflector ? `$${fromE7(r.reflector.xlm_usd_e7, 4)} / $${fromE7(r.reflector.eur_usd_e7 ?? "0", 4)}` : "n/a"}</td>
                     <td className="num px-4 py-2">{r.elapsedMs} ms</td>
                     <td className="py-2 pr-5 pl-4" data-testid="heartbeat-sha">
                       <span className="flex min-w-0 items-center gap-2">

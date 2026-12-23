@@ -157,7 +157,7 @@ function SingleInvoice({
   };
   /** The demo payer only funds invoices up to 50 EUR / 55 USD (API: 400 DemoAmountLimitExceeded). */
   const amountE7 = /^\d{1,9}(\.\d{1,7})?$/.test(amount) ? toE7(amount).toString() : "0";
-  const overDemoCap = payerMode === "demo" && !withinDemoFundingCap(currency === "EUR" ? "EURC" : "USDC", amountE7);
+  const overDemoCap = payerMode === "demo" && !withinDemoFundingCap(currency === "EUR" ? "EUR" : "USDC", amountE7);
   /** The live demo buys at most 25 Testnet USDC per funding. */
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
@@ -259,7 +259,7 @@ function SingleInvoice({
             <span className="min-w-0 text-[12px] text-forest">
               {plain
                 ? "Bill in euros, get paid in USDC (digital dollars) by default. XLM is the second option."
-                : "Default rail: EUR -> USDC (Reflector EURC/USDC quote, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
+                : "Default rail: EUR -> USDC (Reflector fiat EUR/USD and crypto USDC, RedStone cross-checked, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
@@ -437,7 +437,7 @@ function SingleInvoice({
                 </p>
                 <div className="mt-3 divide-y divide-line">
                   <KV k={`Rate (${pay} per ${currency})`} v={fromE7(quote.fx_rate_e7, 7)} />
-                  <KV k={`${currency === "EUR" ? "EURC" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />
+                  <KV k={`${currency === "EUR" ? "EUR/USD (fiat feed)" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />
                   <KV k={`${pay} price`} v={usd(quote.pay_usd_e7)} />
                   <KV k="Oracle timestamp" v={new Date(Number(quote.oracle_timestamp) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />
                   <KV k="Simulation CPU" v={cpu(quote.cpuInstructions)} />

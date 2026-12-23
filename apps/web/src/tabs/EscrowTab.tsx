@@ -6,6 +6,7 @@ import { PrintableReceipt } from "../components/PrintableReceipt";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase } from "../components/ui";
 import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
+import { EmbedSnippet } from "../components/Rails";
 import { cpu, currencyLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf } from "../signer";
@@ -551,6 +552,9 @@ export function EscrowTab({
                 Simulate expiry refund
               </Button>
               {refundNote && <span className="text-[12px] text-ink-soft">{refundNote}</span>}
+            </div>
+            <div className="border-t border-line px-5 py-4">
+              <EmbedSnippet invoiceId={Number(inv.id)} />
             </div>
             {(cancellable || cancelled) && (
               <div className="border-t border-line px-5 py-4" data-testid="cancel-invoice">

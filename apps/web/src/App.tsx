@@ -5,6 +5,7 @@ import { ClientCheckout } from "./ClientCheckout";
 import { ReceiptView } from "./ReceiptView";
 import { StatsView } from "./StatsView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
+import { LiveCheckoutBanner } from "./components/Rails";
 import { SelfTest } from "./components/SelfTest";
 import { Telemetry } from "./components/Telemetry";
 import { EscrowTab } from "./tabs/EscrowTab";
@@ -98,6 +99,8 @@ export function App() {
           </p>
           <p className="mt-2 text-[13px] text-ink-faint">{copy.heroNote}</p>
         </section>
+
+        <LiveCheckoutBanner state={state} onOpenEscrow={openInvoice} />
 
         <SelfTest />
 

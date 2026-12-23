@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { bytesToHex, isLowS, randomBytes, sigDataToJson } from "@waybill/sdk/browser";
 import { api, type PasskeyAccountInfo, type RotatePasskeyResult } from "../api";
 import { BE_THE_CLIENT_TITLE, BeTheClient } from "../components/BeTheClient";
+import { AnchorCard, CctpPanel } from "../components/Rails";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, TxLink, inputClass, short } from "../components/ui";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
@@ -352,7 +353,7 @@ export function PasskeyTab({
                     ? "Makes a brand-new key in this browser and swaps it in for the lost one. Your account address and money stay exactly where they are, and you pay no fee."
                     : "Generates a fresh WebCrypto P-256 key, then the guardian authorizes rotate_passkey through delegate_auth (ADDRESS_WITH_DELEGATES credentials) in a sponsor fee-bumped transaction. The C... address never changes."}
                 </p>
-                {onChain && !onChain.guardianIsApiSponsor ? (
+                {onChain && !onChain.guardianIsApiGuardian ? (
                   <p className="mt-2 text-[12px] text-ochre">This account's guardian is not this server, so it has to sign the rotation itself.</p>
                 ) : (
                   <>
@@ -415,6 +416,10 @@ export function PasskeyTab({
           </div>
         )}
       </Card>
+      <div className="grid gap-6 lg:col-span-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" data-testid="passkey-rails">
+        <AnchorCard wallet={wallet} />
+        <CctpPanel account={wallet?.meta.accountAddress ?? null} />
+      </div>
     </div>
   );
 }

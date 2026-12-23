@@ -9,7 +9,7 @@ export function Telemetry({ state, error }: { state: AppState | null; error: str
     ? [
         { label: t.network.endsWith("Protocol") ? `${t.network} ${state.ledger.protocolVersion}` : t.network },
         { label: `Ledger ${state.ledger.sequence.toLocaleString("en-US")}` },
-        { label: `${t.eurUsd} ${usd(state.fx.eurc_usd_e7, 4)}` },
+        { label: `${t.eurUsd} ${usd(state.fx.eur_usd_e7, 4)}` },
         { label: `USDC ${usd(state.fx.usdc_usd_e7, 4)}`, tone: state.fx.usdc_depeg_healthy ? undefined : "text-brick" },
         { label: `XLM ${usd(state.fx.xlm_usd_e7, 4)}` },
         {

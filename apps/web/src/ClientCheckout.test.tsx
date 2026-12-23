@@ -106,7 +106,7 @@ describe("ClientCheckout", () => {
   });
 });
 
-describe("ClientCheckout honest signer labels and Be the Client", () => {
+describe("ClientCheckout signer labels and Be the Client", () => {
   it("an invoice paid by my own passkey releases with 'My Passkey', signed in this browser through release/prepare and release/submit", async () => {
     const inv = makeInvoice({ id: "1051", payer: MY_PASSKEY, reference: "Be the Client (my passkey, USDC)" });
     const calls = renderCheckout(inv, makeWallet());

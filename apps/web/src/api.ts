@@ -7,6 +7,7 @@ import type {
   FxQuoteJson,
   InvoiceJson,
   MilestoneReceiptJson,
+  ReflectorSnapshot,
   WebAuthnSigDataJson,
 } from "@waybill/sdk/browser";
 import { errorMessage } from "@waybill/sdk/browser";
@@ -34,13 +35,33 @@ export interface AppState {
   stats: EscrowStatsJson;
   invoices: InvoiceView[];
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
+  /** Fee sponsor, escrow arbiter and recovery guardian: three distinct keys when `roleSeparation` is true. */
+  roles?: { roleSeparation: boolean; feeSponsor: string; escrowArbiter: string; recoveryGuardian: string; relayerChannel: string };
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet?: { account: string | null };
   /** Creator of invoices made through this API; only those can be cancelled from the UI. */
   apiCreator?: string;
   deployment: Pick<
     Deployment,
-    "deployedAt" | "deployer" | "contracts" | "references" | "accounts" | "proofs" | "setupTransactions" | "config" | "passkeyPreview" | "invoices" | "rpIdPinning" | "ttl"
+    | "deployedAt"
+    | "deployer"
+    | "contracts"
+    | "references"
+    | "accounts"
+    | "proofs"
+    | "setupTransactions"
+    | "config"
+    | "passkeyPreview"
+    | "invoices"
+    | "rpIdPinning"
+    | "ttl"
+    | "roleSeparation"
+    | "usdcShowcase"
+    | "guardianRecovery"
+    | "unallocatedRefund"
+    | "requote"
+    | "anchor"
+    | "cctp"
   >;
   fetchedAt: string;
 }
@@ -148,7 +169,7 @@ export interface StatsSnapshot {
   escrowBalance: { asset: string; token: string; trackedStroops: string; heldStroops: string; unallocatedStroops: string; strandedStroops: string; invariantHolds: boolean }[];
   strandedStroops: string;
   ttl: { entries: number; minLiveUntilLedger: number; ledgersRemaining: number; estimatedExpiry: string; status: string };
-  reflector: { eurc_usd_e7: string; usdc_usd_e7: string; xlm_usd_e7: string; oldest_timestamp: string; usdc_depeg_healthy: boolean; stale: boolean; fingerprint: string };
+  reflector: ReflectorSnapshot & { fingerprint: string };
 }
 
 export type StatsRun = HeartbeatRun & { fingerprintValid: boolean };
@@ -168,7 +189,7 @@ export interface PasskeyAccountInfo {
   publicKeyHex: string;
   rpIdHashHex: string | null;
   guardian: string | null;
-  guardianIsApiSponsor: boolean;
+  guardianIsApiGuardian: boolean;
   authCount: number;
   rotationCount: number;
   createdLedger: number;
@@ -254,7 +275,7 @@ export async function openOwnPasskeyInvoice(pay: PayAsset, payer: string): Promi
  * `invoice_amount_e7` per on-chain currency symbol: 50 EUR, 55 USD. Above
  * it the API answers 400 `DemoAmountLimitExceeded`.
  */
-export const DEMO_FUNDING_CAP_E7: Readonly<Record<string, bigint>> = { EURC: 500_000_000n, USDC: 550_000_000n };
+export const DEMO_FUNDING_CAP_E7: Readonly<Record<string, bigint>> = { EUR: 500_000_000n, EURC: 500_000_000n, USDC: 550_000_000n };
 
 export function withinDemoFundingCap(currencySymbol: string, amountE7: string): boolean {
   const cap = DEMO_FUNDING_CAP_E7[currencySymbol];
@@ -371,7 +392,7 @@ export const api = {
       alreadyExisted: boolean;
       rpIdHashHex: string | null;
       guardian: string | null;
-      guardianIsApiSponsor: boolean;
+      guardianIsApiGuardian: boolean;
       recoveryCode: string | null;
       tx: TxInfo | null;
       txHash: string | null;
@@ -436,11 +457,60 @@ export const api = {
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),
   reconcile: (id: number, mode: ReconcileResult["mode"], payer?: string) =>
     call<ReconcileResult>("POST", `/api/invoices/${id}/reconcile`, payer ? { mode, payer } : { mode }),
+  /** Arbiter refund of a verified W... deposit that no invoice holds, back to its sender. */
+  refundUnallocated: (id: number, payer: string) =>
+    call<{ refundedStroops: string; txRef: string; refKind: "transfer" | "excess"; txHash: string; tx: TxInfo; paySymbol: string }>("POST", `/api/invoices/${id}/refund-unallocated`, { payer }),
+  anchorInfo: () => call<AnchorInfo>("GET", "/api/anchor/info"),
+  anchorChallenge: (account: string) => call<Sep45Challenge>("POST", "/api/anchor/sep45/challenge", { account }),
+  anchorToken: (body: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32: string } & WebAuthnSigDataJson) =>
+    call<{ account: string; status: number; accepted: boolean; token: string | null; anchorError: string | null }>("POST", "/api/anchor/sep45/token", body),
+  anchorInteractive: (body: { kind: "deposit" | "withdraw"; token: string; account: string; amount?: string }) =>
+    call<{ kind: string; status: number; url: string | null; id: string | null; anchorError: string | null }>("POST", "/api/anchor/sep24/interactive", { ...body, assetCode: "USDC" }),
+  cctpConfig: () => call<CctpConfig>("GET", "/api/cctp/config"),
+  cctpAttestation: (domain: number, txHash: string) => call<CctpAttestation>("GET", `/api/cctp/attestation/${domain}/${encodeURIComponent(txHash)}`),
+  cctpReceive: (message: string, attestation: string) =>
+    call<{ forwardRecipient: string; amountStroops: string; txHash: string; tx: TxInfo }>("POST", "/api/cctp/receive", { message, attestation }),
   webhookEvents: () => call<WebhookEventsInfo>("GET", "/api/webhooks/events"),
   webhookTest: () => call<{ event: WebhookEvent; header: string; keyFingerprint: string }>("POST", "/api/webhooks/test", {}),
   webhookVerify: (payloadJson: string, signatureHeader: string) =>
     call<{ valid: boolean; algorithm: string; header: string; keyFingerprint: string }>("POST", "/api/webhooks/verify", { payloadJson, signatureHeader }),
 };
+
+export interface AnchorInfo {
+  domain: string;
+  toml: { webAuthForContractsEndpoint: string | null; webAuthContractId: string | null; transferServerSep24: string | null; signingKey: string | null };
+  sep24: { assetCode: string; deposit: { enabled: boolean; min_amount?: number; max_amount?: number } | null; withdraw: { enabled: boolean; min_amount?: number; max_amount?: number } | null } | null;
+  sep24Error: string | null;
+}
+
+export interface Sep45Challenge {
+  account: string;
+  authorizationEntries: string;
+  validUntilLedger: number;
+  challengeHex32: string;
+  challengeBase64Url: string;
+  serverSignatureValid: boolean;
+  webAuthContractId: string;
+}
+
+export interface CctpConfig {
+  domain: number;
+  tokenMessengerMinter: string;
+  messageTransmitter: string;
+  cctpForwarder: string;
+  cctpForwarderBytes32: string;
+  sourceDomains: { domain: number; name: string }[];
+  live: { localDomain: number | null; messengerPaused: boolean | null; reachable: boolean; error: string | null };
+  note: string;
+}
+
+export interface CctpAttestation {
+  sourceDomain: number;
+  txHash: string;
+  status: number;
+  messages: { status: string | null; message: string | null; attestation: string | null; forwardRecipient: string | null; readyToReceive: boolean; decoded: { body?: { amount?: string } | null } | null }[];
+  error: string | null;
+}
 
 export interface WebhookEvent {
   id: string;

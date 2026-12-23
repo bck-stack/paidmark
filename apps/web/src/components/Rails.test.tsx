@@ -1,0 +1,107 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { CCTP_STELLAR_TESTNET, contractToBytes32Hex } from "@waybill/sdk/browser";
+import { COPY, ModeProvider } from "../mode";
+import { mockFetch } from "../test/fetchMock";
+import { MY_PASSKEY, fakeSig, makeInvoice, makeState, makeWallet } from "../test/fixtures";
+import { AnchorCard, CctpPanel, EmbedSnippet, LiveCheckoutBanner, showcaseInvoice } from "./Rails";
+import { SavingsCalculator } from "./SavingsCalculator";
+
+vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
+
+const wrap = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
+
+describe("rails copy", () => {
+  it("ties the 5-second split to milestone approval", () => {
+    expect(COPY.plain.heroSubtitle).toContain("once you approve a milestone, the split hits contractor and tax accounts in 5 seconds");
+    expect(COPY.plain.heroSubtitle).not.toMatch(/split to contractor and tax accounts in 5 seconds/);
+  });
+
+  it("shows the USDC settlement first and the third-party ramp cost inside the Waybill card", () => {
+    wrap(<SavingsCalculator state={makeState()} />);
+    const card = screen.getByTestId("savings-rail-waybill");
+    expect(card.textContent).toContain("Third-party fiat on/off-ramp (~0.5% to 1.5%)");
+    expect(screen.getByTestId("savings-ramp-fee").textContent).toMatch(/\$\d+\.\d{2} to \$\d+\.\d{2}/);
+    const usdc = screen.getByTestId("savings-usdc-preview");
+    expect(usdc.textContent).toMatch(/Client sends [\d,.]+ USDC/);
+    // XLM stays available as the second rail, after USDC.
+    expect(card.textContent!.indexOf("USDC per")).toBeLessThan(card.textContent!.indexOf("XLM on the second rail"));
+  });
+});
+
+describe("landing flow", () => {
+  it("opens on the live USDC showcase with its checkout link and 80/15/5 split", () => {
+    const inv = makeInvoice({ id: "1008", pay_symbol: "USDC", status: "Funded", funded_amount: "53421048" });
+    const state = makeState([inv]);
+    expect(showcaseInvoice(state)?.id).toBe("1008");
+    const onOpen = vi.fn();
+    wrap(<LiveCheckoutBanner state={state} onOpenEscrow={onOpen} />);
+    expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008");
+    const split = screen.getByTestId("banner-split").textContent!;
+    expect(split).toContain("80%");
+    expect(split).toContain("15%");
+    expect(split).toContain("5%");
+    fireEvent.click(screen.getByTestId("banner-open-escrow"));
+    expect(onOpen).toHaveBeenCalledWith(1008);
+  });
+
+  it("renders nothing until state has loaded", () => {
+    const { container } = wrap(<LiveCheckoutBanner state={null} onOpenEscrow={vi.fn()} />);
+    expect(container.querySelector("[data-testid=live-checkout-banner]")).toBeNull();
+  });
+});
+
+describe("Pay with Waybill embed snippet", () => {
+  it("is a copyable script tag for this origin and invoice", () => {
+    wrap(<EmbedSnippet invoiceId={1008} />);
+    expect(screen.getByTestId("embed-snippet").textContent).toContain(`<script src="${window.location.origin}/embed/waybill-button.js" data-invoice="1008" async></script>`);
+  });
+});
+
+describe("Circle CCTP panel", () => {
+  it("routes the burn through the CctpForwarder and names the passkey account in the hook data", async () => {
+    mockFetch({
+      "GET /api/cctp/config": () => ({
+        domain: 27,
+        tokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
+        messageTransmitter: CCTP_STELLAR_TESTNET.messageTransmitter,
+        cctpForwarder: CCTP_STELLAR_TESTNET.cctpForwarder,
+        cctpForwarderBytes32: contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder),
+        sourceDomains: [{ domain: 6, name: "Base Sepolia" }],
+        live: { localDomain: 27, messengerPaused: false, reachable: true, error: null },
+        note: "",
+      }),
+      "GET /api/cctp/attestation/6/.*": () => ({ sourceDomain: 6, txHash: "x", status: 404, messages: [], error: "Message not found for provided parameters" }),
+    });
+    wrap(<CctpPanel account={MY_PASSKEY} />);
+    const panel = screen.getByTestId("cctp-panel").textContent!;
+    expect(panel).toContain(contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder));
+    expect(panel).toContain(contractToBytes32Hex(MY_PASSKEY));
+    expect(panel).toContain("not a W... invoice address");
+    await waitFor(() => expect(screen.getByText("Domain 27 live")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("cctp-hash"), { target: { value: `0x${"ab".repeat(32)}` } });
+    fireEvent.click(screen.getByTestId("cctp-lookup"));
+    await waitFor(() => expect(screen.getByTestId("cctp-attestation").textContent).toContain("Message not found"));
+    expect(screen.queryByTestId("cctp-receive")).toBeNull();
+  });
+});
+
+describe("SDF Test Anchor card", () => {
+  it("signs the SEP-45 challenge with the passkey and opens a SEP-24 deposit", async () => {
+    const calls = mockFetch({
+      "GET /api/anchor/info": () => ({ domain: "testanchor.stellar.org", toml: {}, sep24: { assetCode: "USDC", deposit: { enabled: true, min_amount: 1, max_amount: 10 }, withdraw: null }, sep24Error: null }),
+      "POST /api/anchor/sep45/challenge": () => ({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32), challengeBase64Url: "ERE", serverSignatureValid: true, webAuthContractId: "C" }),
+      "POST /api/anchor/sep45/token": () => ({ account: MY_PASSKEY, status: 200, accepted: true, token: `x.${btoa(JSON.stringify({ sub: MY_PASSKEY }))}.y`, anchorError: null }),
+      "POST /api/anchor/sep24/interactive": () => ({ kind: "deposit", status: 200, url: "https://anchor-ref-ui-testanchor.stellar.org?transaction_id=1", id: "1", anchorError: null }),
+    });
+    wrap(<AnchorCard wallet={makeWallet()} />);
+    await waitFor(() => expect(screen.getByTestId("anchor-card").textContent).toContain("1 to 10 USDC"));
+    fireEvent.click(screen.getByTestId("anchor-signin"));
+    await waitFor(() => expect(screen.getByTestId("anchor-signed-in")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("anchor-deposit"));
+    await waitFor(() => expect(screen.getByTestId("anchor-interactive-link").getAttribute("href")).toContain("anchor-ref-ui-testanchor.stellar.org"));
+    const token = calls.find((c) => c.path === "/api/anchor/sep45/token")!.body as Record<string, unknown>;
+    expect(token).toMatchObject({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32) });
+    expect(typeof token.signatureHex64).toBe("string");
+  });
+});

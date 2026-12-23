@@ -24,7 +24,7 @@ function renderTab(withWallet: boolean) {
       publicKeyHex: "04" + "ab".repeat(64),
       rpIdHashHex: null,
       guardian: null,
-      guardianIsApiSponsor: false,
+      guardianIsApiGuardian: false,
       authCount: 0,
       rotationCount: 0,
       createdLedger: 1,

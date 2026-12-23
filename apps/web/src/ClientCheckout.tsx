@@ -11,6 +11,7 @@ import {
 import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type ReconcileResult, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
+import { CctpPanel } from "./components/Rails";
 import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -413,6 +414,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
               </p>
             </div>
           )}
+          {inv.status === "Draft" && <CctpPanel account={wallet?.meta.accountAddress ?? null} />}
           {RECEIPT_STATUSES.has(inv.status) && (
             <div className="flex flex-wrap gap-2" data-testid="checkout-share-receipt">
               <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />
