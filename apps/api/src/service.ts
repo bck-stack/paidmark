@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   STATS_VERSION,
+  CCTP_FINALITY,
   CCTP_SOURCE_DOMAINS,
   CCTP_STELLAR_TESTNET,
   cctpAmountToStellarStroops,
@@ -1542,6 +1543,16 @@ export class LiveService implements ApiService {
       } catch (e) {
         live.error = errorMessage(e);
       }
+      // Circle's fee for a fast transfer, in basis points; null when Circle does not answer.
+      const sourceDomains = await Promise.all(
+        CCTP_SOURCE_DOMAINS.map(async (d) => {
+          const fees = await this.fetchImpl(`${c.attestationApi}/v2/burn/USDC/fees/${d.domain}/${c.domain}`)
+            .then(async (r) => JSON.parse(await r.text()) as { finalityThreshold: number; minimumFee: number }[])
+            .catch(() => null);
+          const fast = Array.isArray(fees) ? fees.find((f) => f.finalityThreshold === CCTP_FINALITY.fast) : undefined;
+          return { ...d, fastFeeBps: typeof fast?.minimumFee === "number" ? fast.minimumFee : null };
+        }),
+      );
       return {
         domain: c.domain,
         tokenMessengerMinter: c.tokenMessengerMinter,
@@ -1549,7 +1560,7 @@ export class LiveService implements ApiService {
         cctpForwarder: c.cctpForwarder,
         cctpForwarderBytes32: contractToBytes32Hex(c.cctpForwarder),
         attestationApi: c.attestationApi,
-        sourceDomains: CCTP_SOURCE_DOMAINS,
+        sourceDomains,
         live,
         note: "Burn with depositForBurnWithHook: destinationDomain 27, mintRecipient and destinationCaller = CctpForwarder bytes32, hookData = forwardRecipient (your C... passkey account). The forwarder cannot pay a W... invoice address directly, so the USDC lands in your passkey account and one passkey tap pays the invoice.",
       };
@@ -1611,7 +1622,7 @@ export class LiveService implements ApiService {
     }
     const r = await this.relay(c.cctpForwarder, "mint_and_forward", args);
     this.stateCache = null;
-    return { forwardRecipient: recipient, amountStroops: cctpAmountToStellarStroops(m.body.amount).toString(), txHash: r.hash, tx: txInfo(r) };
+    return { forwardRecipient: recipient, amountStroops: cctpAmountToStellarStroops(BigInt(m.body.amount) - BigInt(m.body.feeExecuted)).toString(), txHash: r.hash, tx: txInfo(r) };
   }
 
   async refund(id: number, execute: boolean, cancelCode?: string) {

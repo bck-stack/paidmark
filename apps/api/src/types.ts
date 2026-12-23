@@ -1,4 +1,5 @@
 import type {
+  CctpSourceChain,
   CanonicalReceipt,
   HeartbeatRun,
   Deployment,
@@ -433,7 +434,8 @@ export interface CctpConfigInfo {
   cctpForwarder: string;
   cctpForwarderBytes32: string;
   attestationApi: string;
-  sourceDomains: { domain: number; name: string }[];
+  /** Chains a payer can burn USDC on, with Circle's current fast-transfer fee. */
+  sourceDomains: (CctpSourceChain & { fastFeeBps: number | null })[];
   live: { localDomain: number | null; messengerPaused: boolean | null; forwarderMessenger: string | null; forwarderTransmitter: string | null; reachable: boolean; error: string | null };
   note: string;
 }

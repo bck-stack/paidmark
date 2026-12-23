@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -5,8 +6,11 @@ import {
   buildCctpForwarderHookData,
   cctpAmountToStellarStroops,
   cctpAttestationUrl,
+  cctpBurnAmounts,
   cctpBurnToStellarParams,
   contractToBytes32Hex,
+  encodeBurnToStellar,
+  encodeUsdcApprove,
   parseCctpForwarderHookData,
   parseCctpMessage,
 } from "../src/index.js";
@@ -41,6 +45,28 @@ describe("Circle CCTP to a Stellar passkey account", () => {
     expect(p.forwardRecipientBytes32).toBe(contractToBytes32Hex(PASSKEY));
     expect(cctpAmountToStellarStroops("123456")).toBe(1_234_560n);
     expect(cctpAttestationUrl(6, "ab".repeat(32))).toBe(`https://iris-api-sandbox.circle.com/v2/messages/6?transactionHash=0x${"ab".repeat(32)}`);
+  });
+
+  it("encodes the wallet calls exactly like ethers does", () => {
+    // Vectors from ethers.Interface.encodeFunctionData for the same arguments.
+    const burn = encodeBurnToStellar({
+      amount6: 1_000_391n,
+      maxFee6: 157n,
+      usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      forwardRecipient: "CB6YPYFNLSQLRHI2TRVFTCJYCGT4NHRJ5NXMIYQ562Q4SQEGJPBVTE7Z",
+    });
+    expect(burn).toHaveLength(778);
+    expect(createHash("sha256").update(Buffer.from(burn.slice(2), "hex")).digest("hex")).toBe("3d9aa48540eb57d7d1f5b6231f01b36312c9f64b095c6ef2025ba7a15d6838a0");
+    expect(encodeUsdcApprove(1_000_391n)).toBe(`0x095ea7b30000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa${(1_000_391).toString(16).padStart(64, "0")}`);
+  });
+
+  it("burns enough to cover the amount due after Circle's fee", () => {
+    for (const [due, bps] of [[10_000_000n, 1.3], [230_000_001n, 1], [1n, 14], [5_000_000_000n, 0]] as const) {
+      const { amount6, maxFee6 } = cctpBurnAmounts(due, bps);
+      const circleFee6 = BigInt(Math.ceil((Number(amount6) * bps) / 10_000));
+      expect(circleFee6).toBeLessThanOrEqual(maxFee6);
+      expect(cctpAmountToStellarStroops(amount6 - circleFee6)).toBeGreaterThanOrEqual(due);
+    }
   });
 
   it("parses a CCTP V2 burn message with Stellar address fields", () => {

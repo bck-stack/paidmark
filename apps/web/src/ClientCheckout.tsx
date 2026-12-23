@@ -48,6 +48,8 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
   const [payMode, setPayMode] = useState<"passkey" | "external">("passkey");
   const [lastReconcile, setLastReconcile] = useState<ReconcileResult | null>(null);
+  const [arrived, setArrived] = useState(false);
+  const onArrived = useCallback(() => setArrived(true), []);
 
   const load = useCallback(async () => {
     try {
@@ -415,7 +417,20 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
               </p>
             </div>
           )}
-          {inv.status === "Draft" && <CctpPanel account={wallet?.meta.accountAddress ?? null} />}
+          {isDraft && inv.pay_symbol === "USDC" && (
+            <>
+              {arrived && canWalletPay && (
+                <div className="rounded-lg border border-forest/30 bg-forest-wash p-3 text-[13px]" data-testid="arrived-pay">
+                  <p className="font-semibold text-forest">Your USDC is here. One tap pays the invoice.</p>
+                  <Button className="mt-2" variant="forest" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="arrived-pay-button">
+                    Pay invoice #{inv.id} now
+                  </Button>
+                </div>
+              )}
+              {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
+              <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={((BigInt(dueStroops || "0") * 101n) / 100n).toString()} onArrived={onArrived} />
+            </>
+          )}
           {RECEIPT_STATUSES.has(inv.status) && (
             <div className="flex flex-wrap gap-2" data-testid="checkout-share-receipt">
               <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />

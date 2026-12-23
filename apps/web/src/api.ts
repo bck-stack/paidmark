@@ -514,7 +514,7 @@ export interface CctpConfig {
   messageTransmitter: string;
   cctpForwarder: string;
   cctpForwarderBytes32: string;
-  sourceDomains: { domain: number; name: string }[];
+  sourceDomains: { domain: number; name: string; fastFeeBps: number | null }[];
   live: { localDomain: number | null; messengerPaused: boolean | null; reachable: boolean; error: string | null };
   note: string;
 }

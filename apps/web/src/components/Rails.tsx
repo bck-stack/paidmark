@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  CCTP_SOURCE_DOMAINS,
   CCTP_STELLAR_TESTNET,
   cctpBurnToStellarParams,
   contractToBytes32Hex,
@@ -13,6 +14,7 @@ import {
 import { api, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
+import { CrossChainPay } from "./CrossChainPay";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, TxLink, inputClass } from "./ui";
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -206,7 +208,7 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
  * testnet, then Circle's attestation lets the CctpForwarder mint it on
  * Stellar to the `C...` account; one passkey tap then pays the invoice.
  */
-export function CctpPanel({ account }: { account: string | null }) {
+export function CctpPanel({ account, dueStroops, onArrived }: { account: string | null; dueStroops?: string; onArrived?: () => void }) {
   const { mode } = useMode();
   const [cfg, setCfg] = useState<CctpConfig | null>(null);
   const [domain, setDomain] = useState(6);
@@ -250,7 +252,7 @@ export function CctpPanel({ account }: { account: string | null }) {
   return (
     <Card>
       <CardHeader
-        title="Pay from Ethereum / Base / Arbitrum USDC (Circle CCTP -> Passkey Account)"
+        title={mode === "plain" ? "Pay with USDC from another chain" : "Pay from Ethereum / Base / Arbitrum USDC (Circle CCTP -> Passkey Account)"}
         subtitle={
           mode === "plain"
             ? "Have USDC on another chain? Circle moves it to your Waybill account on Stellar; then one FaceID tap pays the invoice."
@@ -259,6 +261,10 @@ export function CctpPanel({ account }: { account: string | null }) {
         right={<Badge tone={cfg?.live.reachable ? "forest" : "muted"}>{cfg ? (cfg.live.reachable ? "Domain 27 live" : "Checking") : "Connecting"}</Badge>}
       />
       <div className="space-y-3 p-5 text-[13px]" data-testid="cctp-panel">
+        {account && <CrossChainPay account={account} dueStroops={dueStroops} config={cfg} onArrived={onArrived} />}
+        <details open={!account}>
+          <summary className="cursor-pointer text-[12px] font-semibold text-ink-faint">Manual steps and burn parameters</summary>
+          <div className="mt-3 space-y-3">
         <p className="text-ink-soft">
           Circle's forwarder pays a C... or G... address, not a W... invoice address, so the USDC lands in your passkey account first. Pay the W... invoice
           from there with one tap.
@@ -278,7 +284,7 @@ export function CctpPanel({ account }: { account: string | null }) {
           <label className="text-[12px] font-semibold text-ink-faint">
             Source chain
             <select className={`${inputClass} mt-1`} value={domain} onChange={(e) => setDomain(Number(e.target.value))} data-testid="cctp-domain">
-              {(cfg?.sourceDomains ?? [{ domain: 6, name: "Base Sepolia" }]).map((d) => (
+              {(cfg?.sourceDomains ?? CCTP_SOURCE_DOMAINS).map((d) => (
                 <option key={d.domain} value={d.domain}>
                   {d.name} (domain {d.domain})
                 </option>
@@ -316,6 +322,8 @@ export function CctpPanel({ account }: { account: string | null }) {
             <AddressLink address={cfg.cctpForwarder} />
           </p>
         )}
+          </div>
+        </details>
         <ErrorNote error={error} />
       </div>
     </Card>

@@ -32,14 +32,29 @@ export const CCTP_STELLAR_TESTNET = {
   attestationApi: "https://iris-api-sandbox.circle.com",
 } as const;
 
-/** CCTP testnet source domains a payer can burn USDC on. */
-export const CCTP_SOURCE_DOMAINS: { domain: number; name: string }[] = [
-  { domain: 0, name: "Ethereum Sepolia" },
-  { domain: 3, name: "Arbitrum Sepolia" },
-  { domain: 6, name: "Base Sepolia" },
-  { domain: 2, name: "OP Sepolia" },
-  { domain: 7, name: "Polygon PoS Amoy" },
-  { domain: 1, name: "Avalanche Fuji" },
+export interface CctpSourceChain {
+  /** CCTP domain. */
+  domain: number;
+  name: string;
+  chainId: number;
+  /** Circle's USDC on this testnet (6 decimals). */
+  usdc: `0x${string}`;
+  rpcUrl: string;
+  explorer: string;
+  gasSymbol: string;
+}
+
+/** Circle's TokenMessengerV2, at the same address on every EVM testnet. */
+export const CCTP_EVM_TOKEN_MESSENGER = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA" as const;
+
+/** CCTP testnet source chains a payer can burn USDC on. */
+export const CCTP_SOURCE_DOMAINS: CctpSourceChain[] = [
+  { domain: 6, name: "Base Sepolia", chainId: 84532, usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", rpcUrl: "https://sepolia.base.org", explorer: "https://sepolia.basescan.org", gasSymbol: "ETH" },
+  { domain: 0, name: "Ethereum Sepolia", chainId: 11155111, usdc: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com", explorer: "https://sepolia.etherscan.io", gasSymbol: "ETH" },
+  { domain: 3, name: "Arbitrum Sepolia", chainId: 421614, usdc: "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d", rpcUrl: "https://sepolia-rollup.arbitrum.io/rpc", explorer: "https://sepolia.arbiscan.io", gasSymbol: "ETH" },
+  { domain: 2, name: "OP Sepolia", chainId: 11155420, usdc: "0x5fd84259d66Cd46123540766Be93DFE6D43130D7", rpcUrl: "https://sepolia.optimism.io", explorer: "https://sepolia-optimism.etherscan.io", gasSymbol: "ETH" },
+  { domain: 7, name: "Polygon PoS Amoy", chainId: 80002, usdc: "0x41E94Eb019C0762f9Bfcf9Fb1E58725BfB0e7582", rpcUrl: "https://polygon-amoy-bor-rpc.publicnode.com", explorer: "https://amoy.polygonscan.com", gasSymbol: "POL" },
+  { domain: 1, name: "Avalanche Fuji", chainId: 43113, usdc: "0x5425890298aed601595a70AB815c96711a31Bc65", rpcUrl: "https://api.avax-test.network/ext/bc/C/rpc", explorer: "https://testnet.snowtrace.io", gasSymbol: "AVAX" },
 ];
 
 /** Minimum finality thresholds of CCTP V2 (`minFinalityThreshold`). */
@@ -122,6 +137,49 @@ export function cctpBurnToStellarParams(
     forwardRecipient,
     cctpForwarder: forwarder,
   };
+}
+
+const word = (v: bigint): string => {
+  if (v < 0n || v >= 1n << 256n) throw new Error("value does not fit in 32 bytes");
+  return v.toString(16).padStart(64, "0");
+};
+
+/** Calldata of `USDC.approve(TokenMessengerV2, amount)`. */
+export function encodeUsdcApprove(amount6: bigint, spender: string = CCTP_EVM_TOKEN_MESSENGER): `0x${string}` {
+  return `0x095ea7b3${word(BigInt(spender))}${word(amount6)}`;
+}
+
+/**
+ * Calldata of `TokenMessengerV2.depositForBurnWithHook` for a burn that ends
+ * in `forwardRecipient`'s account on Stellar.
+ */
+export function encodeBurnToStellar(p: { amount6: bigint; maxFee6: bigint; usdc: string; forwardRecipient: string; minFinalityThreshold?: number }): `0x${string}` {
+  const b = cctpBurnToStellarParams(p.forwardRecipient);
+  const hook = b.hookData.slice(2);
+  return `0x779b432d${[
+    word(p.amount6),
+    word(BigInt(b.destinationDomain)),
+    word(BigInt(b.mintRecipient)),
+    word(BigInt(p.usdc)),
+    word(BigInt(b.destinationCaller)),
+    word(p.maxFee6),
+    word(BigInt(p.minFinalityThreshold ?? CCTP_FINALITY.fast)),
+    word(256n),
+    word(BigInt(hook.length / 2)),
+    hook.padEnd(Math.ceil(hook.length / 64) * 64, "0"),
+  ].join("")}`;
+}
+
+/**
+ * USDC (6 decimals) to burn so that at least `dueStroops` arrive on Stellar
+ * after Circle's fast-transfer fee, and the highest fee the burn allows.
+ */
+export function cctpBurnAmounts(dueStroops: bigint, fastFeeBps: number): { amount6: bigint; maxFee6: bigint } {
+  const due6 = (dueStroops + 9n) / 10n;
+  // Circle quotes fractions of a basis point (for example 1.3); leave a fifth of headroom.
+  const milliBps = BigInt(Math.ceil(fastFeeBps * 1200));
+  const amount6 = (due6 * 10_000_000n) / (10_000_000n - milliBps) + 1n;
+  return { amount6, maxFee6: (amount6 * milliBps) / 10_000_000n + 1n };
 }
 
 /** USDC amount: CCTP messages use 6 decimals, Stellar USDC uses 7 (the mint scales by 10). */
