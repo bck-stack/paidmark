@@ -16,7 +16,7 @@
  *   refunds, dispute resolution),
  * - WAYBILL_GUARDIAN_SECRET: the CAP-71 demo recovery guardian
  *   (`rotate_passkey` only).
- * The sponsor, relayer channel and external payer keys are reused from an
+ * The sponsor, relayer channel, external payer and demo payer keys are reused from an
  * existing .env; the arbiter and guardian keys are generated once and kept.
  *
  * waybill-fx-guard reads four oracles: the Reflector crypto feed (XLM,
@@ -54,6 +54,7 @@ import {
   bytesToHex,
   buildWebAuthnSigScVal,
   hexToBytes,
+  importSoftwarePasskey,
   rpIdHash,
   scv,
   signWithSoftwarePasskey,
@@ -367,7 +368,13 @@ async function main() {
   });
 
   /* -------- Tx 2 / 3: passkey smart accounts via factory (fee-bumped) -------- */
-  const payerKey = await createSoftwarePasskey(DEMO_RP_ID);
+  // The demo payer key survives a redeploy, so a running server only needs the
+  // new account address, which it reads from deployments/testnet.json.
+  const storedPayerKey = envFile.get("WAYBILL_DEMO_PAYER_PASSKEY");
+  const payerKey = storedPayerKey
+    ? await importSoftwarePasskey(JSON.parse(Buffer.from(storedPayerKey, "base64").toString("utf8")))
+    : await createSoftwarePasskey(DEMO_RP_ID);
+  if (payerKey.rpId !== DEMO_RP_ID) throw new Error(`the demo payer passkey in .env is for ${payerKey.rpId}, not ${DEMO_RP_ID}`);
   const contractorKey = await createSoftwarePasskey(DEMO_RP_ID);
   const pinnedRpIdHash = await rpIdHash(DEMO_RP_ID);
   const deployAccount = (pk) =>
