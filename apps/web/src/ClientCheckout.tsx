@@ -11,6 +11,7 @@ import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { CctpPanel } from "./components/Rails";
 import { createPasskeyAccount } from "./passkeyAccount";
+import { isTelegramMiniApp } from "./telegramWebApp";
 import { payInvoice } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
@@ -299,13 +300,15 @@ export function ClientCheckout({
                   {canCreatePasskey && demoPayable && (
                     <div className="w-full" data-testid="new-passkey-pay">
                       <Button variant="cobalt" className="w-full rounded-xl py-3.5 text-[16px]" onClick={payNewPasskey} busy={step !== null} disabled={busy !== null || !withinGuard} testId="checkout-pay-new-passkey">
-                        {biometric ? "Pay with Face ID or Fingerprint" : "Pay with a New Passkey in This Browser"}
+                        {biometric ? "Pay with Face ID or Fingerprint" : isTelegramMiniApp() ? "Pay with a New Passkey in Telegram" : "Pay with a New Passkey in This Browser"}
                       </Button>
                       <p className="mt-1.5 text-[12px] text-ink-faint" aria-live="polite" data-testid="new-passkey-note">
                         {step ??
                           (biometric
                             ? "No app, no seed phrase, no fee. Your device asks twice: once to open your account, once to pay. On Testnet the account starts with test money."
-                            : "This device offers no face or fingerprint check, so the key is kept in this browser. No fee; on Testnet the account starts with test money.")}
+                            : isTelegramMiniApp()
+                              ? "Telegram does not let a page ask for a face or fingerprint, so the key is kept here. Open this invoice in your browser to pay with Face ID. No fee; on Testnet the account starts with test money."
+                              : "This device offers no face or fingerprint check, so the key is kept in this browser. No fee; on Testnet the account starts with test money.")}
                       </p>
                     </div>
                   )}

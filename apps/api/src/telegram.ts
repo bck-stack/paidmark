@@ -199,8 +199,8 @@ const QUICK_ROW: ButtonSpec[] = [
   callback("Live Stats", "cb:stats"),
 ];
 const START_BUTTONS: ButtonSpec[][] = [
-  [OPEN_APP],
-  [webApp("Pay Demo Invoice #1003", "/?invoice=1003&tg=1"), webApp("Verify Receipt #1001", "/?receipt=1001&tg=1")],
+  [webApp("Pay an Invoice as the Client", "/?tg=1")],
+  [webApp("Bill a Client", "/?tab=invoice&tg=1"), webApp("See a Receipt", "/?receipt=1001&tg=1")],
   QUICK_ROW,
 ];
 const HELP_BUTTONS: ButtonSpec[][] = [[OPEN_APP], QUICK_ROW, [callback("Proofs", "cb:proofs")]];
@@ -247,13 +247,13 @@ export const HELP_TEXT = [
 
 export const START_TEXT = [
   "<b>Waybill</b>",
-  "Bill clients in EUR or USD and get paid in XLM or USDC on Stellar Testnet.",
-  "Each invoice has its own <code>W...</code> address: no memo, and 0 XLM in fees for the payer.",
-  "Funds wait in milestone escrow at a locked Reflector FX rate and settle in about 5 seconds.",
+  "Bill in euros. Get paid in USDC.",
   "",
-  ...COMMAND_LINES,
+  "Send one link. Your client pays without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
   "",
-  "This bot is read-only. Payments open in the Waybill App.",
+  "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
+  "",
+  "Or ask here: /quote 250 EUR USDC, /invoice 1010, /stats, /proofs, /help",
 ].join("\n");
 
 const QUOTE_USAGE = "Usage: /quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC]\nExample: /quote 250 EUR XLM";

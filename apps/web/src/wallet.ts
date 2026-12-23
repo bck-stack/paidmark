@@ -11,13 +11,14 @@ import {
   bytesToHex,
   createBrowserPasskey,
   hexToBytes,
-  isBrowserPasskeyAvailable,
+  isBrowserPasskeyAvailable as deviceHasPasskeys,
   randomBytes,
   signWithBrowserPasskey,
   signWithSoftwarePasskey,
   type SoftwarePasskey,
   type WebAuthnSigData,
 } from "@waybill/sdk/browser";
+import { isTelegramMiniApp } from "./telegramWebApp";
 
 export interface WalletMeta {
   kind: "browser" | "software";
@@ -85,7 +86,14 @@ export async function forgetWallet(): Promise<void> {
   await tx("readwrite", (s) => s.delete(KEY));
 }
 
-export { isBrowserPasskeyAvailable };
+/**
+ * True when this page may ask the device for a face, fingerprint or Windows Hello check. Telegram
+ * opens Mini Apps in a frame or web view without the WebAuthn permission, where every request
+ * fails with `NotAllowedError`, so there the browser key is offered instead.
+ */
+export async function isBrowserPasskeyAvailable(): Promise<boolean> {
+  return !isTelegramMiniApp() && (await deviceHasPasskeys());
+}
 
 export interface NewPasskey {
   kind: "browser" | "software";

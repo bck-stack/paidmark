@@ -197,7 +197,7 @@ In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer 
 
 ## Using the app
 
-The first screen is an invoice as the client sees it: **Pay it as your client** writes a 2 EUR invoice to Testnet and opens its checkout, where one more press pays it with a face or fingerprint. **Bill a client of your own** jumps to the invoice form.
+The first screen is an invoice as the client sees it: **Pay it as your client** writes a 2 EUR invoice to Testnet and opens its checkout, where one more press pays it with a face or fingerprint. **Bill a client of your own** jumps to the invoice form. Inside Telegram, which does not let a page ask for a face or fingerprint, the payment is signed with a key kept in the app instead.
 
 The header carries the **Plain | Technical** toggle (persisted, mirrored in `?mode=plain|technical`) and a **Live Stats** link; live rates, the Telegram bot and the network state are in the footer. Below 768 px the header keeps the name and the toggle and the 4 tabs become a 2 x 2 grid. No page scrolls sideways at 390 or 1440 px.
 

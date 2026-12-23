@@ -69,6 +69,12 @@ export function App() {
     showTab("escrow");
   };
 
+  // A `?tab=` link means that section, which sits below the first screen.
+  const tabLinked = new URLSearchParams(window.location.search).has("tab");
+  useEffect(() => {
+    if (tabLinked) document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView();
+  }, [tabLinked]);
+
   // Standalone views: `/?view=stats`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
   const search = window.location.search;
   if (new URLSearchParams(search).get("view") === "stats") return <StatsView />;

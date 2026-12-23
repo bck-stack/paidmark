@@ -215,10 +215,10 @@ describe("telegram inline keyboards", () => {
     const { buttons } = await card("/start");
     expect(inlineKeyboard(buttons, ORIGIN)).toEqual({
       inline_keyboard: [
-        [{ text: "Open Waybill App", web_app: { url: `${ORIGIN}/?tg=1` } }],
+        [{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }],
         [
-          { text: "Pay Demo Invoice #1003", web_app: { url: `${ORIGIN}/?invoice=1003&tg=1` } },
-          { text: "Verify Receipt #1001", web_app: { url: `${ORIGIN}/?receipt=1001&tg=1` } },
+          { text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } },
+          { text: "See a Receipt", web_app: { url: `${ORIGIN}/?receipt=1001&tg=1` } },
         ],
         [
           { text: "250 EUR -> XLM", callback_data: "cb:quote:250:EUR:XLM" },
@@ -306,7 +306,7 @@ describe("telegram commands", () => {
   it("/start shows the value prop and every command", async () => {
     expect(await reply("/start")).toBe(START_TEXT);
     expect(START_TEXT.startsWith("<b>Waybill</b>\n")).toBe(true);
-    for (const c of ["/quote", "/invoice", "/stats", "/proofs", "/help", "read-only"]) expect(START_TEXT).toContain(c);
+    for (const c of ["/quote", "/invoice", "/stats", "/proofs", "/help", "test money"]) expect(START_TEXT).toContain(c);
     expect(calls).toHaveLength(0);
   });
 
@@ -511,8 +511,8 @@ describe("POST /api/telegram/webhook", () => {
   it("binds web_app buttons to the forwarded https origin", async () => {
     const j = await (await hook(bases.open!, update("/start"), undefined, HTTPS)).json();
     expect(j.miniAppButtons).toBe(true);
-    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open Waybill App", web_app: { url: `${ORIGIN}/?tg=1` } }]);
-    expect(j.replyMarkup.inline_keyboard[1][0]).toEqual({ text: "Pay Demo Invoice #1003", web_app: { url: `${ORIGIN}/?invoice=1003&tg=1` } });
+    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }]);
+    expect(j.replyMarkup.inline_keyboard[1][0]).toEqual({ text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } });
   });
 
   it("prefers options.publicOrigin over the request origin", async () => {
