@@ -10,7 +10,7 @@
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/8129134e67a7b024c1b10b9d4982049a3e56464532b6581d5c3f5c8bf66dd9bd) and [approves](https://stellar.expert/explorer/testnet/tx/cdbad4471b0b8c2c99d3731bf28b25a5dc3c2053fdcd62f92bda317353712289).</em></p>
 
-**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1010) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/waybill_pay_bot) · [Technical reference](docs/TECHNICAL.md)
+**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1009) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/waybill_pay_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try it in one minute
 
@@ -19,7 +19,8 @@ No wallet, no sign-up, no install. Everything uses test money.
 1. Open the [live app](https://paidmark.onrender.com) and press **Pay it as your client**. A 2 EUR invoice is written to Stellar and its checkout opens.
 2. Press **Pay with Face ID or Fingerprint**. Your device asks twice: once to open the account, once to pay. No device check at hand? **Pay Gaslessly on Testnet (Demo Payer)** does the same with a demo key.
 3. Press **Approve & Release**. The first milestone goes to the contractor, the tax account and the studio in one transaction, and you get a receipt anyone can verify.
-4. Now be the seller: **Bill a client of your own** makes an invoice, a QR code and a link.
+4. Try to break it. On the same page, take **the studio's server** offline and approve the next milestone. The money still goes out, the server hears about it when it is back, and only then does it hand over the file.
+5. Now be the seller: **Bill a client of your own** makes an invoice, a QR code and a link.
 
 ## The problem
 
@@ -55,10 +56,21 @@ The Trustless Work column follows its public docs as read on 23 December 2026.
 - **For the contractor.** A client who goes silent does not block the payout: after delivery and a 7-day review window the contractor can claim it.
 - **For both.** The euro amount is fixed, the exchange rate is read from Reflector and compared with Chainlink and RedStone, and a payment outside the agreed drift is refused.
 - **Sent from any wallet.** A plain transfer without a memo still finds its invoice. Too little, or too late, and it goes back in full.
+- **Your server can be down.** Give an invoice your `https` address and every step of it arrives there as a signed message. The queue is Stellar itself: after an outage on either side the missed events are read again from the contract and delivered in order.
+- **The books can be checked.** `pnpm paidmark audit` recomputes every invoice from its receipts and compares the sum with the money the contract holds. **Check the books** in tab 4 does the same.
+
+### Connect your own server
+
+```bash
+node examples/create-invoice.mjs https://your-studio.example/webhooks   # prints the pay link and the signing secret
+SIGNING_SECRET=whsec_... node examples/webhook-receiver.mjs              # hands over a file for each paid milestone
+```
+
+Both are short files without dependencies, and the test suite runs them against the API. Message format, retries and limits: [webhooks](docs/TECHNICAL.md#webhooks).
 
 **What is live and what is a demo convenience.** Every contract call, FX quote, passkey check and settlement described here runs live on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`; nothing is deployed on Mainnet. One part is a convenience for visitors: the one-click showcase demo payer signs with a server-held Testnet software P-256 key, so anyone without a biometric device can try gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey (FaceID, TouchID, Windows Hello, or a non-extractable WebCrypto key) that you control.
 
-Main contracts on Stellar Testnet: escrow [`CDZCCJ...MUPT`](https://stellar.expert/explorer/testnet/contract/CDZCCJSM3YD4TUAR3OH55CLHGLBSWLK4WYVFVNOLXC3QP33WMLDZMUPT), passkey account factory [`CBBPFR...FQWO`](https://stellar.expert/explorer/testnet/contract/CBBPFRH57AAUKZ6BR5BK6YIHCF25ND4NXT4BOMXF4YBW6H4K5MCUFQWO), exchange-rate guard [`CCEFZQ...HMSB`](https://stellar.expert/explorer/testnet/contract/CCEFZQZMA7TMU54VOIX2O6J2OZE3WWQXLREZPUBDE34YMIUIQNWSHMSB). Selected transactions: [USDC invoice paid with a passkey](https://stellar.expert/explorer/testnet/tx/c45f8f059bd91d72be0fa48a944394b30a09fb9ed6698ac28e061b4f618093d7), [milestone released and split](https://stellar.expert/explorer/testnet/tx/549fddfd968a5b24b9a130bb65464f65c15ec9e6b545d98d92e706d2ed028486), [lost passkey replaced](https://stellar.expert/explorer/testnet/tx/bce4b4acf56ab9d39e9ca0d546f99fa5fca087de01f42e94750aceecee39f98d), [plain transfer locked into its invoice](https://stellar.expert/explorer/testnet/tx/c0ae55c8ac6d498faf030482c679c9889d9f4dd87bb0ebdf7c63c1cfd97479d5), [late transfer returned](https://stellar.expert/explorer/testnet/tx/c8d64552a213131bfbd17c17011f06366ed7881eeaa5860358c4e7bde3009078). All contracts and the 20 proofs: [evidence](docs/TECHNICAL.md#live-testnet-deployment).
+Main contracts on Stellar Testnet: escrow [`CDM5B6...BQY2`](https://stellar.expert/explorer/testnet/contract/CDM5B6GA7UEOCC35ISRDQC5R422ZTT7BUUICGLOTPUW24OPZ4VXVBQY2), passkey account factory [`CBJN5K...7WNW`](https://stellar.expert/explorer/testnet/contract/CBJN5K62CFP2PWQKCJEZLW3UWFLVS3ZITHV5D6VQ3YLHJDVIJUEX7WNW), exchange-rate guard [`CDXULX...XQ3A`](https://stellar.expert/explorer/testnet/contract/CDXULXYM4R6NWH7NZOP5CPCEMHFZUYT4WU5TQUSAWZJRC6NTC75XXQ3A). Selected transactions: [USDC invoice paid with a passkey](https://stellar.expert/explorer/testnet/tx/37c2225db9845fe7b2daeacecb59b524a13d9a98cea19363c5ce76b3e2cb88c4), [milestone released and split](https://stellar.expert/explorer/testnet/tx/c456cd4ecd13055e2a8ce7a8b8e8708116b039306ac9e581612209bee0dac493), [lost passkey replaced](https://stellar.expert/explorer/testnet/tx/7ad20c388f9407f94019485754adf56c83e4519a885ba2a24d67317d64f65431), [plain transfer locked into its invoice](https://stellar.expert/explorer/testnet/tx/3a70625c834b08ab767c138e74db4d077b64e28f6f807a5ee69c4be118362351), [late transfer returned](https://stellar.expert/explorer/testnet/tx/c229d77608086eb365ab9f28963806bf8707fee690510992851a5ad2b87916d9). All contracts and the 20 proofs: [evidence](docs/TECHNICAL.md#live-testnet-deployment).
 
 ## How to run
 
@@ -72,7 +84,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 `pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
 
-Tests: `pnpm test` (493 TypeScript), `cargo test --workspace` (158 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (542 TypeScript), `cargo test --workspace` (158 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 
@@ -89,6 +101,7 @@ Tests: `pnpm test` (493 TypeScript), `cargo test --workspace` (158 Rust), `pnpm 
 | Disputes | 7-day review window; arbiter decides within a 14-day on-chain timeout | No independent arbitration service; a silent arbiter means the payer side wins by default (refund after expiry) |
 | Smoke test | `pnpm smoke` needs no secrets: 42 passed, 0 failed, 1 skipped | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
 | External wallets | The deposit address is a `C...` contract address, paid with a plain token transfer; exercised with the `stellar` CLI, `@stellar/stellar-sdk` 17.5 and a server-held Testnet wallet (USDC and XLM, up to 50 EUR / 55 USD). Freighter (Varial) payers sign the deposit and each approval; exercised on Testnet with a classic account that answers over the extension's message protocol | Not tried from an exchange: a sender that only supports classic `G...` payments cannot pay a contract address. Refunds go to the account the payer named, not to the sending account |
+| Webhooks | At least once, in order per invoice, retried for 72 hours, for `https` addresses on the public internet | If the API itself is down for more than the 7 days that Testnet RPC keeps, events of that time cannot be read again; the invoice itself always can |
 | Biometric passkeys | Real WebAuthn; needs `localhost` or an https domain as relying party | IP-address origins (such as 127.0.0.1) cannot use platform passkeys, so the app offers the instant P-256 key there |
 
 ## Links and documentation
@@ -96,7 +109,7 @@ Tests: `pnpm test` (493 TypeScript), `cargo test --workspace` (158 Rust), `pnpm 
 | What | Link |
 | --- | --- |
 | Live App | https://paidmark.onrender.com |
-| Live Client Checkout, USDC showcase (#1010) | https://paidmark.onrender.com/?invoice=1010 |
+| Live Client Checkout, USDC showcase (#1009) | https://paidmark.onrender.com/?invoice=1009 |
 | Live Client Checkout, XLM showcase (#1003) | https://paidmark.onrender.com/?invoice=1003 |
 | Live Stats & SHA-256 Heartbeat | https://paidmark.onrender.com/?view=stats |
 | Offline Recovery HTML | https://paidmark.onrender.com/recovery |

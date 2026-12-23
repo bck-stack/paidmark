@@ -203,6 +203,19 @@ describe("webhook delivery", () => {
     engine.close();
   });
 
+  it("reports a milestone approved a month later; only a visitor's demo invoice is let go after a week", async () => {
+    for (const [url, expected] of [[URL_A, 1], [DEMO_STUDIO, 0]] as const) {
+      const b = bench();
+      await subscribe(b, url);
+      b.engine.close();
+      await b.engine.tick();
+      b.clock.now += 30 * 24 * 3_600_000;
+      b.ledger.push(event(500_000, "milestone_released", { milestone_index: 0 }));
+      await b.engine.tick();
+      expect(b.sent.length).toBe(expected);
+    }
+  });
+
   it("warns only when the ledger cannot be read three times in a row", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const engine = new DeliveryEngine({ store: new MemoryStore(), key: KEY, log: () => undefined, readEvents: async () => Promise.reject(new Error("rpc down")) });

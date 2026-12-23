@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32v1-none
           components: rustfmt, clippy
@@ -31,6 +31,18 @@ jobs:
           rustc --version
           stellar contract build
           sha256sum target/wasm32v1-none/release/*.wasm
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: The code on the ledger is the code in this repository
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @paidmark/sdk --filter @paidmark/cli build
+          pnpm paidmark verify-deployment --wasm-dir target/wasm32v1-none/release
 
   typescript:
     runs-on: ubuntu-latest

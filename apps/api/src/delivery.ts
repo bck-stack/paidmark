@@ -24,8 +24,8 @@ export const DEMO_STUDIO = "demo-studio";
 export const RETRY_MS = [5_000, 15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000] as const;
 export const DEMO_RETRY_MS = [3_000, 5_000, 8_000, 10_000] as const;
 export const GIVE_UP_AFTER_MS = 72 * 3_600_000;
-/** The RPC serves about seven days of events; an invoice older than that is not scanned any more. */
-export const WATCH_MS = 7 * 24 * 3_600_000;
+/** Demo invoices are left behind by visitors, so they are watched for a week. A studio's own invoice is watched until it is closed. */
+export const DEMO_WATCH_MS = 7 * 24 * 3_600_000;
 const SEND_TIMEOUT_MS = 8_000;
 /** RPC nodes behind one address are a few ledgers apart, so every scan starts a little before the last one ended. */
 const SCAN_OVERLAP_LEDGERS = 6;
@@ -365,7 +365,7 @@ export class DeliveryEngine {
   }
 
   private watched(s: Subscription): boolean {
-    return !s.closed && this.now() - s.createdAt < WATCH_MS;
+    return !s.closed && (s.url !== DEMO_STUDIO || this.now() - s.createdAt < DEMO_WATCH_MS);
   }
 
   private async scan(): Promise<void> {

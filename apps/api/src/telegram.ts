@@ -253,7 +253,7 @@ export const START_TEXT = [
   "",
   "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
   "",
-  "Or ask here: /quote 250 EUR USDC, /invoice 1010, /stats, /proofs, /help",
+  "Or ask here: /quote 250 EUR USDC, /invoice 1003, /stats, /proofs, /help",
 ].join("\n");
 
 const QUOTE_USAGE = "Usage: /quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC]\nExample: /quote 250 EUR XLM";
