@@ -197,8 +197,8 @@ export async function verifyReceiptFingerprint(r: CanonicalReceipt, expectedHex:
 /* Live heartbeat runs and stats                                */
 /* ------------------------------------------------------------ */
 
-export const HEARTBEAT_VERSION = "waybill-heartbeat-v1";
-export const STATS_VERSION = "waybill-stats-v1";
+export const HEARTBEAT_VERSION = "waybill-heartbeat-v2";
+export const STATS_VERSION = "waybill-stats-v2";
 
 export interface HeartbeatCheck {
   id: string;
@@ -208,14 +208,21 @@ export interface HeartbeatCheck {
   ms: number;
 }
 
-/** Reflector prices read through `waybill-fx-guard.health`. */
+/**
+ * Oracle prices read through `waybill-fx-guard.health`: Reflector crypto
+ * XLM and USDC, the real EUR/USD rate of the Reflector fiat feed, and the
+ * RedStone second source for XLM and USDC (`"0"` when it has no price).
+ */
 export interface ReflectorSnapshot {
-  eurc_usd_e7: string;
+  eur_usd_e7: string;
   usdc_usd_e7: string;
   xlm_usd_e7: string;
   oldest_timestamp: string;
   usdc_depeg_healthy: boolean;
   stale: boolean;
+  redstone_xlm_usd_e7: string;
+  redstone_usdc_usd_e7: string;
+  diverged: boolean;
 }
 
 /** One read-only live Testnet verification run (0 XLM spent). */
@@ -254,11 +261,14 @@ export async function verifyHeartbeatRun(run: HeartbeatRun): Promise<boolean> {
 
 export function reflectorFingerprint(r: ReflectorSnapshot): Promise<string> {
   return fingerprintOf({
-    eurc_usd_e7: r.eurc_usd_e7,
+    eur_usd_e7: r.eur_usd_e7,
     usdc_usd_e7: r.usdc_usd_e7,
     xlm_usd_e7: r.xlm_usd_e7,
     oldest_timestamp: r.oldest_timestamp,
     usdc_depeg_healthy: r.usdc_depeg_healthy,
     stale: r.stale,
+    redstone_xlm_usd_e7: r.redstone_xlm_usd_e7,
+    redstone_usdc_usd_e7: r.redstone_usdc_usd_e7,
+    diverged: r.diverged,
   });
 }

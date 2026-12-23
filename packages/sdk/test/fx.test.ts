@@ -80,9 +80,10 @@ describe("FX math mirrors the contract", () => {
     expect(validateBps([2_000, 2_000, 2_000, 2_000, 1_000, 1_000])).not.toBeNull();
   });
 
-  it("maps currencies to Reflector tickers", () => {
-    expect(currencyToSymbol("EUR")).toBe("EURC");
+  it("maps currencies to oracle tickers (EUR is the real fiat EUR/USD rate)", () => {
+    expect(currencyToSymbol("EUR")).toBe("EUR");
     expect(currencyToSymbol("USD")).toBe("USDC");
+    expect(symbolToCurrency("EUR")).toBe("EUR");
     expect(symbolToCurrency("EURC")).toBe("EUR");
     expect(symbolToCurrency("XLM")).toBeNull();
   });
@@ -142,8 +143,10 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 32 codes, including FuturePriceTimestamp (#27) and the round-2 codes #28 to #32", () => {
-    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(32);
+  it("covers all 34 codes, including FuturePriceTimestamp (#27), #28 to #32 and the dual-oracle and refund codes #33 and #34", () => {
+    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(34);
+    expect(WAYBILL_ERRORS[33]?.name).toBe("OracleDivergence");
+    expect(WAYBILL_ERRORS[34]?.name).toBe("InsufficientUnallocated");
     expect(WAYBILL_ERRORS[27]?.name).toBe("FuturePriceTimestamp");
     expect(WAYBILL_ERRORS[28]?.name).toBe("TxAlreadyReconciled");
     expect(WAYBILL_ERRORS[29]?.name).toBe("MilestonePendingReview");

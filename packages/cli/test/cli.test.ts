@@ -27,13 +27,13 @@ function stubChain(calls: string[] = []): Chain {
       let value: unknown;
       switch (method) {
         case "health":
-          value = { xlm_usd_e7: "1105854", usdc_usd_e7: "9999025", eurc_usd_e7: "10694372", usdc_depeg_healthy: true, stale: false };
+          value = { xlm_usd_e7: "1105854", usdc_usd_e7: "9999025", eur_usd_e7: "10694372", usdc_depeg_healthy: true, stale: false, secondary_xlm_usd_e7: "1105000", secondary_usdc_usd_e7: "9998000", diverged: false, max_deviation_bps: 200 };
           break;
         case "get_stats":
           value = { total_invoices: 3, funded_invoices: 3, completed_invoices: 1, direct_reconciliations: 1, next_invoice_id: "1004" };
           break;
         case "quote_settlement":
-          expect(native[0]).toBe("EURC");
+          expect(native[0]).toBe("EUR");
           expect(native[2]).toBe("XLM");
           value = {
             pay_amount_stroops: "24176000000",
@@ -51,7 +51,7 @@ function stubChain(calls: string[] = []): Chain {
             reference: "Q4 Design Retainer",
             status: "Completed",
             invoice_amount_e7: "250000000",
-            invoice_currency: "EURC",
+            invoice_currency: "EUR",
             pay_symbol: "XLM",
             max_slippage_bps: 150,
             funded_amount: "2417600000",
@@ -111,12 +111,13 @@ describe("commands", () => {
     const calls: string[] = [];
     await cmdStatus(stubChain(calls), deployment, (l) => out.push(l));
     expect(out[0]).toContain("protocol 30");
-    expect(out[1]).toContain("EURC $1.0694");
-    expect(out[3]).toContain("3 invoices");
+    expect(out[1]).toContain("EUR/USD $1.0694");
+    expect(out.join("\n")).toContain("RedStone         XLM $0.1105");
+    expect(out[4]).toContain("3 invoices");
     expect(calls).toEqual([`${FX}.health`, `${ESCROW}.get_stats`]);
   });
 
-  it("quote sends EURC, i128 amount and XLM to fx-guard", async () => {
+  it("quote sends EUR (fiat feed), i128 amount and XLM to fx-guard", async () => {
     const out: string[] = [];
     const q = await cmdQuote(stubChain(), deployment, { currency: "EUR", amount: "250", pay: "XLM" }, (l) => out.push(l));
     expect(q.pay_amount_stroops).toBe("24176000000");

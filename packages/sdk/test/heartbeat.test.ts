@@ -3,6 +3,7 @@ import {
   WaybillContractError,
   createSoftwarePasskey,
   reflectorFingerprint,
+  reflectorSnapshotOf,
   runLiveHeartbeat,
   verifyHeartbeatRun,
   type HeartbeatChain,
@@ -18,12 +19,19 @@ const deployment = {
 } as never;
 
 const fx = {
-  eurc_usd_e7: "10702000",
+  eur_usd_e7: "10690000",
   usdc_usd_e7: "9998000",
-  xlm_usd_e7: "1113000",
+  xlm_usd_e7: "1138000",
   oldest_timestamp: "1798000000",
   usdc_depeg_healthy: true,
   stale: false,
+  secondary_xlm_usd_e7: "1136700",
+  secondary_usdc_usd_e7: "9997800",
+  secondary_fresh: true,
+  xlm_deviation_bps: 11,
+  usdc_deviation_bps: 0,
+  max_deviation_bps: 200,
+  diverged: false,
 };
 
 function chain(overrides: Partial<Record<string, unknown>> = {}): HeartbeatChain & { calls: string[] } {
@@ -52,13 +60,15 @@ function chain(overrides: Partial<Record<string, unknown>> = {}): HeartbeatChain
 }
 
 describe("runLiveHeartbeat", () => {
-  it("runs 6 read-only checks, passes and fingerprints the run", async () => {
+  it("runs 7 read-only checks, passes and fingerprints the run", async () => {
     const c = chain();
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 7, source: "script" });
-    expect(run).toMatchObject({ run: 7, source: "script", pass: true, passed: 6, total: 6, xlmSpent: "0", ledger: 6_390_000, protocolVersion: 30 });
-    expect(run.checks.map((x) => x.id)).toEqual(["reflector", "depeg", "stats", "invoice-1001", "invoice-1003", "secp256r1"]);
+    expect(run).toMatchObject({ run: 7, source: "script", pass: true, passed: 7, total: 7, xlmSpent: "0", ledger: 6_390_000, protocolVersion: 30 });
+    expect(run.checks.map((x) => x.id)).toEqual(["reflector", "redstone", "depeg", "stats", "invoice-1001", "invoice-1003", "secp256r1"]);
     expect(run.passkey?.method).toBe("waybill-account-factory.verify_assertion");
-    expect(run.reflectorFingerprint).toBe(await reflectorFingerprint(fx));
+    expect(run.reflector).toEqual(reflectorSnapshotOf(fx as never));
+    expect(run.reflector?.redstone_xlm_usd_e7).toBe("1136700");
+    expect(run.reflectorFingerprint).toBe(await reflectorFingerprint(reflectorSnapshotOf(fx as never)));
     expect(await verifyHeartbeatRun(run)).toBe(true);
     expect(c.calls).toContain("CFACTORY.verify_assertion");
   });
@@ -74,13 +84,13 @@ describe("runLiveHeartbeat", () => {
 
   it("fails the run, without throwing, on a stale oracle, a depeg, a wrong invoice status or a contract error", async () => {
     const c = chain({
-      "CFX.health": { ...fx, stale: true, usdc_depeg_healthy: false },
+      "CFX.health": { ...fx, stale: true, usdc_depeg_healthy: false, diverged: true },
       "CFACTORY.verify_assertion": new WaybillContractError("HostError: Error(Contract, #26)"),
     });
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 2, source: "script", invoices: [{ id: 1001, statuses: ["Refunded"] }] });
     expect(run.pass).toBe(false);
     const failed = run.checks.filter((x) => !x.pass).map((x) => x.id);
-    expect(failed).toEqual(["reflector", "depeg", "invoice-1001", "secp256r1"]);
+    expect(failed).toEqual(["reflector", "redstone", "depeg", "invoice-1001", "secp256r1"]);
     expect(run.checks.find((x) => x.id === "secp256r1")?.value).toBe("RpIdMismatch");
     expect(await verifyHeartbeatRun(run)).toBe(true);
   });

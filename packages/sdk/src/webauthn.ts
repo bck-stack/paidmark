@@ -383,21 +383,48 @@ export async function isBrowserPasskeyAvailable(): Promise<boolean> {
   }
 }
 
+/**
+ * Waybill asks for user verification (biometric or PIN) by default. Only
+ * when the browser rejects `"required"` itself (`NotSupportedError`,
+ * `ConstraintError` or `TypeError`, for example an authenticator that
+ * cannot verify the user) does it retry once with `"preferred"`. A user
+ * cancel (`NotAllowedError`) is never retried.
+ */
+export type UserVerification = "required" | "preferred";
+
+export function shouldRetryWithPreferred(e: unknown): boolean {
+  const name = (e as { name?: unknown } | null)?.name;
+  return name === "NotSupportedError" || name === "ConstraintError" || name === "TypeError";
+}
+
+/** Runs `run("required")`, retrying once with `"preferred"` when the browser rejects `"required"`. */
+export async function withUserVerificationFallback<T>(run: (uv: UserVerification) => Promise<T>): Promise<T> {
+  try {
+    return await run("required");
+  } catch (e) {
+    if (!shouldRetryWithPreferred(e)) throw e;
+    return run("preferred");
+  }
+}
+
 /** Registers a real platform passkey (FaceID, TouchID, Windows Hello). */
 export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Promise<PasskeyPublicInfo> {
   const rpId = opts.rpId ?? globalThis.location.hostname;
   const userName = opts.userName ?? "waybill-user";
-  const cred = (await navigator.credentials.create({
-    publicKey: {
-      challenge: randomBytes(32) as BufferSource,
-      rp: { name: opts.rpName ?? "Waybill", id: rpId },
-      user: { id: randomBytes(16) as BufferSource, name: userName, displayName: userName },
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-      authenticatorSelection: { userVerification: "preferred", residentKey: "preferred" },
-      attestation: "none",
-      timeout: 60_000,
-    },
-  })) as PublicKeyCredential | null;
+  const user = { id: randomBytes(16) as BufferSource, name: userName, displayName: userName };
+  const cred = (await withUserVerificationFallback((userVerification) =>
+    navigator.credentials.create({
+      publicKey: {
+        challenge: randomBytes(32) as BufferSource,
+        rp: { name: opts.rpName ?? "Waybill", id: rpId },
+        user,
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        authenticatorSelection: { userVerification, residentKey: "preferred" },
+        attestation: "none",
+        timeout: 60_000,
+      },
+    }),
+  )) as PublicKeyCredential | null;
   if (!cred) throw new Error("passkey creation was cancelled");
   const response = cred.response as AuthenticatorAttestationResponse;
   let publicKey: Uint8Array;
@@ -417,15 +444,17 @@ export async function signWithBrowserPasskey(
   rpId: string = globalThis.location.hostname,
 ): Promise<WebAuthnSigData> {
   if (challenge.length !== 32) throw new Error("challenge must be 32 bytes");
-  const cred = (await navigator.credentials.get({
-    publicKey: {
-      challenge: challenge as BufferSource,
-      rpId,
-      allowCredentials: [{ type: "public-key", id: credentialId as BufferSource }],
-      userVerification: "preferred",
-      timeout: 60_000,
-    },
-  })) as PublicKeyCredential | null;
+  const cred = (await withUserVerificationFallback((userVerification) =>
+    navigator.credentials.get({
+      publicKey: {
+        challenge: challenge as BufferSource,
+        rpId,
+        allowCredentials: [{ type: "public-key", id: credentialId as BufferSource }],
+        userVerification,
+        timeout: 60_000,
+      },
+    }),
+  )) as PublicKeyCredential | null;
   if (!cred) throw new Error("passkey signing was cancelled");
   const response = cred.response as AuthenticatorAssertionResponse;
   return {

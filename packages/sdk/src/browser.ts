@@ -12,4 +12,7 @@ export * from "./tax.js";
 export * from "./savings.js";
 export * from "./fingerprint.js";
 export * from "./errors.js";
+export * from "./cctp.js";
+export * from "./anchor.js";
+export * from "./embed.js";
 export type * from "./deployment.js";

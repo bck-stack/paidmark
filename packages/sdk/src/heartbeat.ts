@@ -31,7 +31,7 @@ export interface HeartbeatInvoiceExpectation {
   statuses: string[];
 }
 
-/** #1001 is the Completed proof invoice; #1003 is the funded invoice left open for judges. */
+/** #1001 is the Completed proof invoice; #1003 is the funded invoice left open for visitors. */
 export const DEFAULT_HEARTBEAT_INVOICES: HeartbeatInvoiceExpectation[] = [
   { id: 1001, statuses: ["Completed"] },
   { id: 1003, statuses: ["Funded", "PartiallyReleased"] },
@@ -99,27 +99,27 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
   ]);
 
   const checks: HeartbeatCheck[] = [];
-  const reflector: ReflectorSnapshot | null = fx.ok
-    ? {
-        eurc_usd_e7: String(fx.value.eurc_usd_e7),
-        usdc_usd_e7: String(fx.value.usdc_usd_e7),
-        xlm_usd_e7: String(fx.value.xlm_usd_e7),
-        oldest_timestamp: String(fx.value.oldest_timestamp),
-        usdc_depeg_healthy: fx.value.usdc_depeg_healthy === true,
-        stale: fx.value.stale === true,
-      }
-    : null;
+  const reflector: ReflectorSnapshot | null = fx.ok ? reflectorSnapshotOf(fx.value) : null;
   checks.push(
     reflector
       ? {
           id: "reflector",
-          name: "Reflector EURC / USDC / XLM live prices",
-          pass: !reflector.stale && [reflector.eurc_usd_e7, reflector.usdc_usd_e7, reflector.xlm_usd_e7].every((v) => BigInt(v) > 0n),
-          value: `EURC ${usd(reflector.eurc_usd_e7)}, USDC ${usd(reflector.usdc_usd_e7)}, XLM ${usd(reflector.xlm_usd_e7)}${reflector.stale ? ", STALE" : ", fresh"}`,
+          name: "Reflector fiat EUR/USD, USDC and XLM live prices",
+          pass: !reflector.stale && [reflector.eur_usd_e7, reflector.usdc_usd_e7, reflector.xlm_usd_e7].every((v) => BigInt(v) > 0n),
+          value: `EUR/USD ${usd(reflector.eur_usd_e7)}, USDC ${usd(reflector.usdc_usd_e7)}, XLM ${usd(reflector.xlm_usd_e7)}${reflector.stale ? ", STALE" : ", fresh"}`,
           ms: fx.ms,
         }
-      : { id: "reflector", name: "Reflector EURC / USDC / XLM live prices", pass: false, value: fx.ok ? "" : fx.error, ms: fx.ms },
+      : { id: "reflector", name: "Reflector fiat EUR/USD, USDC and XLM live prices", pass: false, value: fx.ok ? "" : fx.error, ms: fx.ms },
   );
+  checks.push({
+    id: "redstone",
+    name: "RedStone cross-check of XLM and USDC (no divergence)",
+    pass: reflector !== null && !reflector.diverged,
+    value: reflector
+      ? `RedStone XLM ${usd(reflector.redstone_xlm_usd_e7)}, USDC ${usd(reflector.redstone_usdc_usd_e7)}${fx.ok ? ` (${fx.value.xlm_deviation_bps ?? 0} / ${fx.value.usdc_deviation_bps ?? 0} bps from Reflector, limit ${fx.value.max_deviation_bps ?? 0}${fx.value.secondary_fresh ? "" : ", RedStone not fresh: cross-check skipped"})` : ""}${reflector.diverged ? ", DIVERGED" : ""}`
+      : "no price data",
+    ms: fx.ms,
+  });
   checks.push({
     id: "depeg",
     name: "USDC depeg guard (fx-guard.health)",
@@ -184,6 +184,21 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
     checks,
   };
   return { ...body, fingerprint: await heartbeatFingerprint(body) };
+}
+
+/** The fingerprinted oracle snapshot of one `fx-guard.health` result. */
+export function reflectorSnapshotOf(h: FxHealthJson): ReflectorSnapshot {
+  return {
+    eur_usd_e7: String(h.eur_usd_e7),
+    usdc_usd_e7: String(h.usdc_usd_e7),
+    xlm_usd_e7: String(h.xlm_usd_e7),
+    oldest_timestamp: String(h.oldest_timestamp),
+    usdc_depeg_healthy: h.usdc_depeg_healthy === true,
+    stale: h.stale === true,
+    redstone_xlm_usd_e7: String(h.secondary_xlm_usd_e7 ?? "0"),
+    redstone_usdc_usd_e7: String(h.secondary_usdc_usd_e7 ?? "0"),
+    diverged: h.diverged === true,
+  };
 }
 
 /** Shape of `deployments/live-runs.json`. */

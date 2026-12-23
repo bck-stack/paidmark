@@ -138,7 +138,7 @@ describe("canonical receipt fingerprint", () => {
 
 describe("heartbeat run fingerprint", () => {
   const body: Omit<HeartbeatRun, "fingerprint"> = {
-    version: "waybill-heartbeat-v1",
+    version: "waybill-heartbeat-v2",
     run: 1,
     source: "script",
     network: "stellar-testnet",

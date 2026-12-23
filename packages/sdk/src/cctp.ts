@@ -1,0 +1,210 @@
+/**
+ * Circle CCTP V2 helpers for paying a Waybill invoice with USDC burned on
+ * another chain (Ethereum Sepolia, Base Sepolia, Arbitrum Sepolia, ...).
+ * Browser safe: no Node built-ins and no Stellar SDK.
+ *
+ * Stellar is CCTP domain 27. CCTP messages carry only 32-byte address
+ * payloads without the strkey type, and Stellar's `TokenMessengerMinter`
+ * always treats `mintRecipient` as a contract. Circle therefore requires
+ * every burn to Stellar to set both `mintRecipient` and `destinationCaller`
+ * to the `CctpForwarder` contract and to name the final recipient
+ * (`forwardRecipient`, a `G...`, `M...` or `C...` strkey) in the hook data;
+ * any other setting can leave the USDC permanently stuck.
+ *
+ * Waybill forwards to the buyer's `C...` passkey account. The forwarder does
+ * not accept a CAP-84 `W...` address, so the USDC lands in the passkey
+ * account and one passkey tap then pays the invoice's `W...` address with
+ * `deposit_for_invoice`.
+ *
+ * Source: https://developers.circle.com/cctp/references/stellar
+ */
+import { bytesToHex, hexToBytes, utf8 } from "./bytes.js";
+import { decodeContractId, isAccountIdLocal, isContractIdLocal, isMuxedAccountLocal } from "./muxed-core.js";
+
+export const CCTP_STELLAR_DOMAIN = 27;
+
+/** Circle CCTP V2 contracts on Stellar Testnet (domain 27). */
+export const CCTP_STELLAR_TESTNET = {
+  domain: CCTP_STELLAR_DOMAIN,
+  tokenMessengerMinter: "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+  messageTransmitter: "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY",
+  cctpForwarder: "CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ",
+  attestationApi: "https://iris-api-sandbox.circle.com",
+} as const;
+
+/** CCTP testnet source domains a payer can burn USDC on. */
+export const CCTP_SOURCE_DOMAINS: { domain: number; name: string }[] = [
+  { domain: 0, name: "Ethereum Sepolia" },
+  { domain: 3, name: "Arbitrum Sepolia" },
+  { domain: 6, name: "Base Sepolia" },
+  { domain: 2, name: "OP Sepolia" },
+  { domain: 7, name: "Polygon PoS Amoy" },
+  { domain: 1, name: "Avalanche Fuji" },
+];
+
+/** Minimum finality thresholds of CCTP V2 (`minFinalityThreshold`). */
+export const CCTP_FINALITY = { fast: 1000, standard: 2000 } as const;
+
+function hex32(bytes: Uint8Array): `0x${string}` {
+  if (bytes.length !== 32) throw new Error("expected 32 bytes");
+  return `0x${bytesToHex(bytes)}`;
+}
+
+/** A `C...` contract strkey as the 0x-prefixed bytes32 CCTP address payload. */
+export function contractToBytes32Hex(contractId: string): `0x${string}` {
+  if (!isContractIdLocal(contractId)) throw new Error(`not a C... contract address: ${contractId}`);
+  return hex32(decodeContractId(contractId));
+}
+
+/** True for strkeys the CctpForwarder accepts as `forwardRecipient` (`G...`, `M...`, `C...`). */
+export function isForwardRecipient(strkey: string): boolean {
+  return isAccountIdLocal(strkey) || isMuxedAccountLocal(strkey) || isContractIdLocal(strkey);
+}
+
+/**
+ * CctpForwarder hook data: 24 zero bytes (reserved), `u32` version 0,
+ * `u32` byte length of the recipient strkey, then the strkey as UTF-8.
+ */
+export function buildCctpForwarderHookData(forwardRecipient: string): `0x${string}` {
+  if (!isForwardRecipient(forwardRecipient)) {
+    throw new Error(`forward recipient must be a G..., M... or C... strkey (a W... invoice address is not accepted): ${forwardRecipient}`);
+  }
+  const recipient = utf8(forwardRecipient);
+  const out = new Uint8Array(32 + recipient.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(24, 0);
+  view.setUint32(28, recipient.length);
+  out.set(recipient, 32);
+  return `0x${bytesToHex(out)}`;
+}
+
+/** Reads `forwardRecipient` back out of CctpForwarder hook data, or null. */
+export function parseCctpForwarderHookData(hookDataHex: string): string | null {
+  const b = hexToBytes(hookDataHex.replace(/^0x/, ""));
+  if (b.length < 32) return null;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b.slice(0, 24).some((x) => x !== 0) || view.getUint32(24) !== 0) return null;
+  const len = view.getUint32(28);
+  if (len === 0 || 32 + len > b.length) return null;
+  return new TextDecoder().decode(b.slice(32, 32 + len));
+}
+
+export interface CctpBurnToStellarParams {
+  /** CCTP destination domain (27). */
+  destinationDomain: number;
+  /** bytes32 of the CctpForwarder (never the buyer's own address). */
+  mintRecipient: `0x${string}`;
+  /** bytes32 of the CctpForwarder, so only it can complete the mint. */
+  destinationCaller: `0x${string}`;
+  /** Hook data naming the buyer's `C...` passkey account as `forwardRecipient`. */
+  hookData: `0x${string}`;
+  /** The buyer's passkey account as raw bytes32 (for display; not a burn parameter). */
+  forwardRecipientBytes32: `0x${string}` | null;
+  forwardRecipient: string;
+  cctpForwarder: string;
+}
+
+/**
+ * Arguments for an EVM `depositForBurnWithHook` call that delivers USDC to
+ * `forwardRecipient` (the buyer's `C...` passkey account) on Stellar.
+ */
+export function cctpBurnToStellarParams(
+  forwardRecipient: string,
+  forwarder: string = CCTP_STELLAR_TESTNET.cctpForwarder,
+): CctpBurnToStellarParams {
+  const fwd = contractToBytes32Hex(forwarder);
+  return {
+    destinationDomain: CCTP_STELLAR_DOMAIN,
+    mintRecipient: fwd,
+    destinationCaller: fwd,
+    hookData: buildCctpForwarderHookData(forwardRecipient),
+    forwardRecipientBytes32: isContractIdLocal(forwardRecipient) ? contractToBytes32Hex(forwardRecipient) : null,
+    forwardRecipient,
+    cctpForwarder: forwarder,
+  };
+}
+
+/** USDC amount: CCTP messages use 6 decimals, Stellar USDC uses 7 (the mint scales by 10). */
+export function cctpAmountToStellarStroops(amount6: bigint | string): bigint {
+  return BigInt(amount6) * 10n;
+}
+
+export interface CctpMessage {
+  version: number;
+  sourceDomain: number;
+  destinationDomain: number;
+  nonce: `0x${string}`;
+  sender: `0x${string}`;
+  recipient: `0x${string}`;
+  destinationCaller: `0x${string}`;
+  minFinalityThreshold: number;
+  finalityThresholdExecuted: number;
+  body: {
+    version: number;
+    burnToken: `0x${string}`;
+    mintRecipient: `0x${string}`;
+    /** 6-decimal USDC units. */
+    amount: string;
+    messageSender: `0x${string}`;
+    maxFee: string;
+    feeExecuted: string;
+    expirationBlock: string;
+    hookData: `0x${string}`;
+    forwardRecipient: string | null;
+  } | null;
+}
+
+const u256 = (b: Uint8Array, o: number): string => BigInt(`0x${bytesToHex(b.slice(o, o + 32)) || "0"}`).toString();
+
+/**
+ * Decodes a raw CCTP V2 message (`0x...` hex). Circle's API returns `null`
+ * for every Stellar address field, so the raw bytes are parsed here.
+ * Header: version, sourceDomain, destinationDomain (u32 each), nonce,
+ * sender, recipient, destinationCaller (bytes32 each),
+ * minFinalityThreshold, finalityThresholdExecuted (u32 each), body.
+ * Burn body: version (u32), burnToken, mintRecipient, amount,
+ * messageSender, maxFee, feeExecuted, expirationBlock (32 bytes each),
+ * hookData.
+ */
+export function parseCctpMessage(messageHex: string): CctpMessage {
+  const b = hexToBytes(messageHex.replace(/^0x/, ""));
+  if (b.length < 148) throw new Error(`CCTP message is ${b.length} bytes, expected at least 148`);
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const at = (o: number) => hex32(b.slice(o, o + 32));
+  const bodyBytes = b.slice(148);
+  let body: CctpMessage["body"] = null;
+  if (bodyBytes.length >= 228) {
+    const bv = new DataView(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength);
+    const hookData = `0x${bytesToHex(bodyBytes.slice(228))}` as `0x${string}`;
+    body = {
+      version: bv.getUint32(0),
+      burnToken: hex32(bodyBytes.slice(4, 36)),
+      mintRecipient: hex32(bodyBytes.slice(36, 68)),
+      amount: u256(bodyBytes, 68),
+      messageSender: hex32(bodyBytes.slice(100, 132)),
+      maxFee: u256(bodyBytes, 132),
+      feeExecuted: u256(bodyBytes, 164),
+      expirationBlock: u256(bodyBytes, 196),
+      hookData,
+      forwardRecipient: hookData.length > 2 ? parseCctpForwarderHookData(hookData) : null,
+    };
+  }
+  return {
+    version: v.getUint32(0),
+    sourceDomain: v.getUint32(4),
+    destinationDomain: v.getUint32(8),
+    nonce: at(12),
+    sender: at(44),
+    recipient: at(76),
+    destinationCaller: at(108),
+    minFinalityThreshold: v.getUint32(140),
+    finalityThresholdExecuted: v.getUint32(144),
+    body,
+  };
+}
+
+/** Circle sandbox attestation lookup URL for a source burn transaction. */
+export function cctpAttestationUrl(sourceDomain: number, txHash: string, base: string = CCTP_STELLAR_TESTNET.attestationApi): string {
+  const hash = txHash.startsWith("0x") ? txHash : `0x${txHash}`;
+  return `${base}/v2/messages/${sourceDomain}?transactionHash=${hash}`;
+}

@@ -11,15 +11,20 @@ export const DEFAULT_SLIPPAGE_BPS = 150;
 export type InvoiceCurrency = "EUR" | "USD";
 export type PaySymbol = "XLM" | "USDC";
 
-/** Reflector ticker used to price each invoice currency. */
-export const CURRENCY_SYMBOL: Record<InvoiceCurrency, "EURC" | "USDC"> = { EUR: "EURC", USD: "USDC" };
+/**
+ * Oracle ticker used to price each invoice currency: `EUR` is the real
+ * EUR/USD rate of the Reflector fiat FX feed (not the EURC token price),
+ * `USDC` comes from the Reflector crypto feed.
+ */
+export const CURRENCY_SYMBOL: Record<InvoiceCurrency, "EUR" | "USDC"> = { EUR: "EUR", USD: "USDC" };
 
-export function currencyToSymbol(c: InvoiceCurrency): "EURC" | "USDC" {
+export function currencyToSymbol(c: InvoiceCurrency): "EUR" | "USDC" {
   return CURRENCY_SYMBOL[c];
 }
 
+/** `EURC` is the legacy ticker of invoices created before the fiat feed. */
 export function symbolToCurrency(s: string): InvoiceCurrency | null {
-  if (s === "EURC") return "EUR";
+  if (s === "EUR" || s === "EURC") return "EUR";
   if (s === "USDC") return "USD";
   return null;
 }

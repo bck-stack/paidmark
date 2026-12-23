@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { StrKey } from "@stellar/stellar-sdk";
+import {
+  CCTP_STELLAR_TESTNET,
+  buildCctpForwarderHookData,
+  cctpAmountToStellarStroops,
+  cctpAttestationUrl,
+  cctpBurnToStellarParams,
+  contractToBytes32Hex,
+  parseCctpForwarderHookData,
+  parseCctpMessage,
+} from "../src/index.js";
+
+const PASSKEY = "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF";
+const W = "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD6BK5W";
+
+describe("Circle CCTP to a Stellar passkey account", () => {
+  it("encodes a C... address as its exact 32-byte payload", () => {
+    const hex = contractToBytes32Hex(PASSKEY);
+    expect(hex).toBe(`0x${Buffer.from(StrKey.decodeContract(PASSKEY)).toString("hex")}`);
+    expect(hex).toHaveLength(66);
+    expect(() => contractToBytes32Hex("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M")).toThrow(/C\.\.\./);
+  });
+
+  it("builds CctpForwarder hook data exactly like Circle's reference layout", () => {
+    const hook = buildCctpForwarderHookData(PASSKEY);
+    const b = Buffer.from(hook.slice(2), "hex");
+    expect(b.subarray(0, 24).every((x) => x === 0)).toBe(true);
+    expect(b.readUInt32BE(24)).toBe(0);
+    expect(b.readUInt32BE(28)).toBe(56);
+    expect(b.subarray(32).toString("utf8")).toBe(PASSKEY);
+    expect(parseCctpForwarderHookData(hook)).toBe(PASSKEY);
+    // The forwarder does not accept a CAP-84 W... address.
+    expect(() => buildCctpForwarderHookData(W)).toThrow(/W\.\.\./);
+  });
+
+  it("routes the burn through the forwarder: mintRecipient and destinationCaller are the CctpForwarder", () => {
+    const p = cctpBurnToStellarParams(PASSKEY);
+    const fwd = contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder);
+    expect(p).toMatchObject({ destinationDomain: 27, mintRecipient: fwd, destinationCaller: fwd, forwardRecipient: PASSKEY });
+    expect(p.forwardRecipientBytes32).toBe(contractToBytes32Hex(PASSKEY));
+    expect(cctpAmountToStellarStroops("123456")).toBe(1_234_560n);
+    expect(cctpAttestationUrl(6, "ab".repeat(32))).toBe(`https://iris-api-sandbox.circle.com/v2/messages/6?transactionHash=0x${"ab".repeat(32)}`);
+  });
+
+  it("parses a CCTP V2 burn message with Stellar address fields", () => {
+    const fwd = Buffer.from(StrKey.decodeContract(CCTP_STELLAR_TESTNET.cctpForwarder));
+    const u32 = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(n);
+      return b;
+    };
+    const u256 = (n: bigint) => Buffer.from(n.toString(16).padStart(64, "0"), "hex");
+    const hook = Buffer.from(buildCctpForwarderHookData(PASSKEY).slice(2), "hex");
+    const body = Buffer.concat([u32(1), Buffer.alloc(32, 7), fwd, u256(5_000_000n), Buffer.alloc(32, 9), u256(500n), u256(100n), u256(0n), hook]);
+    const msg = Buffer.concat([u32(1), u32(6), u32(27), Buffer.alloc(32, 1), Buffer.alloc(32, 2), Buffer.alloc(32, 3), fwd, u32(1000), u32(2000), body]);
+    const m = parseCctpMessage(`0x${msg.toString("hex")}`);
+    expect(m).toMatchObject({ version: 1, sourceDomain: 6, destinationDomain: 27, minFinalityThreshold: 1000, finalityThresholdExecuted: 2000 });
+    expect(m.destinationCaller).toBe(contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder));
+    expect(m.body).toMatchObject({ amount: "5000000", maxFee: "500", feeExecuted: "100", forwardRecipient: PASSKEY });
+    expect(m.body?.mintRecipient).toBe(contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder));
+    expect(() => parseCctpMessage("0x00")).toThrow(/148/);
+  });
+});

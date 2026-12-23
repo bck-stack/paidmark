@@ -59,6 +59,12 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
   },
 };
 
+/**
+ * Typical third-party fiat on/off-ramp cost (card or bank to USDC and back),
+ * shown inside the Waybill comparison card. Waybill does not charge it.
+ */
+export const THIRD_PARTY_RAMP_FEE = { minBps: 50, maxBps: 150, label: "Third-party fiat on/off-ramp (~0.5% to 1.5%)" } as const;
+
 export interface RailCost {
   id: RailId;
   name: string;
@@ -82,7 +88,7 @@ export interface RailSavingsInput {
   currency: InvoiceCurrency;
   /** Invoice amount in `currency`, such as `"2500"`, `"2,500.50"` or `2500`. */
   amount: string | number;
-  /** Reflector EURC price in USD, 7 decimals (`FxHealthJson.eurc_usd_e7`). */
+  /** Real EUR/USD from the Reflector fiat feed, 7 decimals (`FxHealthJson.eur_usd_e7`). */
   eurUsdE7: string | number | bigint;
   /** Reflector USDC price in USD, 7 decimals. Used to price USD invoices in XLM like the fx-guard does. Defaults to $1. */
   usdcUsdE7?: string | number | bigint;
@@ -108,6 +114,12 @@ export interface RailSavings {
   xlmPreviewStroops: string | null;
   /** XLM per invoice currency unit, 7 decimals. */
   xlmPerUnitE7: string | null;
+  /** USDC the client sends at the live Reflector rate, rounded up like `quote_settlement` (the default rail). */
+  usdcPreviewStroops: string | null;
+  /** USDC per invoice currency unit, 7 decimals. */
+  usdcPerUnitE7: string | null;
+  /** Third-party on/off-ramp cost range on top of the Waybill rail, USD (not charged by Waybill). */
+  rampFeeUsd: { min: number; max: number };
 }
 
 function e7(v: string | number | bigint | undefined): bigint | null {
@@ -169,7 +181,7 @@ function strip({ netE7: _net, ...r }: RailCost & { netE7: bigint }): RailCost {
 
 /**
  * Compares what a freelancer keeps from one invoice on each rail. EUR
- * invoices are valued at the Reflector EURC mid-market price; the wire and
+ * invoices are valued at the real EUR/USD mid-market rate (Reflector fiat feed); the wire and
  * card spreads are charged on top of that, Waybill charges none.
  */
 export function calculateRailSavings(input: RailSavingsInput): RailSavings {
@@ -195,6 +207,14 @@ export function calculateRailSavings(input: RailSavingsInput): RailSavings {
     xlmPerUnitE7 = ((priceE7 * E7) / xlm).toString();
   }
 
+  let usdcPreviewStroops: string | null = null;
+  let usdcPerUnitE7: string | null = null;
+  const usdc = e7(input.usdcUsdE7) ?? E7;
+  if (valid && priceE7 !== null) {
+    usdcPreviewStroops = computePayAmount(amountE7, priceE7, usdc).toString();
+    usdcPerUnitE7 = ((priceE7 * E7) / usdc).toString();
+  }
+
   return {
     valid,
     currency: input.currency,
@@ -208,5 +228,11 @@ export function calculateRailSavings(input: RailSavingsInput): RailSavings {
     cheapestAlternative,
     xlmPreviewStroops,
     xlmPerUnitE7,
+    usdcPreviewStroops,
+    usdcPerUnitE7,
+    rampFeeUsd: {
+      min: cents((grossE7 * BigInt(THIRD_PARTY_RAMP_FEE.minBps)) / BPS),
+      max: cents((grossE7 * BigInt(THIRD_PARTY_RAMP_FEE.maxBps)) / BPS),
+    },
   };
 }

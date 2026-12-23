@@ -46,18 +46,34 @@ export interface Deployment {
     escrow: DeployedContract;
   };
   references: {
+    /** Reflector crypto feed (XLM, USDC). */
     reflectorOracle: string;
     reflectorOracleMainnet: string;
+    /** Reflector fiat FX feed (real EUR/USD). */
+    reflectorFiatOracle?: string;
+    /** RedStone multi-feed adapter (second source for XLM and USDC). */
+    redstoneAdapter?: string;
     nativeXlmSac: string;
     usdcSac: string;
+    cctp?: { domain: number; tokenMessengerMinter: string; messageTransmitter: string; cctpForwarder: string };
+    testAnchor?: { domain: string; webAuthForContractsEndpoint: string; webAuthContractId: string; transferServerSep24: string };
   };
-  config: { maxStalenessSecs: number; depegToleranceBps: number; defaultSlippageBps: number };
+  config: {
+    maxStalenessSecs: number;
+    depegToleranceBps: number;
+    defaultSlippageBps: number;
+    fiatMaxStalenessSecs?: number;
+    secondaryMaxStalenessSecs?: number;
+    maxDeviationBps?: number;
+  };
   accounts: {
     deployerAndFeeSponsor: string;
     relayer: string;
     apiSponsor: string;
-    /** Escrow arbiter (reconciler and dispute resolver); the API sponsor on the demo deployment. */
+    /** Escrow arbiter (`WAYBILL_ARBITER_SECRET`): reconcile, unallocated refunds, dispute resolution. */
     escrowArbiter?: string;
+    /** CAP-71 demo recovery guardian (`WAYBILL_GUARDIAN_SECRET`): `rotate_passkey` only. */
+    recoveryGuardian?: string;
     demoPayerPasskeyAccount: string;
     contractorPasskeyAccount: string;
     taxVault: string;
@@ -142,6 +158,41 @@ export interface Deployment {
     relayerCancelRejected: number;
     proofStep: number;
   };
+  /** Three distinct demo keys: fee sponsor, escrow arbiter, recovery guardian. */
+  roleSeparation?: {
+    roleSeparation: boolean;
+    feeSponsor: string;
+    escrowArbiter: string;
+    recoveryGuardian: string;
+    relayerChannel: string;
+    note: string;
+  };
+  /** Live `refund_unallocated_deposit` proof, written by `scripts/deploy-testnet.mjs`. */
+  unallocatedRefund?: {
+    invoiceId: number;
+    payer: string;
+    transferTx: string;
+    sentStroops: string;
+    liveQuoteStroops: string;
+    reconcileRejection: string;
+    refundTx: string;
+    refundedStroops: string;
+    replayRejection: string;
+    proofStep: number;
+  };
+  /** Live `requote_invoice` proof, written by `scripts/deploy-testnet.mjs`. */
+  requote?: {
+    invoiceId: number;
+    previousPayAmountStroops: string;
+    quotedPayAmountStroops: string;
+    quotedFxRateE7: string;
+    txHash: string;
+    proofStep: number;
+  };
+  /** Live SDF Test Anchor SEP-45 / SEP-24 verification, written by `scripts/prove-anchor-sep45.mjs`. */
+  anchor?: Record<string, unknown>;
+  /** Live CCTP contract reachability on Stellar Testnet. */
+  cctp?: Record<string, unknown>;
   /** Written by `scripts/extend-ttl.mjs`: last TTL extension per ledger entry. */
   ttl?: {
     extendedAt: string;
@@ -209,17 +260,32 @@ export interface FxQuoteJson {
   ledger_sequence: number;
 }
 
+/**
+ * `waybill-fx-guard.health`: Reflector crypto prices (XLM, USDC), the real
+ * EUR/USD rate of the Reflector fiat feed, and the RedStone cross-check.
+ */
 export interface FxHealthJson {
   xlm_usd_e7: string;
   usdc_usd_e7: string;
-  eurc_usd_e7: string;
+  eur_usd_e7: string;
   usdc_depeg_healthy: boolean;
   oldest_timestamp: string;
+  fiat_timestamp: string;
   stale: boolean;
   ledger_timestamp: string;
   ledger_sequence: number;
   max_staleness_secs: string;
+  fiat_max_staleness_secs: string;
   depeg_tolerance_bps: number;
+  secondary_xlm_usd_e7: string;
+  secondary_usdc_usd_e7: string;
+  secondary_timestamp: string;
+  secondary_fresh: boolean;
+  secondary_max_staleness_secs: string;
+  xlm_deviation_bps: number;
+  usdc_deviation_bps: number;
+  max_deviation_bps: number;
+  diverged: boolean;
 }
 
 export interface EscrowStatsJson {

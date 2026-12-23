@@ -38,6 +38,9 @@ describe("calculateRailSavings", () => {
     const s = calculateRailSavings({ currency: "EUR", amount: 2500, eurUsdE7: EURC, xlmUsdE7: XLM });
     const expected = computePayAmount(toE7("2500"), BigInt(EURC), BigInt(XLM));
     expect(s.xlmPreviewStroops).toBe(expected.toString());
+    // The default rail: USDC at $1 when no USDC price is given, plus the ramp range.
+    expect(s.usdcPreviewStroops).toBe(computePayAmount(toE7("2500"), BigInt(EURC), 10_000_000n).toString());
+    expect(s.rampFeeUsd).toEqual({ min: 13.38, max: 40.13 });
     expect(Number(s.xlmPreviewStroops) / 1e7).toBeCloseTo((2500 * 1.0702) / 0.1113, 4);
     expect(Number(s.xlmPerUnitE7) / 1e7).toBeCloseTo(1.0702 / 0.1113, 6);
   });
