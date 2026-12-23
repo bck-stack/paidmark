@@ -47,7 +47,7 @@ jobs:
       - run: pnpm typecheck
       - name: Unit tests (Vitest; sdk, cli, api, and apps/web components in jsdom, no browser)
         run: pnpm test
-      - name: Build (sdk, cli, api, web, recovery/waybill-refund-exit.html)
+      - name: Build (sdk, cli, api, web, recovery/paidmark-refund-exit.html)
         run: pnpm build
       - name: End-to-end against live Testnet (read-only, 0 XLM)
         run: pnpm test:e2e

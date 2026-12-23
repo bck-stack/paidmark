@@ -1,5 +1,5 @@
 /**
- * Circle CCTP V2 helpers for paying a Waybill invoice with USDC burned on
+ * Circle CCTP V2 helpers for paying a Paidmark invoice with USDC burned on
  * another chain (Ethereum Sepolia, Base Sepolia, Arbitrum Sepolia, ...).
  * Browser safe: no Node built-ins and no Stellar SDK.
  *
@@ -11,7 +11,7 @@
  * (`forwardRecipient`, a `G...`, `M...` or `C...` strkey) in the hook data;
  * any other setting can leave the USDC permanently stuck.
  *
- * Waybill forwards to the buyer's `C...` passkey account. The forwarder does
+ * Paidmark forwards to the buyer's `C...` passkey account. The forwarder does
  * not accept a CAP-84 `W...` address, so the USDC lands in the passkey
  * account and one passkey tap then pays the invoice's `W...` address with
  * `deposit_for_invoice`.

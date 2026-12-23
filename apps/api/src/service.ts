@@ -1,5 +1,5 @@
 /**
- * Live Testnet implementation of the Waybill API.
+ * Live Testnet implementation of the Paidmark API.
  *
  * Every write goes through the gasless sponsor relayer: the inner
  * transaction's source is a relayer channel account and it is wrapped in a
@@ -40,8 +40,8 @@ import {
   TESTNET,
   TESTNET_USDC_ISSUER,
   TransactionBuilder,
-  WaybillContractError,
-  WaybillStellar,
+  PaidmarkContractError,
+  PaidmarkStellar,
   buildWebAuthnSigScVal,
   bytesToHex,
   createSoftwarePasskey,
@@ -80,7 +80,7 @@ import {
   type WebAuthnSigDataJson,
   type WithdrawalTransfer,
   type xdr,
-} from "@waybill/sdk";
+} from "@paidmark/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { TestAnchor, type FetchLike } from "./anchor.js";
@@ -150,11 +150,11 @@ const DEMO_PAYER_TARGET_XLM = "500";
 /** The sponsor is refilled with a Friendbot merge before a top-up would drop it below this. */
 const SPONSOR_FLOOR_XLM = "1000";
 /** RP ID of server-held software passkeys; their accounts pin SHA-256 of it. */
-export const DEMO_RP_ID = "waybill.local";
+export const DEMO_RP_ID = "paidmark.local";
 /** Domain of the single-use reference for refunding the excess of a reconciled overpayment. */
-export const EXCESS_REF_DOMAIN = "waybill-unallocated-excess-v1";
+export const EXCESS_REF_DOMAIN = "paidmark-unallocated-excess-v1";
 
-/** `sha256("waybill-unallocated-excess-v1|" || tx hash)`, hex: the excess refund reference of a reconciled transfer. */
+/** `sha256("paidmark-unallocated-excess-v1|" || tx hash)`, hex: the excess refund reference of a reconciled transfer. */
 export function excessRefFor(txHash: string): string {
   return createHash("sha256").update(`${EXCESS_REF_DOMAIN}|${txHash.toLowerCase()}`).digest("hex");
 }
@@ -206,7 +206,7 @@ function txInfo(r: InvokeResult): TxInfo {
 }
 
 function contractErrorName(e: unknown): string {
-  if (e instanceof WaybillContractError) return e.errorName ?? e.message;
+  if (e instanceof PaidmarkContractError) return e.errorName ?? e.message;
   return errorMessage(e);
 }
 
@@ -232,7 +232,7 @@ export interface LiveServiceOptions {
 
 export class LiveService implements ApiService {
   readonly d: Deployment;
-  readonly chain: WaybillStellar;
+  readonly chain: PaidmarkStellar;
   private sponsor: Keypair;
   private channel: Keypair;
   private readonly arbiter: Keypair;
@@ -275,7 +275,7 @@ export class LiveService implements ApiService {
     this.demoEnv = { account: this.d.accounts.demoPayerPasskeyAccount || opts.demoPayerAccount, passkeyB64: opts.demoPayerPasskeyB64 };
     this.externalEphemeral = !opts.externalPayerSecret;
     this.external = opts.externalPayerSecret ? Keypair.fromSecret(opts.externalPayerSecret) : Keypair.random();
-    this.chain = new WaybillStellar({ rpcUrl: this.d.rpcUrl, readSource: this.channel.publicKey() });
+    this.chain = new PaidmarkStellar({ rpcUrl: this.d.rpcUrl, readSource: this.channel.publicKey() });
     for (const p of this.d.proofs) {
       if (!p.invoiceId) continue;
       const rec = p.receipt as { milestone_index?: number } | undefined;
@@ -329,7 +329,7 @@ export class LiveService implements ApiService {
   private async ensureDemoPayer(): Promise<{ account: string; passkey: SoftwarePasskey }> {
     if (this.demo) return this.demo;
     this.demoInit ??= (async () => {
-      const passkey = await createSoftwarePasskey("waybill.local");
+      const passkey = await createSoftwarePasskey("paidmark.local");
       const r = await this.relay(this.d.contracts.accountFactory.contractId, "deploy_passkey_account", [
         scv.bytes(passkey.credentialId),
         scv.bytes(passkey.publicKey),
@@ -425,7 +425,7 @@ export class LiveService implements ApiService {
       const inv = (await this.chain.read<InvoiceJson>(this.escrowId(), "get_invoice", [scv.u64(id)])).value;
       return { ...inv, muxedAddress: deriveInvoiceAddress(this.escrowId(), id) };
     } catch (e) {
-      if (e instanceof WaybillContractError && e.errorName === "InvoiceNotFound") {
+      if (e instanceof PaidmarkContractError && e.errorName === "InvoiceNotFound") {
         throw new HttpError(404, `invoice ${id} not found`, "InvoiceNotFound");
       }
       throw e;
@@ -853,7 +853,7 @@ export class LiveService implements ApiService {
     try {
       signer = (await this.chain.read<typeof signer>(accountId, "get_signer")).value;
     } catch (e) {
-      throw new HttpError(404, `${accountId} is not a deployed waybill-passkey-account (${contractErrorName(e)})`, "PasskeyAccountNotFound");
+      throw new HttpError(404, `${accountId} is not a deployed paidmark-passkey-account (${contractErrorName(e)})`, "PasskeyAccountNotFound");
     }
     return {
       accountId,
@@ -932,7 +932,7 @@ export class LiveService implements ApiService {
     try {
       if (input.accountAddress) {
         const r = await this.chain.read<boolean>(input.accountAddress, "verify_assertion_preview", [scv.bytes(challenge), sigVal]);
-        return { verified: r.value === true, cpuInstructions: r.cpuInstructions, method: "waybill-passkey-account.verify_assertion_preview", contractId: input.accountAddress };
+        return { verified: r.value === true, cpuInstructions: r.cpuInstructions, method: "paidmark-passkey-account.verify_assertion_preview", contractId: input.accountAddress };
       }
       const factory = this.d.contracts.accountFactory.contractId;
       const r = await this.chain.read<boolean>(factory, "verify_assertion", [
@@ -941,7 +941,7 @@ export class LiveService implements ApiService {
         sigVal,
         scv.option(input.rpId ? scv.bytes(await rpIdHash(input.rpId)) : null),
       ]);
-      return { verified: r.value === true, cpuInstructions: r.cpuInstructions, method: "waybill-account-factory.verify_assertion", contractId: factory };
+      return { verified: r.value === true, cpuInstructions: r.cpuInstructions, method: "paidmark-account-factory.verify_assertion", contractId: factory };
     } catch (e) {
       throw new HttpError(422, `on-chain verification rejected the assertion: ${contractErrorName(e)}`, "VerificationFailed");
     }
@@ -1031,7 +1031,7 @@ export class LiveService implements ApiService {
    */
   async prepareCreate(input: PrepareCreateInput): Promise<SellerPrepareInfo> {
     if (!(await this.isPasskeyAccount(input.creatorAccount))) {
-      throw new HttpError(400, "creatorAccount must be a deployed waybill-passkey-account (C...)", "CreatorNotPasskey");
+      throw new HttpError(400, "creatorAccount must be a deployed paidmark-passkey-account (C...)", "CreatorNotPasskey");
     }
     const args = await this.invoiceArgs(input.creatorAccount, input);
     const next = await this.chain
@@ -1230,7 +1230,7 @@ export class LiveService implements ApiService {
     const quoted = this.liveQuote(id);
     quoted.catch(() => undefined);
     const [canSign, inv] = await Promise.all([this.canSign(payer), this.readInvoice(id)]);
-    if (!canSign) throw new HttpError(400, "payer must be a Stellar account (G...) or a deployed waybill-passkey-account (C...)");
+    if (!canSign) throw new HttpError(400, "payer must be a Stellar account (G...) or a deployed paidmark-passkey-account (C...)");
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (inv.payer && inv.payer !== payer) throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}`, "Unauthorized");
     const amount = BigInt((await quoted).pay_amount_stroops);
@@ -1627,7 +1627,7 @@ export class LiveService implements ApiService {
    * refunds (each counted at its transfer's full amount). It refuses while
    * the deposit can still fund the invoice (409 `ReconcilableDeposit`).
    * The on-chain `tx_ref` is an unspent transfer hash, or for the excess of
-   * a reconciled overpayment `sha256("waybill-unallocated-excess-v1|" || hash)`,
+   * a reconciled overpayment `sha256("paidmark-unallocated-excess-v1|" || hash)`,
    * so every reference is single use, and the contract never pays more than
    * `balance - tracked_balance`.
    */
@@ -1715,7 +1715,7 @@ export class LiveService implements ApiService {
 
   async anchorChallenge(account: string) {
     if (!(await this.isPasskeyAccount(account))) {
-      throw new HttpError(400, `${account} is not a deployed waybill-passkey-account; SEP-45 here signs with a passkey account`, "NotPasskeyAccount");
+      throw new HttpError(400, `${account} is not a deployed paidmark-passkey-account; SEP-45 here signs with a passkey account`, "NotPasskeyAccount");
     }
     const latest = await this.chain.latestLedger();
     return this.anchor.challenge(account, latest.sequence);
@@ -2147,7 +2147,7 @@ export class LiveService implements ApiService {
       const wrong = Uint8Array.from(challenge);
       wrong[0] = wrong[0]! ^ 0xff;
       // Same key and challenge, but signed for a phishing relying party.
-      const phishing = await signWithSoftwarePasskey({ ...pk, rpId: "waybill-login.evil" }, challenge);
+      const phishing = await signWithSoftwarePasskey({ ...pk, rpId: "paidmark-login.evil" }, challenge);
       const factory = this.d.contracts.accountFactory.contractId;
       const rejection = (args: xdr.ScVal[]): Promise<string> =>
         this.chain.read(factory, "verify_assertion", args).then(

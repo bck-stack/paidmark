@@ -74,9 +74,9 @@ export interface Deployment {
     deployerAndFeeSponsor: string;
     relayer: string;
     apiSponsor: string;
-    /** Escrow arbiter (`WAYBILL_ARBITER_SECRET`): reconcile, unallocated refunds, dispute resolution. */
+    /** Escrow arbiter (`PAIDMARK_ARBITER_SECRET`): reconcile, unallocated refunds, dispute resolution. */
     escrowArbiter?: string;
-    /** CAP-71 demo recovery guardian (`WAYBILL_GUARDIAN_SECRET`): `rotate_passkey` only. */
+    /** CAP-71 demo recovery guardian (`PAIDMARK_GUARDIAN_SECRET`): `rotate_passkey` only. */
     recoveryGuardian?: string;
     demoPayerPasskeyAccount: string;
     contractorPasskeyAccount: string;
@@ -265,7 +265,7 @@ export interface FxQuoteJson {
 }
 
 /**
- * `waybill-fx-guard.health`: Reflector crypto prices (XLM, USDC), the real
+ * `paidmark-fx-guard.health`: Reflector crypto prices (XLM, USDC), the real
  * EUR/USD rate of the Reflector fiat feed, and the second sources: RedStone
  * for XLM and USDC, Chainlink for EUR.
  */

@@ -1,8 +1,8 @@
-import { readContractEvents, scValToNative, type WaybillStellar } from "@waybill/sdk";
+import { readContractEvents, scValToNative, type PaidmarkStellar } from "@paidmark/sdk";
 import type { LedgerEvent } from "./delivery.js";
 
 /** The escrow contract's own events since `startLedger`, decoded. Events without an invoice are left out. */
-export async function readInvoiceEvents(chain: WaybillStellar, escrow: string, startLedger: number): Promise<{ events: LedgerEvent[]; scannedTo: number }> {
+export async function readInvoiceEvents(chain: PaidmarkStellar, escrow: string, startLedger: number): Promise<{ events: LedgerEvent[]; scannedTo: number }> {
   const { events, scannedTo } = await readContractEvents(chain.server, { filters: [{ type: "contract", contractIds: [escrow] }], startLedger });
   const out: LedgerEvent[] = [];
   for (const e of events) {

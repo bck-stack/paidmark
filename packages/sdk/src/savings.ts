@@ -1,6 +1,6 @@
 /**
  * Cross-border rail cost comparison for one invoice: an international bank
- * wire (SWIFT), a cross-border card or payment processor, and Waybill on
+ * wire (SWIFT), a cross-border card or payment processor, and Paidmark on
  * Stellar. Wire and card figures are typical published retail benchmarks,
  * not quotes from any specific bank or processor. Browser safe.
  *
@@ -9,7 +9,7 @@
  */
 import { BPS, E7, computePayAmount, toE7, type InvoiceCurrency } from "./fx.js";
 
-export type RailId = "wire" | "card" | "waybill";
+export type RailId = "wire" | "card" | "paidmark";
 
 export interface RailBenchmark {
   id: RailId;
@@ -47,9 +47,9 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
     payerGasUsd: "0",
     note: "2.9% + $0.30 processing + 1.5% cross-border FX markup (typical published card pricing)",
   },
-  waybill: {
-    id: "waybill",
-    name: "Waybill on Stellar Protocol 30",
+  paidmark: {
+    id: "paidmark",
+    name: "Paidmark on Stellar Protocol 30",
     settlement: "~5 seconds",
     fixedFeeUsd: "0",
     feeBps: 0,
@@ -61,7 +61,7 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
 
 /**
  * Typical third-party fiat on/off-ramp cost (card or bank to USDC and back),
- * shown inside the Waybill comparison card. Waybill does not charge it.
+ * shown inside the Paidmark comparison card. Paidmark does not charge it.
  */
 export const THIRD_PARTY_RAMP_FEE = { minBps: 50, maxBps: 150, label: "Third-party fiat on/off-ramp (~0.5% to 1.5%)" } as const;
 
@@ -118,7 +118,7 @@ export interface RailSavings {
   usdcPreviewStroops: string | null;
   /** USDC per invoice currency unit, 7 decimals. */
   usdcPerUnitE7: string | null;
-  /** Third-party on/off-ramp cost range on top of the Waybill rail, USD (not charged by Waybill). */
+  /** Third-party on/off-ramp cost range on top of the Paidmark rail, USD (not charged by Paidmark). */
   rampFeeUsd: { min: number; max: number };
 }
 
@@ -182,7 +182,7 @@ function strip({ netE7: _net, ...r }: RailCost & { netE7: bigint }): RailCost {
 /**
  * Compares what a freelancer keeps from one invoice on each rail. EUR
  * invoices are valued at the real EUR/USD mid-market rate (Reflector fiat feed); the wire and
- * card spreads are charged on top of that, Waybill charges none.
+ * card spreads are charged on top of that, Paidmark charges none.
  */
 export function calculateRailSavings(input: RailSavingsInput): RailSavings {
   const amountE7 = parseAmountE7(input.amount);
@@ -192,10 +192,10 @@ export function calculateRailSavings(input: RailSavingsInput): RailSavings {
   const grossE7 = valid ? (amountE7 * unit) / E7 : 0n;
   const wire = rail(RAIL_BENCHMARKS.wire, grossE7, unit);
   const card = rail(RAIL_BENCHMARKS.card, grossE7, unit);
-  const waybill = rail(RAIL_BENCHMARKS.waybill, grossE7, unit);
-  const rails = { wire: strip(wire), card: strip(card), waybill: strip(waybill) };
-  const keepMoreVsWireUsd = cents(waybill.netE7 - wire.netE7);
-  const keepMoreVsCardUsd = cents(waybill.netE7 - card.netE7);
+  const paidmark = rail(RAIL_BENCHMARKS.paidmark, grossE7, unit);
+  const rails = { wire: strip(wire), card: strip(card), paidmark: strip(paidmark) };
+  const keepMoreVsWireUsd = cents(paidmark.netE7 - wire.netE7);
+  const keepMoreVsCardUsd = cents(paidmark.netE7 - card.netE7);
   const cheapestAlternative = card.netE7 >= wire.netE7 ? "card" : "wire";
 
   let xlmPreviewStroops: string | null = null;

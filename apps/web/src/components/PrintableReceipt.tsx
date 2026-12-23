@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { fromE7, type InvoiceReceipt } from "@waybill/sdk/browser";
+import { fromE7, type InvoiceReceipt } from "@paidmark/sdk/browser";
 import { currencyLabel, pct, usd } from "../format";
 import { STATUS_LABEL } from "../receipts";
 
@@ -16,7 +16,7 @@ export function PrintableReceipt({ receipt, names = {} }: { receipt: InvoiceRece
     <div className="print-only" data-testid="print-receipt">
       <header className="pr-head">
         <div>
-          <p className="pr-brand">Waybill</p>
+          <p className="pr-brand">Paidmark</p>
           <p className="pr-muted">Stablecoin invoicing and milestone escrow on Stellar</p>
         </div>
         <div className="pr-right">

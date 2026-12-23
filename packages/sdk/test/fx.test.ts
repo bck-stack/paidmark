@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  WAYBILL_ERRORS,
-  WaybillContractError,
+  PAIDMARK_ERRORS,
+  PaidmarkContractError,
   computePayAmount,
   currencyToSymbol,
   describeContractError,
@@ -139,19 +139,19 @@ describe("contract errors", () => {
     const raw = "HostError: Error(Contract, #15)\n...";
     expect(parseContractErrorCode(raw)).toBe(15);
     expect(describeContractError(raw)).toMatch(/SlippageExceeded/);
-    expect(new WaybillContractError(raw).errorName).toBe("SlippageExceeded");
+    expect(new PaidmarkContractError(raw).errorName).toBe("SlippageExceeded");
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
   it("covers all 34 codes, including FuturePriceTimestamp (#27), #28 to #32 and the dual-oracle and refund codes #33 and #34", () => {
-    expect(Object.keys(WAYBILL_ERRORS)).toHaveLength(34);
-    expect(WAYBILL_ERRORS[33]?.name).toBe("OracleDivergence");
-    expect(WAYBILL_ERRORS[34]?.name).toBe("InsufficientUnallocated");
-    expect(WAYBILL_ERRORS[27]?.name).toBe("FuturePriceTimestamp");
-    expect(WAYBILL_ERRORS[28]?.name).toBe("TxAlreadyReconciled");
-    expect(WAYBILL_ERRORS[29]?.name).toBe("MilestonePendingReview");
-    expect(WAYBILL_ERRORS[30]?.name).toBe("MilestoneDisputed");
-    expect(WAYBILL_ERRORS[31]?.name).toBe("MilestoneNotDelivered");
-    expect(WAYBILL_ERRORS[32]?.name).toBe("ReviewWindowClosed");
+    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(34);
+    expect(PAIDMARK_ERRORS[33]?.name).toBe("OracleDivergence");
+    expect(PAIDMARK_ERRORS[34]?.name).toBe("InsufficientUnallocated");
+    expect(PAIDMARK_ERRORS[27]?.name).toBe("FuturePriceTimestamp");
+    expect(PAIDMARK_ERRORS[28]?.name).toBe("TxAlreadyReconciled");
+    expect(PAIDMARK_ERRORS[29]?.name).toBe("MilestonePendingReview");
+    expect(PAIDMARK_ERRORS[30]?.name).toBe("MilestoneDisputed");
+    expect(PAIDMARK_ERRORS[31]?.name).toBe("MilestoneNotDelivered");
+    expect(PAIDMARK_ERRORS[32]?.name).toBe("ReviewWindowClosed");
   });
 });

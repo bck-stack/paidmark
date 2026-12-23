@@ -4,7 +4,7 @@
  *   node examples/create-invoice.mjs https://your-studio.example/webhooks
  *
  * Without an address the demo studio on the payment page gets the events.
- * WAYBILL_API points the example at another server (default: the live one).
+ * PAIDMARK_API points the example at another server (default: the live one).
  */
 import { pathToFileURL } from "node:url";
 
@@ -30,7 +30,7 @@ export async function createInvoice(api, { reference, amount, webhookUrl }) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const api = process.env.WAYBILL_API ?? "https://waybill-pay.onrender.com";
+  const api = process.env.PAIDMARK_API ?? "https://paidmark.onrender.com";
   const r = await createInvoice(api, { reference: "Logo design", amount: "20", webhookUrl: process.argv[2] ?? "demo-studio" });
   console.log(`Invoice #${r.invoiceId}\nPay page        ${r.payPage}\nSigning secret  ${r.signingSecret}`);
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@waybill/sdk/browser";
+import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { DEMO_STUDIO, api, withinDemoFundingCap, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { splitVaults } from "../accounts";
 import { BeTheClient } from "../components/BeTheClient";
@@ -27,7 +27,7 @@ interface Created {
   invoiceId: number;
   muxedAddress: string;
   txHash: string;
-  /** Per-invoice cancel code, also saved in this browser (`waybill.cancelCodes`); relayer-issued invoices only. */
+  /** Per-invoice cancel code, also saved in this browser (`paidmark.cancelCodes`); relayer-issued invoices only. */
   cancelCode?: string;
   webhook?: IssuedWebhook | null;
   quote: FxQuoteJson;
@@ -409,7 +409,7 @@ function SingleInvoice({
               </div>
               <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">
                 {plain
-                  ? "Your passkey account becomes the invoice's seller on-chain, so only your passkey can cancel it. The quick demo option issues it from Waybill's demo relayer instead and gives you a cancel code."
+                  ? "Your passkey account becomes the invoice's seller on-chain, so only your passkey can cancel it. The quick demo option issues it from Paidmark's demo relayer instead and gives you a cancel code."
                   : `create_invoice(creator = ${wallet.meta.accountAddress.slice(0, 6)}...${wallet.meta.accountAddress.slice(-4)}): creator.require_auth() runs your account's WebAuthn __check_auth, fee-bumped by the sponsor. The relayer option uses the API channel as creator and returns an HMAC cancelCode.`}
               </p>
             </div>
@@ -420,7 +420,7 @@ function SingleInvoice({
               </Button>
               <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">
                 {plain
-                  ? "Issued from Waybill's demo relayer, no setup needed. Create a passkey in tab 1 to issue invoices as your own on-chain seller identity."
+                  ? "Issued from Paidmark's demo relayer, no setup needed. Create a passkey in tab 1 to issue invoices as your own on-chain seller identity."
                   : "Creator: the demo relayer (API channel account, HMAC cancelCode). Deploy a passkey in tab 1 to sign create_invoice as your own C... creator."}
               </p>
             </div>

@@ -4,12 +4,12 @@ import type { WebhookHub } from "./webhooks.js";
 
 /**
  * Agent and integrator discovery: `GET /llms.txt` (plain text) and
- * `GET /.well-known/waybill.json` (JSON). Both are built per request from the
+ * `GET /.well-known/paidmark.json` (JSON). Both are built per request from the
  * live origin, the deployed contracts and the recorded proof transactions.
  */
 export const TELEGRAM_BOT_HANDLE = "@waybill_pay_bot";
 export const TELEGRAM_BOT_URL = "https://t.me/waybill_pay_bot";
-export const REPOSITORY_URL = "https://github.com/bck-stack/waybill";
+export const REPOSITORY_URL = "https://github.com/bck-stack/paidmark";
 
 export interface DiscoveryProof {
   step: number;
@@ -44,11 +44,11 @@ export function requestOrigin(req: Request): string {
 
 export const API_ROUTES: { method: "GET" | "POST"; path: string; description: string }[] = [
   { method: "GET", path: "/api/health", description: "Network, sponsor and contract ids" },
-  { method: "GET", path: "/api/state", description: "Live ledger, Reflector FX health, escrow stats and invoices (15 s stale-while-revalidate cache, X-Waybill-Cache header, ?fresh=1 bypasses)" },
+  { method: "GET", path: "/api/state", description: "Live ledger, Reflector FX health, escrow stats and invoices (15 s stale-while-revalidate cache, X-Paidmark-Cache header, ?fresh=1 bypasses)" },
   { method: "GET", path: "/api/invoices", description: "Invoice list from the same cached snapshot" },
   { method: "GET", path: "/api/invoices/:id", description: "One invoice with milestone receipts and a live quote" },
   { method: "GET", path: "/api/invoices/:id/receipt", description: "Canonical receipt JSON and its SHA-256 fingerprint" },
-  { method: "GET", path: "/api/quote?currency=EUR&amount=250&pay=XLM", description: "Live waybill-fx-guard quote" },
+  { method: "GET", path: "/api/quote?currency=EUR&amount=250&pay=XLM", description: "Live paidmark-fx-guard quote" },
   { method: "GET", path: "/api/stats", description: "Cumulative on-chain totals, SHA-256 snapshot and heartbeat log" },
   { method: "POST", path: "/api/stats/check", description: "One read-only live heartbeat run (0 XLM)" },
   { method: "POST", path: "/api/self-test", description: "5 read-only contract simulations (0 XLM)" },
@@ -88,7 +88,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "GET", path: "/api/cctp/config", description: "Circle CCTP V2 on Stellar Testnet (domain 27): contracts, live reachability, forwarder bytes32" },
   { method: "GET", path: "/api/cctp/attestation/:domain/:txHash", description: "Circle sandbox attestation for a source-chain burn, with the raw message decoded (forwardRecipient from hook data)" },
   { method: "POST", path: "/api/cctp/receive", description: "Relay CctpForwarder.mint_and_forward(message, attestation), fee-bumped: USDC lands in the buyer's C... passkey account" },
-  { method: "GET", path: "/embed/waybill-button.js", description: "0-dependency Pay with Waybill button: <script src=.../embed/waybill-button.js data-invoice=ID></script>" },
+  { method: "GET", path: "/embed/paidmark-button.js", description: "0-dependency Pay with Paidmark button: <script src=.../embed/paidmark-button.js data-invoice=ID></script>" },
   { method: "GET", path: "/api/invoices/:id/notifications", description: "What the studio's server has been told about the invoice: events, tries, last answer, next try" },
   { method: "POST", path: "/api/invoices/:id/notifications/retry", description: "Send the waiting events again now" },
   { method: "POST", path: "/api/invoices/:id/studio", description: "Body { online }: switch the demo studio's server of a demo invoice off or on" },
@@ -100,25 +100,25 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "GET", path: "/api/telegram/status", description: "Telegram bot status: Mini App and callback query support, menu button URL and deep links" },
   { method: "GET", path: "/recovery", description: "Offline refund exit HTML (0 CDNs, default-src 'none')" },
   { method: "GET", path: "/llms.txt", description: "This guide as plain text" },
-  { method: "GET", path: "/.well-known/waybill.json", description: "This guide as JSON" },
+  { method: "GET", path: "/.well-known/paidmark.json", description: "This guide as JSON" },
 ];
 
 export const CLI_COMMANDS = [
-  "waybill status",
-  "waybill quote --currency EUR --amount 250 --pay XLM",
-  "waybill address <invoiceId>",
-  "waybill invoice <invoiceId>",
-  "waybill verify-passkey",
+  "paidmark status",
+  "paidmark quote --currency EUR --amount 250 --pay XLM",
+  "paidmark address <invoiceId>",
+  "paidmark invoice <invoiceId>",
+  "paidmark verify-passkey",
 ];
 
 export function discoveryDocument(origin: string, health: HealthInfo, proofs: DiscoveryProof[], webhooks: WebhookHub, invoices: DiscoveryInvoice[] = []) {
   const c = health.contracts;
   const usdc = invoices.find((i) => i.payAsset === "USDC");
   return {
-    name: "Waybill",
+    name: "Paidmark",
     description:
       "Bill in euros, get paid in USDC: seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
-    version: "waybill-discovery-v1",
+    version: "paidmark-discovery-v1",
     origin,
     network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },
     links: {
@@ -129,14 +129,14 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
       stats: `${origin}/?view=stats`,
       recovery: `${origin}/recovery`,
       llmsTxt: `${origin}/llms.txt`,
-      wellKnown: `${origin}/.well-known/waybill.json`,
+      wellKnown: `${origin}/.well-known/paidmark.json`,
       repository: REPOSITORY_URL,
     },
     contracts: {
-      "waybill-fx-guard": c.fxGuard,
-      "waybill-account-factory": c.accountFactory,
-      "waybill-escrow": c.escrow,
-      "waybill-passkey-account": { wasmHash: c.passkeyAccountWasmHash, note: "deployed per user by waybill-account-factory" },
+      "paidmark-fx-guard": c.fxGuard,
+      "paidmark-account-factory": c.accountFactory,
+      "paidmark-escrow": c.escrow,
+      "paidmark-passkey-account": { wasmHash: c.passkeyAccountWasmHash, note: "deployed per user by paidmark-account-factory" },
       reflectorOracle: c.reflectorOracle,
       nativeXlmSac: c.nativeXlmSac,
       usdcSac: c.usdcSac,
@@ -173,7 +173,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
         externalScripts: 0,
       },
     },
-    cli: { package: "@waybill/cli", commands: CLI_COMMANDS },
+    cli: { package: "@paidmark/cli", commands: CLI_COMMANDS },
     showcaseInvoices: invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, status: i.expectedStatus, settlement: i.payAsset ?? "XLM", checkout: `${origin}/?invoice=${i.invoiceId}` })),
     sellerIdentity: {
       passkeyCreator: "POST /api/invoices/prepare-create with creatorAccount (C... passkey account), then POST /api/invoices/submit-create; cancel with POST /api/invoices/:id/prepare-cancel and submit-cancel, take a new rate with prepare-requote and submit-requote",
@@ -190,7 +190,7 @@ export function llmsTxt(doc: DiscoveryDocument): string {
   const c = doc.contracts;
   const w = doc.webhooks;
   const lines = [
-    "# Waybill",
+    "# Paidmark",
     "",
     `> ${doc.description}`,
     "",
@@ -211,10 +211,10 @@ export function llmsTxt(doc: DiscoveryDocument): string {
     "",
     "## Contracts (Stellar Testnet)",
     "",
-    `- waybill-fx-guard: ${c["waybill-fx-guard"]}`,
-    `- waybill-account-factory: ${c["waybill-account-factory"]}`,
-    `- waybill-escrow: ${c["waybill-escrow"]}`,
-    `- waybill-passkey-account Wasm hash: ${c["waybill-passkey-account"].wasmHash} (one account per user, via the factory)`,
+    `- paidmark-fx-guard: ${c["paidmark-fx-guard"]}`,
+    `- paidmark-account-factory: ${c["paidmark-account-factory"]}`,
+    `- paidmark-escrow: ${c["paidmark-escrow"]}`,
+    `- paidmark-passkey-account Wasm hash: ${c["paidmark-passkey-account"].wasmHash} (one account per user, via the factory)`,
     `- Reflector oracle: ${c.reflectorOracle}`,
     `- Native XLM SAC: ${c.nativeXlmSac}`,
     `- USDC SAC: ${c.usdcSac}`,

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { deriveDepositBoxAddress } from "@waybill/sdk/browser";
+import { deriveDepositBoxAddress } from "@paidmark/sdk/browser";
 import type { InvoiceView } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { ModeProvider } from "./mode";

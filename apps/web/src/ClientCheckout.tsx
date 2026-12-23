@@ -5,7 +5,7 @@ import {
   slippageBps,
   splitAmount,
   type FxQuoteJson,
-} from "@waybill/sdk/browser";
+} from "@paidmark/sdk/browser";
 import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
@@ -102,7 +102,7 @@ export function ClientCheckout({
   }, []);
 
   useEffect(() => {
-    document.title = `Pay invoice #${invoiceId} | Waybill`;
+    document.title = `Pay invoice #${invoiceId} | Paidmark`;
   }, [invoiceId]);
 
   if (!inv || !detail) {
@@ -242,7 +242,7 @@ export function ClientCheckout({
       {!exhausted && inv.payer !== null && inv.payer === demoAccount && (
         <div className="mb-4 rounded-xl border border-line bg-paper p-4 text-[13px] text-ink-soft" data-testid="showcase-note">
           {mode === "plain"
-            ? `Invoice #${inv.id} is a showcase invoice paid by Waybill's Testnet demo key, which lives on the server, so you can try a gas-free approval right away without a wallet. To approve with your own fingerprint or face unlock instead, use "Be the Client" below. Once every milestone is paid out, this page offers a fresh live demo invoice.`
+            ? `Invoice #${inv.id} is a showcase invoice paid by Paidmark's Testnet demo key, which lives on the server, so you can try a gas-free approval right away without a wallet. To approve with your own fingerprint or face unlock instead, use "Be the Client" below. Once every milestone is paid out, this page offers a fresh live demo invoice.`
             : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so reviewers without a device can test gasless approval immediately. "Be the Client" below creates an invoice bound to your own browser WebAuthn passkey account, so you fund and release it with your own key. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
         </div>
       )}
@@ -358,7 +358,7 @@ export function ClientCheckout({
                 {releaseSigner === null
                   ? "The payer passkey for this invoice is not in this browser."
                   : releaseSigner === "wallet" && wallet
-                    ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Waybill's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
+                    ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Paidmark's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
                     : releaseSigner === "stellar"
                       ? `Signed in the Freighter (Varial) extension by the account that paid. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the network fee.`
                       : paidByExternalDemo
@@ -388,7 +388,7 @@ export function ClientCheckout({
               <Button
                 variant="secondary"
                 testId="checkout-csv"
-                onClick={() => download(`waybill-invoice-${inv.id}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail], { [inv.id]: sessionTxs }))}
+                onClick={() => download(`paidmark-invoice-${inv.id}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail], { [inv.id]: sessionTxs }))}
               >
                 Download Bookkeeping CSV
               </Button>

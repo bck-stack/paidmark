@@ -1,5 +1,5 @@
-/** `WaybillError` codes, mirrored from `contracts/waybill-types/src/error.rs`. */
-export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> = {
+/** `PaidmarkError` codes, mirrored from `contracts/paidmark-types/src/error.rs`. */
+export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> = {
   1: { name: "NotInitialized", message: "Contract is not initialized." },
   2: { name: "AlreadyInitialized", message: "Contract is already initialized." },
   3: { name: "InvalidPublicKey", message: "Passkey public key or credential id is invalid." },
@@ -36,7 +36,7 @@ export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> =
   34: { name: "InsufficientUnallocated", message: "The escrow holds less unallocated balance than this refund; funded invoices are never touched." },
 };
 
-/** Extracts a `WaybillError` code from a Soroban error string, if present. */
+/** Extracts a `PaidmarkError` code from a Soroban error string, if present. */
 export function parseContractErrorCode(message: string): number | null {
   const m = /Error\(Contract, #(\d+)\)/.exec(message);
   return m ? Number(m[1]) : null;
@@ -45,7 +45,7 @@ export function parseContractErrorCode(message: string): number | null {
 export function describeContractError(message: string): string {
   const code = parseContractErrorCode(message);
   if (code === null) return message;
-  const e = WAYBILL_ERRORS[code];
+  const e = PAIDMARK_ERRORS[code];
   return e ? `${e.name} (#${code}): ${e.message}` : `Contract error #${code}`;
 }
 
@@ -117,12 +117,12 @@ export function toError(e: unknown): Error {
   return err;
 }
 
-export class WaybillContractError extends Error {
+export class PaidmarkContractError extends Error {
   readonly code: number | null;
   readonly errorName: string | null;
   constructor(raw: string) {
     super(describeContractError(raw));
     this.code = parseContractErrorCode(raw);
-    this.errorName = this.code !== null ? (WAYBILL_ERRORS[this.code]?.name ?? null) : null;
+    this.errorName = this.code !== null ? (PAIDMARK_ERRORS[this.code]?.name ?? null) : null;
   }
 }

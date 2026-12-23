@@ -1,0 +1,1998 @@
+extern crate std;
+
+use paidmark_deposit_box::DepositBox;
+use paidmark_fx_guard::FxGuard;
+use paidmark_passkey_account::{PasskeyAccount, PasskeyAccountClient};
+use paidmark_types::test_support::{
+    price14, price8, MockChainlink, MockChainlinkClient, MockRedStone, MockRedStoneClient,
+    MockReflector, MockReflectorClient, SoftPasskey,
+};
+use paidmark_types::{MilestoneSpec, PaidmarkError, SplitRule};
+use soroban_sdk::{
+    symbol_short,
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke, MuxedAddress as _},
+    token::{StellarAssetClient, TokenClient},
+    vec,
+    xdr::{
+        HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limits, ScAddress,
+        ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+        SorobanAuthorizedInvocation, SorobanCredentials, StringM, VecM, WriteXdr,
+    },
+    Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, String, Symbol, TryFromVal, Val, Vec,
+};
+
+use crate::{
+    Escrow, EscrowClient, FundingMethod, InvoiceStatus, DISPUTE_TIMEOUT_SECS, REFUNDED_TX_MARKER,
+    REVIEW_WINDOW_SECS,
+};
+
+const NOW: u64 = 1_800_000_000;
+const DAY: u64 = 86_400;
+/// 25 EUR, 7 decimals.
+const AMOUNT_E7: i128 = 250_000_000;
+
+struct T {
+    env: Env,
+    oracle: MockReflectorClient<'static>,
+    fiat: MockReflectorClient<'static>,
+    redstone: MockRedStoneClient<'static>,
+    escrow: EscrowClient<'static>,
+    xlm: Address,
+    usdc: Address,
+    arbiter: Address,
+    creator: Address,
+    payer: Address,
+    contractor: Address,
+    tax: Address,
+    ops: Address,
+}
+
+impl T {
+    fn new() -> T {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(NOW);
+        let oracle_id = env.register(MockReflector, ());
+        let oracle = MockReflectorClient::new(&env, &oracle_id);
+        oracle.set_price(&symbol_short!("USDC"), &price14(9_997), &NOW);
+        oracle.set_price(&symbol_short!("XLM"), &price14(3_000), &NOW);
+        // Real EUR/USD from the fiat feed, RedStone as the second source.
+        let fiat_id = env.register(MockReflector, ());
+        let fiat = MockReflectorClient::new(&env, &fiat_id);
+        fiat.set_price(&symbol_short!("EUR"), &price14(10_702), &NOW);
+        let redstone_id = env.register(MockRedStone, ());
+        let redstone = MockRedStoneClient::new(&env, &redstone_id);
+        redstone.set_price(&String::from_str(&env, "XLM"), &price8(3_000), &NOW);
+        redstone.set_price(&String::from_str(&env, "USDC"), &price8(9_997), &NOW);
+        let chainlink_id = env.register(MockChainlink, ());
+        MockChainlinkClient::new(&env, &chainlink_id).set_eurc(&(price8(10_710) as i128), &NOW);
+        let admin = Address::generate(&env);
+        let arbiter = Address::generate(&env);
+        let guard = env.register(
+            FxGuard,
+            (
+                admin.clone(),
+                oracle_id,
+                fiat_id,
+                redstone_id,
+                chainlink_id,
+                900u64,
+                3_600u64,
+                86_400u64,
+                200u32,
+                200u32,
+            ),
+        );
+        let box_wasm = env.upload(DepositBox);
+        let escrow_id = env.register(Escrow, (admin.clone(), guard, arbiter.clone(), box_wasm));
+        let escrow = EscrowClient::new(&env, &escrow_id);
+        let xlm = env
+            .register_stellar_asset_contract_v2(Address::generate(&env))
+            .address();
+        let usdc = env
+            .register_stellar_asset_contract_v2(Address::generate(&env))
+            .address();
+        escrow.set_pay_token(&symbol_short!("XLM"), &xlm);
+        escrow.set_pay_token(&symbol_short!("USDC"), &usdc);
+        let payer = Address::generate(&env);
+        StellarAssetClient::new(&env, &xlm).mint(&payer, &1_000_000_000_000);
+        StellarAssetClient::new(&env, &usdc).mint(&payer, &1_000_000_000_000);
+        T {
+            arbiter,
+            creator: Address::generate(&env),
+            contractor: Address::generate(&env),
+            tax: Address::generate(&env),
+            ops: Address::generate(&env),
+            env,
+            oracle,
+            fiat,
+            redstone,
+            escrow,
+            xlm,
+            usdc,
+            payer,
+        }
+    }
+
+    /// Moves the XLM price on Reflector and RedStone together, so a test
+    /// can model an FX move without tripping the divergence guard.
+    fn set_xlm(&self, usd_e4: i128, timestamp: u64) {
+        self.oracle
+            .set_price(&symbol_short!("XLM"), &price14(usd_e4), &timestamp);
+        self.redstone.set_price(
+            &String::from_str(&self.env, "XLM"),
+            &price8(usd_e4 as u128),
+            &timestamp,
+        );
+    }
+
+    fn milestones(&self, bps: &[u32]) -> Vec<MilestoneSpec> {
+        let mut v = Vec::new(&self.env);
+        for (i, b) in bps.iter().enumerate() {
+            let label = if i == 0 { "Delivery" } else { "Sign-off" };
+            v.push_back(MilestoneSpec {
+                label: String::from_str(&self.env, label),
+                bps: *b,
+            });
+        }
+        v
+    }
+
+    fn splits(&self) -> Vec<SplitRule> {
+        vec![
+            &self.env,
+            SplitRule {
+                recipient: self.contractor.clone(),
+                bps: 8_000,
+            },
+            SplitRule {
+                recipient: self.tax.clone(),
+                bps: 1_500,
+            },
+            SplitRule {
+                recipient: self.ops.clone(),
+                bps: 500,
+            },
+        ]
+    }
+
+    fn create(&self, payer: Option<Address>) -> u64 {
+        self.create_with(payer, &[5_000, 5_000], AMOUNT_E7)
+    }
+
+    fn create_with(&self, payer: Option<Address>, ms: &[u32], amount: i128) -> u64 {
+        self.escrow.create_invoice(
+            &self.creator,
+            &payer,
+            &String::from_str(&self.env, "Q4 Design Retainer"),
+            &symbol_short!("EUR"),
+            &amount,
+            &self.xlm,
+            &symbol_short!("XLM"),
+            &150,
+            &(NOW + 7 * DAY),
+            &self.milestones(ms),
+            &self.splits(),
+        )
+    }
+
+    fn muxed(&self, id: u64) -> MuxedAddress {
+        MuxedAddress::new(&self.escrow.address, id)
+    }
+
+    fn quoted(&self, id: u64) -> i128 {
+        self.escrow.get_invoice(&id).quoted_pay_amount_stroops
+    }
+
+    fn fund(&self, id: u64) -> i128 {
+        let amount = self.quoted(id);
+        self.escrow
+            .deposit_for_invoice(&self.payer, self.muxed(id), &amount);
+        amount
+    }
+
+    fn bal(&self, who: &Address) -> i128 {
+        TokenClient::new(&self.env, &self.xlm).balance(who)
+    }
+
+    /// A stand-in for the 32-byte hash of the transfer transaction.
+    fn tx_ref(&self, n: u8) -> BytesN<32> {
+        BytesN::from_array(&self.env, &[n; 32])
+    }
+
+    /// Plain SAC transfer from `from` straight to invoice `id`'s W... address.
+    fn send_direct(&self, from: &Address, id: u64, amount: i128) {
+        TokenClient::new(&self.env, &self.xlm).transfer(from, self.muxed(id), &amount);
+    }
+}
+
+#[test]
+fn create_invoice_assigns_sequential_ids_and_quotes() {
+    let t = T::new();
+    let id = t.create(None);
+    assert_eq!(id, 1001);
+    assert_eq!(t.create(None), 1002);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Draft);
+    // 25 EUR * 1.0702 / 0.30 = 89.1833333 XLM, rounded up.
+    assert_eq!(inv.quoted_pay_amount_stroops, 891_833_334);
+    assert_eq!(inv.quoted_fx_rate_e7, 35_673_333);
+    assert_eq!(inv.released.len(), 2);
+    assert_eq!(
+        t.escrow.list_invoice_ids(&0, &10),
+        vec![&t.env, 1001u64, 1002u64]
+    );
+    assert_eq!(t.escrow.list_invoice_ids(&1, &10), vec![&t.env, 1002u64]);
+    assert_eq!(t.escrow.get_stats().total_invoices, 2);
+}
+
+#[test]
+fn create_invoice_requires_creator_auth() {
+    let t = T::new();
+    t.create(None);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.creator);
+}
+
+#[test]
+fn create_invoice_validation_errors() {
+    let t = T::new();
+    let reference = String::from_str(&t.env, "Ref");
+    let ms = t.milestones(&[5_000, 5_000]);
+    let sp = t.splits();
+    let eur = symbol_short!("EUR");
+    let xlm_sym = symbol_short!("XLM");
+    let exp = NOW + DAY;
+    let none: Option<Address> = None;
+    let e = &t.escrow;
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &0, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp
+        ),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &1_001, &exp, &ms,
+            &sp
+        ),
+        Err(Ok(PaidmarkError::SlippageExceeded))
+    );
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &NOW, &ms, &sp
+        ),
+        Err(Ok(PaidmarkError::InvalidExpiry))
+    );
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator,
+            &none,
+            &reference,
+            &eur,
+            &AMOUNT_E7,
+            &t.xlm,
+            &xlm_sym,
+            &150,
+            &(NOW + 400 * DAY),
+            &ms,
+            &sp
+        ),
+        Err(Ok(PaidmarkError::InvalidExpiry))
+    );
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.usdc, &xlm_sym, &150, &exp, &ms,
+            &sp
+        ),
+        Err(Ok(PaidmarkError::WrongContractAddress))
+    );
+    let bad_ms = t.milestones(&[5_000, 4_000]);
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &bad_ms,
+            &sp
+        ),
+        Err(Ok(PaidmarkError::InvalidMilestoneBps))
+    );
+    let bad_sp = vec![
+        &t.env,
+        SplitRule {
+            recipient: t.contractor.clone(),
+            bps: 9_999,
+        },
+    ];
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &ms,
+            &bad_sp
+        ),
+        Err(Ok(PaidmarkError::InvalidSplitBps))
+    );
+    let empty = String::from_str(&t.env, "");
+    assert_eq!(
+        e.try_create_invoice(
+            &t.creator, &none, &empty, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp
+        ),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn create_invoice_propagates_depeg_from_fx_guard() {
+    let t = T::new();
+    t.oracle
+        .set_price(&symbol_short!("USDC"), &price14(9_500), &NOW);
+    let r = t.escrow.try_create_invoice(
+        &t.creator,
+        &None,
+        &String::from_str(&t.env, "USD invoice"),
+        &symbol_short!("USDC"),
+        &AMOUNT_E7,
+        &t.usdc,
+        &symbol_short!("USDC"),
+        &150,
+        &(NOW + DAY),
+        &t.milestones(&[10_000]),
+        &t.splits(),
+    );
+    assert_eq!(r, Err(Ok(PaidmarkError::StablecoinDepegged)));
+}
+
+#[test]
+fn muxed_deposit_funds_invoice_and_binds_payer() {
+    let t = T::new();
+    let id = t.create(None);
+    let before = t.bal(&t.payer);
+    let amount = t.fund(id);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.payer, Some(t.payer.clone()));
+    assert_eq!(inv.funded_amount, amount);
+    assert_eq!(inv.funding_method, FundingMethod::MuxedDeposit);
+    // 89.1833334 XLM at 0.30 USD.
+    assert_eq!(inv.locked_pay_usd_e7, 267_550_000);
+    assert_eq!(t.bal(&t.payer), before - amount);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.get_stats().funded_invoices, 1);
+}
+
+#[test]
+fn muxed_address_strkey_is_w_address() {
+    let t = T::new();
+    let id = t.create(None);
+    let m = t.muxed(id);
+    assert_eq!(m.id(), Some(1001));
+    assert_eq!(m.address(), t.escrow.address);
+    let mut buf = [0u8; 69];
+    let s = m.to_strkey();
+    s.copy_into_slice(&mut buf[..s.len() as usize]);
+    assert_eq!(buf[0], b'W');
+}
+
+#[test]
+fn deposit_to_other_contract_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    let other = Address::generate(&t.env);
+    let wrong = MuxedAddress::new(&other, id);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, &wrong, &t.quoted(id)),
+        Err(Ok(PaidmarkError::WrongContractAddress))
+    );
+}
+
+#[test]
+fn deposit_without_muxed_id_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    let plain = MuxedAddress::from(&t.escrow.address);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, &plain, &t.quoted(id)),
+        Err(Ok(PaidmarkError::MissingInvoiceId))
+    );
+}
+
+#[test]
+fn deposit_to_unknown_invoice_is_rejected() {
+    let t = T::new();
+    t.create(None);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(4242), &1_000),
+        Err(Ok(PaidmarkError::InvoiceNotFound))
+    );
+}
+
+#[test]
+fn underpayment_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &(t.quoted(id) - 1)),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+}
+
+#[test]
+fn slippage_beyond_guard_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    // XLM drops 5%, so the live quote needs far more XLM than quoted.
+    t.set_xlm(2_850, NOW);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &2_000_000_000),
+        Err(Ok(PaidmarkError::SlippageExceeded))
+    );
+}
+
+#[test]
+fn slippage_within_guard_is_accepted() {
+    let t = T::new();
+    let id = t.create(None);
+    // XLM drops 1%, inside the 150 bps guard.
+    t.set_xlm(2_970, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert!(live > t.quoted(id));
+    t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &live);
+    assert_eq!(t.escrow.get_invoice(&id).funded_amount, live);
+}
+
+#[test]
+fn stale_oracle_blocks_deposit() {
+    let t = T::new();
+    let id = t.create(None);
+    t.env.ledger().set_timestamp(NOW + 1_000);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &t.quoted(id)),
+        Err(Ok(PaidmarkError::StaleOraclePrice))
+    );
+}
+
+#[test]
+fn bound_payer_is_enforced() {
+    let t = T::new();
+    let someone = Address::generate(&t.env);
+    let id = t.create(Some(someone));
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &t.quoted(id)),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+}
+
+#[test]
+fn double_funding_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &t.quoted(id)),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn deposit_after_expiry_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    t.set_xlm(3_000, NOW + 8 * DAY);
+    t.fiat
+        .set_price(&symbol_short!("EUR"), &price14(10_702), &(NOW + 8 * DAY));
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &t.quoted(id)),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn deposit_requires_payer_auth_including_token_transfer() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.payer);
+    // Root is deposit_for_invoice, with the token transfer as sub-invocation.
+    assert_eq!(auths[0].1.sub_invocations.len(), 1);
+}
+
+#[test]
+fn full_release_splits_exactly_with_zero_dust() {
+    let t = T::new();
+    let id = t.create(None);
+    let funded = t.fund(id);
+    let r0 = t.escrow.release_milestone(&id, &0);
+    assert_eq!(r0.payout_amount, funded / 2);
+    assert_eq!(
+        t.escrow.get_invoice(&id).status,
+        InvoiceStatus::PartiallyReleased
+    );
+    let r1 = t.escrow.release_milestone(&id, &1);
+    assert_eq!(r0.payout_amount + r1.payout_amount, funded);
+    for r in [&r0, &r1] {
+        let sum: i128 = r.payouts.iter().map(|p| p.amount).sum();
+        assert_eq!(sum, r.payout_amount);
+    }
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Completed);
+    assert_eq!(inv.released_amount, funded);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    let total = t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops);
+    assert_eq!(total, funded);
+    // Each milestone pays 445_916_667, split 80 / 15 / 5 with floors and the
+    // remainder to the last recipient.
+    assert_eq!(t.bal(&t.contractor), 713_466_666);
+    assert_eq!(t.bal(&t.tax), 133_775_000);
+    assert_eq!(t.bal(&t.ops), 44_591_668);
+    assert_eq!(t.escrow.get_receipts(&id).len(), 2);
+    let stats = t.escrow.get_stats();
+    assert_eq!(stats.completed_invoices, 1);
+    assert_eq!(stats.milestones_released, 2);
+}
+
+#[test]
+fn out_of_order_release_still_has_zero_dust() {
+    let t = T::new();
+    let id = t.create_with(None, &[3_333, 3_333, 3_334], AMOUNT_E7);
+    let amount = t.quoted(id) + 7;
+    t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &amount);
+    t.escrow.release_milestone(&id, &2);
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), amount);
+}
+
+#[test]
+fn release_errors() {
+    let t = T::new();
+    let id = t.create(None);
+    assert_eq!(
+        t.escrow.try_release_milestone(&id, &0),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.fund(id);
+    assert_eq!(
+        t.escrow.try_release_milestone(&id, &2),
+        Err(Ok(PaidmarkError::InvalidMilestoneIndex))
+    );
+    t.escrow.release_milestone(&id, &0);
+    assert_eq!(
+        t.escrow.try_release_milestone(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneAlreadyReleased))
+    );
+    assert_eq!(
+        t.escrow.try_release_milestone(&9_999, &0),
+        Err(Ok(PaidmarkError::InvoiceNotFound))
+    );
+}
+
+#[test]
+fn release_requires_payer_auth() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    t.escrow.release_milestone(&id, &0);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.payer);
+}
+
+#[test]
+fn release_without_any_auth_fails() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    t.env.set_auths(&[]);
+    assert!(t.escrow.try_release_milestone(&id, &0).is_err());
+    assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Funded);
+}
+
+#[test]
+fn refund_before_expiry_is_rejected() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::InvoiceNotExpired))
+    );
+}
+
+#[test]
+fn refund_after_expiry_returns_unreleased_balance() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let funded = t.fund(id);
+    let r0 = t.escrow.release_milestone(&id, &0);
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    let refunded = t.escrow.refund_expired(&id);
+    assert_eq!(refunded, funded - r0.payout_amount);
+    assert_eq!(t.bal(&t.payer), start - r0.payout_amount);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Refunded);
+    assert_eq!(inv.refunded_amount, refunded);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn refund_after_expiry_is_permissionless() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    t.env.set_auths(&[]);
+    assert!(t.escrow.try_refund_expired(&id).is_ok());
+}
+
+#[test]
+fn completed_invoice_cannot_be_refunded() {
+    let t = T::new();
+    let id = t.create_with(None, &[10_000], AMOUNT_E7);
+    t.fund(id);
+    t.escrow.release_milestone(&id, &0);
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn creator_can_cancel_and_refund_immediately() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    t.fund(id);
+    let refunded = t.escrow.cancel_invoice(&id);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.creator);
+    assert_eq!(t.bal(&t.payer), start);
+    assert!(refunded > 0);
+    assert_eq!(t.escrow.get_stats().refunded_invoices, 1);
+}
+
+/// Authorization by `signer` (and nobody else) for
+/// `reconcile_direct_muxed_deposit(id, payer, tx_ref)`.
+fn reconcile_invoke<'a>(
+    t: &'a T,
+    id: u64,
+    payer: &Address,
+    tx_ref: &BytesN<32>,
+) -> MockAuthInvoke<'a> {
+    MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "reconcile_direct_muxed_deposit",
+        args: (id, payer.clone(), tx_ref.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    }
+}
+
+/// Authorization by one address for `fn_name(id, milestone_index)`.
+fn milestone_invoke<'a>(t: &'a T, fn_name: &'a str, id: u64, index: u32) -> MockAuthInvoke<'a> {
+    MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name,
+        args: (id, index).into_val(&t.env),
+        sub_invokes: &[],
+    }
+}
+
+#[test]
+fn direct_transfer_to_w_address_is_reconciled_by_the_arbiter() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let amount = t.quoted(id);
+    // A plain SAC transfer straight to the invoice W... address, no memo.
+    t.send_direct(&t.payer, id, amount);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(8));
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.arbiter);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funded_amount, amount);
+    assert_eq!(inv.funding_method, FundingMethod::DirectReconcile);
+    assert_eq!(t.escrow.get_stats().direct_reconciliations, 1);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.get_reconciled_tx(&t.tx_ref(8)), Some(id));
+    assert_eq!(t.escrow.get_reconciled_tx(&t.tx_ref(9)), None);
+}
+
+#[test]
+fn reconcile_cannot_reuse_funds_locked_by_other_invoices() {
+    let t = T::new();
+    let a = t.create(None);
+    t.fund(a);
+    let b = t.create(Some(t.payer.clone()));
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&b, &t.payer, &t.tx_ref(1)),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+}
+
+#[test]
+fn reconcile_with_wrong_payer_is_rejected() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    t.send_direct(&t.payer, id, t.quoted(id));
+    let thief = Address::generate(&t.env);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &thief, &t.tx_ref(1)),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+}
+
+#[test]
+fn reconcile_rejects_duplicate_tx_ref() {
+    let t = T::new();
+    let a = t.create(Some(t.payer.clone()));
+    let b = t.create(Some(t.payer.clone()));
+    t.send_direct(&t.payer, a, t.quoted(a));
+    // A second, unrelated deposit is also sitting in the pool.
+    t.send_direct(&t.payer, b, t.quoted(b));
+    let r = t.tx_ref(0xA1);
+    t.escrow.reconcile_direct_muxed_deposit(&a, &t.payer, &r);
+    // The same transfer can never fund a second invoice.
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&b, &t.payer, &r),
+        Err(Ok(PaidmarkError::TxAlreadyReconciled))
+    );
+    assert_eq!(t.escrow.get_invoice(&b).status, InvoiceStatus::Draft);
+    assert_eq!(PaidmarkError::TxAlreadyReconciled as u32, 28);
+    // b's own transfer reconciles under its own tx_ref.
+    t.escrow
+        .reconcile_direct_muxed_deposit(&b, &t.payer, &t.tx_ref(0xB2));
+    assert_eq!(t.escrow.get_reconciled_tx(&r), Some(a));
+    assert_eq!(t.escrow.get_reconciled_tx(&t.tx_ref(0xB2)), Some(b));
+}
+
+#[test]
+fn mallory_cannot_steal_victim_direct_deposit_via_self_bound_invoice() {
+    let t = T::new();
+    let victim = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&victim, &10_000_000_000);
+    let victim_invoice = t.create(None);
+    let amount = t.quoted(victim_invoice);
+
+    // Mallory creates her own invoice bound to herself as payer, with
+    // herself as creator, so she could cancel it and receive the "refund".
+    let mallory = Address::generate(&t.env);
+    let mallory_invoice = t.escrow.create_invoice(
+        &mallory,
+        &Some(mallory.clone()),
+        &String::from_str(&t.env, "Totally legit"),
+        &symbol_short!("EUR"),
+        &AMOUNT_E7,
+        &t.xlm,
+        &symbol_short!("XLM"),
+        &150,
+        &(NOW + 7 * DAY),
+        &t.milestones(&[10_000]),
+        &t.splits(),
+    );
+
+    // The honest victim pays their own W... address with a plain transfer.
+    t.send_direct(&victim, victim_invoice, amount);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+
+    // Mallory signs only for herself. Under the old permissionless rule for
+    // bound invoices this locked the victim's money into her invoice.
+    let fake_ref = t.tx_ref(0x66);
+    let invoke = reconcile_invoke(&t, mallory_invoice, &mallory, &fake_ref);
+    t.env.mock_auths(&[MockAuth {
+        address: &mallory,
+        invoke: &invoke,
+    }]);
+    let r = t
+        .escrow
+        .try_reconcile_direct_muxed_deposit(&mallory_invoice, &mallory, &fake_ref);
+    assert!(
+        matches!(r, Err(Err(_))),
+        "expected a host auth error, got {r:?}"
+    );
+    // No auth at all fails the same way.
+    t.env.set_auths(&[]);
+    assert!(matches!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&mallory_invoice, &mallory, &fake_ref),
+        Err(Err(_))
+    ));
+
+    let m = t.escrow.get_invoice(&mallory_invoice);
+    assert_eq!(m.status, InvoiceStatus::Draft);
+    assert_eq!(m.funded_amount, 0);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+    assert_eq!(t.escrow.get_reconciled_tx(&fake_ref), None);
+
+    // Only the arbiter, with the real transfer's tx hash, can lock the
+    // victim's deposit, and only into the victim's invoice.
+    let real_ref = t.tx_ref(0x08);
+    let invoke = reconcile_invoke(&t, victim_invoice, &victim, &real_ref);
+    t.env.mock_auths(&[MockAuth {
+        address: &t.arbiter,
+        invoke: &invoke,
+    }]);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&victim_invoice, &victim, &real_ref);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.payer, Some(victim.clone()));
+    assert_eq!(inv.funded_amount, amount);
+
+    // Even the arbiter cannot reuse that tx for Mallory, and nothing is left
+    // in the pool for her invoice.
+    t.env.mock_all_auths();
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&mallory_invoice, &mallory, &real_ref),
+        Err(Ok(PaidmarkError::TxAlreadyReconciled))
+    );
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&mallory_invoice, &mallory, &fake_ref),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    // Mallory's cancel refunds nothing; the victim's cancel refunds the victim.
+    assert_eq!(t.escrow.cancel_invoice(&mallory_invoice), 0);
+    assert_eq!(t.bal(&mallory), 0);
+    t.escrow.cancel_invoice(&victim_invoice);
+    assert_eq!(t.bal(&victim), 10_000_000_000);
+}
+
+#[test]
+fn reconcile_requires_arbiter_auth_not_creator_or_payer() {
+    let t = T::new();
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    t.send_direct(&t.payer, id, amount);
+    let r = t.tx_ref(3);
+    for who in [&t.creator, &t.payer] {
+        let invoke = reconcile_invoke(&t, id, &t.payer, &r);
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert!(matches!(
+            t.escrow
+                .try_reconcile_direct_muxed_deposit(&id, &t.payer, &r),
+            Err(Err(_))
+        ));
+    }
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Draft);
+    assert_eq!(inv.payer, None);
+    t.env.mock_all_auths();
+    t.escrow.reconcile_direct_muxed_deposit(&id, &t.payer, &r);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.arbiter);
+}
+
+#[test]
+fn arbiter_binds_true_payer_on_unbound_reconcile_and_refund_reaches_them() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let amount = t.quoted(id);
+    t.send_direct(&t.payer, id, amount);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(4));
+    assert_eq!(inv.payer, Some(t.payer.clone()));
+    // Locked to the true payer: a second reconcile cannot rebind it.
+    let mallory = Address::generate(&t.env);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &mallory, &t.tx_ref(5)),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&mallory), 0);
+}
+
+#[test]
+fn set_arbiter_requires_admin_and_moves_reconcile_rights() {
+    let t = T::new();
+    let new_arbiter = Address::generate(&t.env);
+    t.escrow.set_arbiter(&new_arbiter);
+    assert_eq!(t.escrow.get_config().arbiter, new_arbiter);
+    t.env.set_auths(&[]);
+    assert!(t.escrow.try_set_arbiter(&t.payer).is_err());
+    t.env.mock_all_auths();
+    let id = t.create(Some(t.payer.clone()));
+    t.send_direct(&t.payer, id, t.quoted(id));
+    let r = t.tx_ref(7);
+    let invoke = reconcile_invoke(&t, id, &t.payer, &r);
+    t.env.mock_auths(&[MockAuth {
+        address: &t.arbiter,
+        invoke: &invoke,
+    }]);
+    assert!(t
+        .escrow
+        .try_reconcile_direct_muxed_deposit(&id, &t.payer, &r)
+        .is_err());
+    t.env.mock_auths(&[MockAuth {
+        address: &new_arbiter,
+        invoke: &invoke,
+    }]);
+    assert!(t
+        .escrow
+        .try_reconcile_direct_muxed_deposit(&id, &t.payer, &r)
+        .is_ok());
+}
+
+/* ---------------- contractor review window and disputes ---------------- */
+
+#[test]
+fn delivered_milestone_blocks_refund_and_cancel_then_contractor_claims_after_review() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let funded = t.fund(id);
+
+    // Day 1: the lead contractor marks milestone 0 delivered.
+    t.env.ledger().set_timestamp(NOW + DAY);
+    let ends = t.escrow.mark_milestone_delivered(&id, &0);
+    assert_eq!(ends, NOW + DAY + REVIEW_WINDOW_SECS);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.contractor);
+
+    // The client cannot rug the contractor during review.
+    assert_eq!(
+        t.escrow.try_cancel_invoice(&id),
+        Err(Ok(PaidmarkError::MilestonePendingReview))
+    );
+    t.env.ledger().set_timestamp(NOW + 7 * DAY + 1);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::MilestonePendingReview))
+    );
+    // Nor can anyone claim early.
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(PaidmarkError::MilestonePendingReview))
+    );
+
+    // The window passes without a dispute: anyone can claim, no auth needed.
+    t.env.ledger().set_timestamp(NOW + DAY + REVIEW_WINDOW_SECS);
+    t.env.set_auths(&[]);
+    let receipt = t.escrow.claim_milestone_after_review(&id, &0);
+    assert!(t.env.auths().is_empty());
+    assert_eq!(receipt.payout_amount, funded / 2);
+    let paid: i128 = receipt.payouts.iter().map(|p| p.amount).sum();
+    assert_eq!(paid, receipt.payout_amount);
+    assert_eq!(
+        t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops),
+        receipt.payout_amount
+    );
+    let review = t.escrow.get_milestone_review(&id);
+    assert!(review.get_unchecked(0).released);
+    assert_eq!(review.get_unchecked(0).delivered_at, 0);
+
+    // The undelivered milestone 1 still goes back to the payer on expiry,
+    // and 0 stroops stay behind.
+    let refunded = t.escrow.refund_expired(&id);
+    assert_eq!(refunded, funded - receipt.payout_amount);
+    assert_eq!(t.bal(&t.payer), start - receipt.payout_amount);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    assert_eq!(PaidmarkError::MilestonePendingReview as u32, 29);
+}
+
+#[test]
+fn claim_of_last_milestone_completes_invoice_with_zero_dust() {
+    let t = T::new();
+    let id = t.create_with(None, &[3_333, 3_333, 3_334], AMOUNT_E7);
+    let amount = t.quoted(id) + 7;
+    t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &amount);
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    t.escrow.mark_milestone_delivered(&id, &2);
+    t.env.ledger().set_timestamp(NOW + REVIEW_WINDOW_SECS);
+    t.escrow.claim_milestone_after_review(&id, &2);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Completed);
+    assert_eq!(inv.released_amount, amount);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), amount);
+}
+
+#[test]
+fn dispute_blocks_claim_and_refund_until_arbiter_releases_to_contractor() {
+    let t = T::new();
+    let id = t.create(None);
+    let funded = t.fund(id);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    t.env.ledger().set_timestamp(NOW + DAY);
+    t.escrow.dispute_milestone(&id, &0);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.payer);
+    assert!(t.escrow.get_milestone_review(&id).get_unchecked(0).disputed);
+
+    // Auto-claim is paused, and so is the refund.
+    t.env.ledger().set_timestamp(NOW + 10 * DAY);
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    assert_eq!(
+        t.escrow.try_dispute_milestone(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    assert_eq!(PaidmarkError::MilestoneDisputed as u32, 30);
+
+    // Only the arbiter resolves.
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "resolve_dispute",
+        args: (id, 0u32, true).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    for who in [&t.payer, &t.contractor, &t.creator] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert!(matches!(
+            t.escrow.try_resolve_dispute(&id, &0, &true),
+            Err(Err(_))
+        ));
+    }
+    t.env.mock_all_auths();
+    let receipt = t.escrow.resolve_dispute(&id, &0, &true).unwrap();
+    let auths = t.env.auths();
+    assert_eq!(auths[0].0, t.arbiter);
+    assert_eq!(receipt.payout_amount, funded / 2);
+    assert_eq!(
+        t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops),
+        funded / 2
+    );
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(review.released);
+    assert!(!review.disputed);
+    // Resolving again is not possible.
+    assert_eq!(
+        t.escrow.try_resolve_dispute(&id, &0, &true),
+        Err(Ok(PaidmarkError::MilestoneAlreadyReleased))
+    );
+}
+
+#[test]
+fn arbiter_rejecting_dispute_lets_payer_refund_after_expiry() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    t.fund(id);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    t.escrow.dispute_milestone(&id, &0);
+    assert_eq!(t.escrow.resolve_dispute(&id, &0, &false), None);
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(review.delivered_at, 0);
+    assert!(!review.disputed);
+    assert!(!review.released);
+    // Not disputed any more, so a second resolve is rejected.
+    assert_eq!(
+        t.escrow.try_resolve_dispute(&id, &0, &false),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneNotDelivered))
+    );
+    t.escrow.refund_expired(&id);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.contractor), 0);
+}
+
+#[test]
+fn dispute_blocks_refund_before_arbiter_timeout_and_unlocks_after_14_days() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let funded = t.fund(id);
+
+    // Day 1: delivered. Day 2: the payer disputes. The arbiter then vanishes.
+    t.env.ledger().set_timestamp(NOW + DAY);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    let disputed_at = NOW + 2 * DAY;
+    t.env.ledger().set_timestamp(disputed_at);
+    t.escrow.dispute_milestone(&id, &0);
+    let timeout = disputed_at + DISPUTE_TIMEOUT_SECS;
+    assert_eq!(DISPUTE_TIMEOUT_SECS, 14 * DAY);
+
+    // Expiry (day 7) has passed, but the arbiter still has time to decide.
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    t.env.ledger().set_timestamp(timeout - 1);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    assert_eq!(
+        t.escrow.try_cancel_invoice(&id),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+
+    // 14 days after the dispute the lock lapses. The automatic claim stays
+    // blocked (only the arbiter can rule for the contractor) ...
+    t.env.ledger().set_timestamp(timeout);
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneDisputed))
+    );
+    // ... and anyone can trigger the payer's refund, with no auth at all.
+    t.env.set_auths(&[]);
+    let refunded = t.escrow.refund_expired(&id);
+    assert!(t.env.auths().is_empty());
+    assert_eq!(refunded, funded);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), 0);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Refunded);
+    assert_eq!(inv.refunded_amount, funded);
+}
+
+#[test]
+fn milestone_review_reports_dispute_timestamp_and_arbiter_timeout() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    let fresh = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!((fresh.disputed_at, fresh.dispute_timeout_at), (0, 0));
+
+    t.env.ledger().set_timestamp(NOW + DAY);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    let delivered = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(delivered.delivered_at, NOW + DAY);
+    assert!(!delivered.disputed);
+    assert_eq!(
+        (delivered.disputed_at, delivered.dispute_timeout_at),
+        (0, 0)
+    );
+
+    t.env.ledger().set_timestamp(NOW + 3 * DAY);
+    t.escrow.dispute_milestone(&id, &0);
+    let review = t.escrow.get_milestone_review(&id);
+    let r0 = review.get_unchecked(0);
+    assert!(r0.disputed);
+    assert_eq!(r0.delivered_at, NOW + DAY);
+    assert_eq!(r0.review_ends_at, NOW + DAY + REVIEW_WINDOW_SECS);
+    assert_eq!(r0.disputed_at, NOW + 3 * DAY);
+    assert_eq!(r0.dispute_timeout_at, NOW + 3 * DAY + DISPUTE_TIMEOUT_SECS);
+    // The other milestone is untouched.
+    let r1 = review.get_unchecked(1);
+    assert!(!r1.disputed);
+    assert_eq!((r1.disputed_at, r1.dispute_timeout_at), (0, 0));
+
+    // Resolving clears the dispute timestamps with the other review flags.
+    t.escrow.resolve_dispute(&id, &0, &false);
+    let cleared = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(!cleared.disputed);
+    assert_eq!(cleared.delivered_at, 0);
+    assert_eq!((cleared.disputed_at, cleared.dispute_timeout_at), (0, 0));
+}
+
+#[test]
+fn review_entry_points_validate_roles_state_and_window() {
+    let t = T::new();
+    let id = t.create(None);
+    // Draft invoices cannot be delivered.
+    assert_eq!(
+        t.escrow.try_mark_milestone_delivered(&id, &0),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.fund(id);
+    assert_eq!(
+        t.escrow.try_mark_milestone_delivered(&id, &5),
+        Err(Ok(PaidmarkError::InvalidMilestoneIndex))
+    );
+    // Nothing delivered yet.
+    assert_eq!(
+        t.escrow.try_dispute_milestone(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneNotDelivered))
+    );
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(PaidmarkError::MilestoneNotDelivered))
+    );
+    assert_eq!(PaidmarkError::MilestoneNotDelivered as u32, 31);
+    // A non-disputed milestone cannot be resolved.
+    assert_eq!(
+        t.escrow.try_resolve_dispute(&id, &0, &true),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+
+    // Only the lead contractor can mark delivery, only the payer can dispute.
+    let mallory = Address::generate(&t.env);
+    let mark = milestone_invoke(&t, "mark_milestone_delivered", id, 0);
+    for who in [&mallory, &t.payer, &t.tax] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &mark,
+        }]);
+        assert!(matches!(
+            t.escrow.try_mark_milestone_delivered(&id, &0),
+            Err(Err(_))
+        ));
+    }
+    t.env.mock_auths(&[MockAuth {
+        address: &t.contractor,
+        invoke: &mark,
+    }]);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    t.env.mock_all_auths();
+    assert_eq!(
+        t.escrow.try_mark_milestone_delivered(&id, &0),
+        Err(Ok(PaidmarkError::MilestonePendingReview))
+    );
+    let dispute = milestone_invoke(&t, "dispute_milestone", id, 0);
+    for who in [&mallory, &t.contractor, &t.creator] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &dispute,
+        }]);
+        assert!(matches!(
+            t.escrow.try_dispute_milestone(&id, &0),
+            Err(Err(_))
+        ));
+    }
+
+    // The dispute window closes with the review window.
+    t.env.mock_all_auths();
+    t.env.ledger().set_timestamp(NOW + REVIEW_WINDOW_SECS);
+    assert_eq!(
+        t.escrow.try_dispute_milestone(&id, &0),
+        Err(Ok(PaidmarkError::ReviewWindowClosed))
+    );
+    assert_eq!(PaidmarkError::ReviewWindowClosed as u32, 32);
+
+    // Delivery cannot be marked after expiry, so a contractor cannot block a
+    // refund that is already due.
+    t.env.ledger().set_timestamp(NOW);
+    let other = t.create(None);
+    t.fund(other);
+    t.env.ledger().set_timestamp(NOW + 7 * DAY + 1);
+    assert_eq!(
+        t.escrow.try_mark_milestone_delivered(&other, &0),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    assert!(t.escrow.try_refund_expired(&other).is_ok());
+}
+
+#[test]
+fn payer_can_still_release_a_delivered_or_disputed_milestone_early() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.mark_milestone_delivered(&id, &1);
+    t.escrow.dispute_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Completed);
+    let review = t.escrow.get_milestone_review(&id);
+    for r in review.iter() {
+        assert!(r.released);
+        assert!(!r.disputed);
+        assert_eq!(r.delivered_at, 0);
+    }
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn usdc_invoice_settles_in_usdc() {
+    let t = T::new();
+    let id = t.escrow.create_invoice(
+        &t.creator,
+        &None,
+        &String::from_str(&t.env, "USD retainer"),
+        &symbol_short!("USDC"),
+        &1_000_000_000,
+        &t.usdc,
+        &symbol_short!("USDC"),
+        &150,
+        &(NOW + DAY),
+        &t.milestones(&[10_000]),
+        &t.splits(),
+    );
+    assert_eq!(t.quoted(id), 1_000_000_000);
+    t.escrow
+        .deposit_for_invoice(&t.payer, t.muxed(id), &1_000_000_000);
+    t.escrow.release_milestone(&id, &0);
+    let c = TokenClient::new(&t.env, &t.usdc).balance(&t.contractor);
+    assert_eq!(c, 800_000_000);
+}
+
+fn auth_payload(
+    env: &Env,
+    nonce: i64,
+    expiration: u32,
+    inv: &SorobanAuthorizedInvocation,
+) -> [u8; 32] {
+    let preimage = HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+        network_id: env.ledger().network_id().to_array().into(),
+        nonce,
+        signature_expiration_ledger: expiration,
+        invocation: inv.clone(),
+    });
+    let bytes = preimage.to_xdr(Limits::none()).unwrap();
+    env.crypto()
+        .sha256(&Bytes::from_slice(env, &bytes))
+        .to_array()
+}
+
+fn to_sc<V: IntoVal<Env, Val>>(env: &Env, v: V) -> ScVal {
+    let val: Val = v.into_val(env);
+    ScVal::try_from_val(env, &val).unwrap()
+}
+
+#[test]
+fn passkey_payer_releases_with_real_webauthn_signature() {
+    let t = T::new();
+    let pk = SoftPasskey::from_seed(21);
+    let account = t.env.register(
+        PasskeyAccount,
+        (
+            pk.credential_id(&t.env),
+            pk.public_key(&t.env),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&account, &10_000_000_000);
+    let id = t.create(Some(account.clone()));
+    let amount = t.quoted(id);
+    t.escrow.deposit_for_invoice(&account, t.muxed(id), &amount);
+
+    let account_sc: ScAddress = account.clone().into();
+    let inv = SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: t.escrow.address.clone().into(),
+            function_name: StringM::try_from("release_milestone").unwrap().into(),
+            args: std::vec![to_sc(&t.env, id), to_sc(&t.env, 0u32)]
+                .try_into()
+                .unwrap(),
+        }),
+        sub_invocations: VecM::default(),
+    };
+    let payload = auth_payload(&t.env, 99, 10_000, &inv);
+    let sig = Some(pk.sign(&t.env, &payload));
+    t.env.set_auths(&[SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: account_sc,
+            nonce: 99,
+            signature_expiration_ledger: 10_000,
+            signature: to_sc(&t.env, sig),
+        }),
+        root_invocation: inv,
+    }]);
+    let receipt = t.escrow.release_milestone(&id, &0);
+    assert_eq!(receipt.payout_amount, amount / 2);
+    assert_eq!(
+        PasskeyAccountClient::new(&t.env, &account)
+            .get_signer()
+            .auth_count,
+        1
+    );
+    // The same signed entry cannot be replayed for the second milestone.
+    assert!(t.escrow.try_release_milestone(&id, &1).is_err());
+}
+
+#[test]
+fn pay_token_registration_requires_admin() {
+    let t = T::new();
+    let token = Address::generate(&t.env);
+    t.escrow.set_pay_token(&Symbol::new(&t.env, "EURC"), &token);
+    assert_eq!(t.escrow.get_pay_token(&symbol_short!("EURC")), Some(token));
+    t.env.set_auths(&[]);
+    assert!(t
+        .escrow
+        .try_set_pay_token(&symbol_short!("EURC"), &t.xlm)
+        .is_err());
+}
+
+/* ---------------- tolerance, refunds, requote ---------------- */
+
+/// Authorization by one address for
+/// `refund_unallocated_deposit(token, recipient, amount, tx_ref)`.
+fn refund_unallocated_invoke<'a>(
+    t: &'a T,
+    recipient: &Address,
+    amount: i128,
+    tx_ref: &BytesN<32>,
+) -> MockAuthInvoke<'a> {
+    MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "refund_unallocated_deposit",
+        args: (t.xlm.clone(), recipient.clone(), amount, tx_ref.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    }
+}
+
+/// Test A: the customer sends exactly the quote shown at creation, then XLM
+/// falls 0.5% (the live quote rises about 0.5%) before the arbiter
+/// reconciles. Inside the 150 bps guard the deposit is locked as sent.
+#[test]
+fn reconcile_accepts_exact_creation_quote_after_half_percent_fx_tick() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let sent = t.quoted(id);
+    t.send_direct(&t.payer, id, sent);
+    t.set_xlm(2_985, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert!(live > sent, "the live quote must now exceed the deposit");
+    // 0.5025% short of the live quote, well inside 150 bps.
+    assert!((live - sent) * 10_000 <= live * 60);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xA0));
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funded_amount, sent);
+    assert_eq!(inv.funding_method, FundingMethod::DirectReconcile);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), sent);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    // Releases still pay out the full deposit with 0 dust.
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), sent);
+}
+
+#[test]
+fn reconcile_still_rejects_a_deposit_below_the_slippage_floor() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let quoted = t.quoted(id);
+    // 2% short of the quote: outside the 150 bps tolerance.
+    t.send_direct(&t.payer, id, quoted * 98 / 100);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xA1)),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Draft);
+}
+
+/// Test B, large FX move: the customer sent the exact creation quote, XLM
+/// fell 5% so the invoice cannot be reconciled any more. The arbiter refunds
+/// 100% of the stranded deposit to the verified sender, the tx_ref cannot be
+/// replayed, and a funded invoice in the same escrow is untouched.
+#[test]
+fn stranded_deposit_after_large_fx_move_is_refunded_and_funded_invoices_stay_intact() {
+    let t = T::new();
+    // An unrelated invoice that is already funded and locked.
+    let locked = t.create(None);
+    let locked_amount = t.fund(locked);
+
+    let customer = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&customer, &10_000_000_000);
+    let id = t.create(Some(customer.clone()));
+    let sent = t.quoted(id);
+    t.send_direct(&customer, id, sent);
+    t.set_xlm(2_850, NOW);
+    let transfer = t.tx_ref(0xB0);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &customer, &transfer),
+        Err(Ok(PaidmarkError::SlippageExceeded))
+    );
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), sent);
+
+    // More than the unallocated balance would dip into invoice `locked`.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &(sent + 1), &transfer),
+        Err(Ok(PaidmarkError::InsufficientUnallocated))
+    );
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &0, &transfer),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+
+    let refunded = t
+        .escrow
+        .refund_unallocated_deposit(&t.xlm, &customer, &sent, &transfer);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.arbiter);
+    assert_eq!(refunded, sent);
+    assert_eq!(t.bal(&customer), 10_000_000_000);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    assert_eq!(
+        t.escrow.get_reconciled_tx(&transfer),
+        Some(REFUNDED_TX_MARKER)
+    );
+
+    // Replay fails with TxAlreadyReconciled (#28), for a refund and for a reconcile.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &1, &transfer),
+        Err(Ok(PaidmarkError::TxAlreadyReconciled))
+    );
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &customer, &transfer),
+        Err(Ok(PaidmarkError::TxAlreadyReconciled))
+    );
+
+    // Invoice `locked` keeps every stroop and still releases in full.
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), locked_amount);
+    assert_eq!(t.bal(&t.escrow.address), locked_amount);
+    t.escrow.release_milestone(&locked, &0);
+    t.escrow.release_milestone(&locked, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+/// Test B, late partial payment: half the quote arrives after expiry.
+/// `refund_expired` has nothing to return (the invoice was never funded),
+/// so before this fix the deposit was trapped; now the arbiter returns it.
+#[test]
+fn late_partial_deposit_after_expiry_is_refunded_in_full() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let start = t.bal(&t.payer);
+    let partial = t.quoted(id) / 2;
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    t.set_xlm(3_000, NOW + 8 * DAY);
+    t.fiat
+        .set_price(&symbol_short!("EUR"), &price14(10_702), &(NOW + 8 * DAY));
+    t.send_direct(&t.payer, id, partial);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xB1)),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    assert_eq!(t.escrow.refund_expired(&id), 0);
+    assert_eq!(t.bal(&t.payer), start - partial);
+    let back = t
+        .escrow
+        .refund_unallocated_deposit(&t.xlm, &t.payer, &partial, &t.tx_ref(0xB1));
+    assert_eq!(back, partial);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn overpayment_excess_stays_unallocated_and_is_refundable() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let quoted = t.quoted(id);
+    let excess = 123_456_789;
+    t.send_direct(&t.payer, id, quoted + excess);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xC0));
+    // Locks unallocated.min(target); the excess stays unallocated.
+    assert_eq!(inv.funded_amount, quoted);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), excess);
+    // The reconciled tx_ref is spent; the excess refund uses its own reference.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &t.payer, &excess, &t.tx_ref(0xC0)),
+        Err(Ok(PaidmarkError::TxAlreadyReconciled))
+    );
+    let before = t.bal(&t.payer);
+    t.escrow
+        .refund_unallocated_deposit(&t.xlm, &t.payer, &excess, &t.tx_ref(0xC1));
+    assert_eq!(t.bal(&t.payer), before + excess);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), quoted);
+    assert_eq!(t.bal(&t.escrow.address), quoted);
+}
+
+#[test]
+fn refund_unallocated_requires_the_arbiter() {
+    let t = T::new();
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    t.send_direct(&t.payer, id, amount);
+    let r = t.tx_ref(0xD0);
+    for who in [&t.creator, &t.payer] {
+        let invoke = refund_unallocated_invoke(&t, &t.payer, amount, &r);
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert!(matches!(
+            t.escrow
+                .try_refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r),
+            Err(Err(_))
+        ));
+    }
+    t.env.set_auths(&[]);
+    assert!(t
+        .escrow
+        .try_refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r)
+        .is_err());
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.get_reconciled_tx(&r), None);
+    let invoke = refund_unallocated_invoke(&t, &t.payer, amount, &r);
+    t.env.mock_auths(&[MockAuth {
+        address: &t.arbiter,
+        invoke: &invoke,
+    }]);
+    assert_eq!(
+        t.escrow
+            .refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r),
+        amount
+    );
+}
+
+/// Test C: XLM falls 5% after creation, so funding fails the slippage
+/// guard. The creator refreshes the quote and the invoice funds cleanly.
+#[test]
+fn requote_refreshes_a_drifted_draft_so_funding_succeeds() {
+    let t = T::new();
+    let id = t.create(None);
+    let old = t.quoted(id);
+    t.set_xlm(2_850, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &live),
+        Err(Ok(PaidmarkError::SlippageExceeded))
+    );
+    let q = t.escrow.requote_invoice(&id);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.creator);
+    assert_eq!(q.pay_amount_stroops, live);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.quoted_pay_amount_stroops, live);
+    assert_eq!(inv.quoted_fx_rate_e7, q.fx_rate_e7);
+    assert!(inv.quoted_pay_amount_stroops > old);
+    t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &live);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funded_amount, live);
+    // A funded invoice keeps its locked quote.
+    assert_eq!(
+        t.escrow.try_requote_invoice(&id),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn requote_is_creator_only_and_never_after_expiry() {
+    let t = T::new();
+    let id = t.create(None);
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "requote_invoice",
+        args: (id,).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    t.env.mock_auths(&[MockAuth {
+        address: &t.payer,
+        invoke: &invoke,
+    }]);
+    assert!(matches!(t.escrow.try_requote_invoice(&id), Err(Err(_))));
+    t.env.mock_all_auths();
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_requote_invoice(&id),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    assert_eq!(
+        t.escrow.try_requote_invoice(&4242),
+        Err(Ok(PaidmarkError::InvoiceNotFound))
+    );
+}
+
+#[test]
+fn escrow_propagates_oracle_divergence() {
+    let t = T::new();
+    t.redstone
+        .set_price(&String::from_str(&t.env, "XLM"), &price8(3_300), &NOW);
+    assert_eq!(
+        t.escrow.try_create_invoice(
+            &t.creator,
+            &None,
+            &String::from_str(&t.env, "Diverged"),
+            &symbol_short!("EUR"),
+            &AMOUNT_E7,
+            &t.xlm,
+            &symbol_short!("XLM"),
+            &150,
+            &(NOW + DAY),
+            &t.milestones(&[10_000]),
+            &t.splits(),
+        ),
+        Err(Ok(PaidmarkError::OracleDivergence))
+    );
+}
+
+/* ------------------- deposit box: no trusted reconciler ------------------- */
+
+impl T {
+    /// Plain SAC transfer from `from` to `payer`'s deposit box of invoice `id`.
+    fn send_to_box(&self, from: &Address, id: u64, payer: &Address, amount: i128) -> Address {
+        let b = self.escrow.deposit_box(&id, payer);
+        TokenClient::new(&self.env, &self.xlm).transfer(from, &b, &amount);
+        b
+    }
+}
+
+#[test]
+fn a_plain_transfer_to_the_deposit_box_funds_the_invoice_with_no_authorization() {
+    let t = T::new();
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    let deposit_box = t.send_to_box(&t.payer, id, &t.payer, amount);
+    // The money sits at an address where nothing is deployed yet.
+    assert!(!deposit_box.exists());
+    assert_eq!(t.bal(&deposit_box), amount);
+
+    t.env.set_auths(&[]);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(t.env.auths().len(), 0);
+    assert!(deposit_box.exists());
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funding_method, FundingMethod::DepositBox);
+    assert_eq!(inv.payer, Some(t.payer.clone()));
+    assert_eq!(inv.funded_amount, amount);
+    assert_eq!(t.bal(&deposit_box), 0);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    assert_eq!(t.escrow.get_stats().direct_reconciliations, 0);
+
+    // From here it behaves like any funded invoice.
+    t.env.mock_all_auths();
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn deposit_box_is_unique_per_invoice_and_payer() {
+    let t = T::new();
+    let a = t.create(None);
+    let b = t.create(None);
+    let other = Address::generate(&t.env);
+    let boxes = [
+        t.escrow.deposit_box(&a, &t.payer),
+        t.escrow.deposit_box(&b, &t.payer),
+        t.escrow.deposit_box(&a, &other),
+        t.escrow.deposit_box(&b, &other),
+    ];
+    for i in 0..boxes.len() {
+        for j in 0..i {
+            assert_ne!(boxes[i], boxes[j]);
+        }
+    }
+    assert_eq!(t.escrow.deposit_box(&a, &t.payer), boxes[0]);
+    // No address is shown for a payment that could never fund anything.
+    assert_eq!(
+        t.escrow.try_deposit_box(&4242, &t.payer),
+        Err(Ok(PaidmarkError::InvoiceNotFound))
+    );
+    let bound = t.create(Some(t.payer.clone()));
+    assert_eq!(
+        t.escrow.try_deposit_box(&bound, &other),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+}
+
+/// The attack that forces the shared `W...` path to be arbiter-only: Mallory
+/// points an invoice bound to herself at a victim's plain transfer. With a
+/// box per invoice and payer there is nothing to point at.
+#[test]
+fn mallory_cannot_take_or_misdirect_a_deposit_box() {
+    let t = T::new();
+    let victim = Address::generate(&t.env);
+    let mallory = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&victim, &10_000_000_000);
+    let id = t.create(None);
+    let hers = t.create(Some(mallory.clone()));
+    let amount = t.quoted(id);
+    let deposit_box = t.send_to_box(&victim, id, &victim, amount);
+
+    t.env.set_auths(&[]);
+    // Her own invoice, and this invoice with herself as the payer, see empty boxes.
+    assert_eq!(
+        t.escrow.try_fund_from_box(&hers, &mallory),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &mallory),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    assert_eq!(
+        t.escrow.try_fund_from_box(&hers, &victim),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+    // While the invoice is payable she cannot send the money back either.
+    assert!(matches!(
+        t.escrow.try_refund_box(&id, &victim, &t.xlm),
+        Err(Err(_))
+    ));
+    // She cannot drive the box directly, before or after it is deployed.
+    let direct = paidmark_deposit_box::DepositBoxClient::new(&t.env, &deposit_box);
+    assert!(direct.try_pay(&t.xlm, &mallory, &amount).is_err());
+    assert_eq!(t.bal(&deposit_box), amount);
+
+    // Anyone, Mallory included, can only complete the victim's payment.
+    let inv = t.escrow.fund_from_box(&id, &victim);
+    assert_eq!(inv.payer, Some(victim.clone()));
+    assert!(direct.try_pay(&t.xlm, &mallory, &1).is_err());
+    t.env.mock_all_auths();
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&victim), 10_000_000_000);
+    assert_eq!(t.bal(&mallory), 0);
+}
+
+#[test]
+fn an_exchange_can_pay_the_box_and_refunds_still_reach_the_payer() {
+    let t = T::new();
+    let customer = Address::generate(&t.env);
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    // The sender of the transfer is not the payer named by the address.
+    t.send_to_box(&t.payer, id, &customer, amount);
+    let inv = t.escrow.fund_from_box(&id, &customer);
+    assert_eq!(inv.payer, Some(customer.clone()));
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&customer), amount);
+}
+
+#[test]
+fn box_excess_stays_out_of_the_escrow_and_anyone_can_return_it() {
+    let t = T::new();
+    let id = t.create(None);
+    let quoted = t.quoted(id);
+    let deposit_box = t.send_to_box(&t.payer, id, &t.payer, quoted + 777);
+    let before = t.bal(&t.payer);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(inv.funded_amount, quoted);
+    assert_eq!(t.bal(&deposit_box), 777);
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.xlm), 777);
+    assert_eq!(t.bal(&t.payer), before + 777);
+    assert_eq!(
+        t.escrow.try_refund_box(&id, &t.payer, &t.xlm),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    // A second transfer to a paid invoice comes back the same way.
+    t.env.mock_all_auths();
+    t.send_to_box(&t.payer, id, &t.payer, 5_000);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.xlm), 5_000);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), quoted);
+    assert_eq!(t.bal(&t.escrow.address), quoted);
+}
+
+#[test]
+fn box_accepts_an_fx_tick_and_rejects_a_partial_payment() {
+    let t = T::new();
+    let id = t.create(None);
+    let quoted = t.quoted(id);
+    t.send_to_box(&t.payer, id, &t.payer, quoted / 2);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    // The rest arrives in a second transfer, after a 0.5% FX tick.
+    t.send_to_box(&t.payer, id, &t.payer, quoted - quoted / 2);
+    t.set_xlm(2_985, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert!(live > quoted);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(inv.funded_amount, quoted);
+}
+
+#[test]
+fn box_money_comes_back_after_drift_expiry_or_cancel() {
+    let t = T::new();
+    let start = t.bal(&t.payer);
+
+    // Drifted beyond the limit: still a payable draft, so only the payer.
+    let drifted = t.create(None);
+    let sent = t.quoted(drifted);
+    t.send_to_box(&t.payer, drifted, &t.payer, sent);
+    t.set_xlm(2_850, NOW);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&drifted, &t.payer),
+        Err(Ok(PaidmarkError::SlippageExceeded))
+    );
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "refund_box",
+        args: (drifted, t.payer.clone(), t.xlm.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    for (who, allowed) in [(&t.creator, false), (&t.arbiter, false), (&t.payer, true)] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert_eq!(
+            t.escrow.try_refund_box(&drifted, &t.payer, &t.xlm).is_ok(),
+            allowed
+        );
+    }
+    assert_eq!(t.bal(&t.payer), start);
+    t.env.mock_all_auths();
+    t.set_xlm(3_000, NOW);
+
+    // Cancelled before anyone locked the deposit: anyone can return it.
+    let cancelled = t.create(None);
+    t.send_to_box(&t.payer, cancelled, &t.payer, sent);
+    t.escrow.cancel_invoice(&cancelled);
+    t.env.set_auths(&[]);
+    t.escrow.refund_box(&cancelled, &t.payer, &t.xlm);
+    assert_eq!(t.bal(&t.payer), start);
+    t.env.mock_all_auths();
+
+    // Arrived after expiry.
+    let late = t.create(None);
+    t.env.ledger().set_timestamp(NOW + 7 * DAY + 1);
+    t.send_to_box(&t.payer, late, &t.payer, sent);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&late, &t.payer),
+        Err(Ok(PaidmarkError::InvalidInvoiceState))
+    );
+    t.env.set_auths(&[]);
+    t.escrow.refund_box(&late, &t.payer, &t.xlm);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn the_wrong_token_in_a_box_goes_back_to_the_payer() {
+    let t = T::new();
+    let id = t.create(None);
+    let usdc = TokenClient::new(&t.env, &t.usdc);
+    let start = usdc.balance(&t.payer);
+    let deposit_box = t.escrow.deposit_box(&id, &t.payer);
+    usdc.transfer(&t.payer, &deposit_box, &1_000);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(PaidmarkError::AmountTooLow))
+    );
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.usdc), 1_000);
+    assert_eq!(usdc.balance(&t.payer), start);
+}

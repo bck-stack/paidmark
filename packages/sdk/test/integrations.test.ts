@@ -6,14 +6,14 @@ import {
   parseAnchorToml,
   sep24AssetLimits,
   shouldRetryWithPreferred,
-  waybillButtonScript,
-  waybillEmbedSnippet,
+  paidmarkButtonScript,
+  paidmarkEmbedSnippet,
   withUserVerificationFallback,
 } from "../src/index.js";
 
-describe("embeddable Pay with Waybill button", () => {
+describe("embeddable Pay with Paidmark button", () => {
   it("is a 0-dependency script with no network calls and no innerHTML", () => {
-    const js = waybillButtonScript();
+    const js = paidmarkButtonScript();
     expect(js).not.toMatch(/fetch\(|XMLHttpRequest|innerHTML|import\s|require\(|https?:\/\//);
     expect(js).toContain("/?invoice=");
     expect(js).toContain(JSON.stringify(EMBED_DEFAULT_LABEL));
@@ -25,7 +25,7 @@ describe("embeddable Pay with Waybill button", () => {
     const inserted: Record<string, unknown>[] = [];
     const attrs: Record<string, string> = { "data-invoice": "1008<x>" };
     const script = {
-      src: "https://pay.example.com/embed/waybill-button.js",
+      src: "https://pay.example.com/embed/paidmark-button.js",
       nextSibling: null,
       getAttribute: (k: string) => attrs[k] ?? null,
       parentNode: { insertBefore: (el: Record<string, unknown>) => inserted.push(el) },
@@ -38,23 +38,23 @@ describe("embeddable Pay with Waybill button", () => {
         return el;
       },
     };
-    new Function("document", waybillButtonScript())(fakeDocument);
+    new Function("document", paidmarkButtonScript())(fakeDocument);
     expect(inserted).toHaveLength(1);
     const a = inserted[0]!;
     expect(a.href).toBe("https://pay.example.com/?invoice=1008");
     expect(a.textContent).toBe(EMBED_DEFAULT_LABEL);
     expect(a.rel).toBe("noopener noreferrer");
-    expect(a["data-waybill-invoice"]).toBe("1008");
+    expect(a["data-paidmark-invoice"]).toBe("1008");
     // No numeric id: nothing is rendered.
     attrs["data-invoice"] = "abc";
-    new Function("document", waybillButtonScript())(fakeDocument);
+    new Function("document", paidmarkButtonScript())(fakeDocument);
     expect(inserted).toHaveLength(1);
   });
 
   it("builds an escaped copyable snippet", () => {
-    expect(waybillEmbedSnippet("https://pay.example.com/", 1008)).toBe(`<script src="https://pay.example.com${EMBED_SCRIPT_PATH}" data-invoice="1008" async></script>`);
-    expect(waybillEmbedSnippet("https://x.io", "7", 'Pay "now"')).toContain('data-label="Pay &quot;now&quot;"');
-    expect(() => waybillEmbedSnippet("https://x.io", "abc")).toThrow();
+    expect(paidmarkEmbedSnippet("https://pay.example.com/", 1008)).toBe(`<script src="https://pay.example.com${EMBED_SCRIPT_PATH}" data-invoice="1008" async></script>`);
+    expect(paidmarkEmbedSnippet("https://x.io", "7", 'Pay "now"')).toContain('data-label="Pay &quot;now&quot;"');
+    expect(() => paidmarkEmbedSnippet("https://x.io", "abc")).toThrow();
   });
 });
 

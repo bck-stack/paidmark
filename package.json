@@ -1,5 +1,5 @@
 {
-  "name": "waybill",
+  "name": "paidmark",
   "version": "0.1.0",
   "private": true,
   "description": "Seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30.",
@@ -10,15 +10,15 @@
     "node": ">=22"
   },
   "scripts": {
-    "build:sdk": "pnpm --filter @waybill/sdk build",
+    "build:sdk": "pnpm --filter @paidmark/sdk build",
     "build": "pnpm -r --workspace-concurrency=1 build && node scripts/build-recovery.mjs",
     "build:recovery": "node scripts/build-recovery.mjs",
     "typecheck": "pnpm build:sdk && pnpm -r typecheck",
     "test": "pnpm build:sdk && pnpm -r test",
-    "test:e2e": "node --test --test-concurrency=1 --test-reporter=spec tests/e2e/waybill.e2e.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 --test-reporter=spec tests/e2e/paidmark.e2e.test.mjs",
     "start": "node apps/api/dist/index.js",
-    "dev:api": "pnpm --filter @waybill/api dev",
-    "dev:web": "pnpm --filter @waybill/web dev",
+    "dev:api": "pnpm --filter @paidmark/api dev",
+    "dev:web": "pnpm --filter @paidmark/web dev",
     "contracts:build": "stellar contract build",
     "contracts:test": "cargo test --workspace",
     "deploy:testnet": "node scripts/deploy-testnet.mjs",
@@ -26,6 +26,6 @@
     "smoke": "node scripts/smoke-test.mjs",
     "heartbeat": "node scripts/run-live-heartbeat.mjs --runs 15",
     "hygiene": "node scripts/check-hygiene.mjs",
-    "waybill": "node packages/cli/dist/index.js"
+    "paidmark": "node packages/cli/dist/index.js"
   }
 }

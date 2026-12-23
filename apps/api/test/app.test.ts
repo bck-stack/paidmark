@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  WaybillContractError,
+  PaidmarkContractError,
   auditRecoveryHtml,
   canonicalJson,
   canonicalReceipt,
@@ -16,7 +16,7 @@ import {
   sha256Hex,
   verifyHeartbeatRun,
   type HeartbeatRun,
-} from "@waybill/sdk";
+} from "@paidmark/sdk";
 import { createApp } from "../src/app.js";
 import { loadDotEnv } from "../src/env.js";
 import { HttpError, type ApiService } from "../src/types.js";
@@ -69,9 +69,9 @@ const receiptFixture = canonicalReceipt(
   [{ milestone_index: 0, label: "All", payout_amount: "100", payout_usd_e7: "1", locked_fx_rate_e7: "96154172", payouts: [{ recipient: G, bps: 10000, amount: "100" }], released_at: "3", released_ledger: 4 }],
   C,
 );
-const snapshotFixture = { version: "waybill-stats-v2", passkeyAccounts: 9, strandedStroops: "0", invoices: { total: 15 } };
+const snapshotFixture = { version: "paidmark-stats-v2", passkeyAccounts: 9, strandedStroops: "0", invoices: { total: 15 } };
 const runBody: Omit<HeartbeatRun, "fingerprint"> = {
-  version: "waybill-heartbeat-v2",
+  version: "paidmark-heartbeat-v2",
   run: 16,
   source: "api",
   network: "stellar-testnet",
@@ -129,7 +129,7 @@ const stub: ApiService = {
   }),
   verifyPasskey: rec("verifyPasskey", (input) => {
     if ((input as { challengeHex32: string }).challengeHex32 === "ee".repeat(32)) {
-      throw new WaybillContractError("HostError: Error(Contract, #26)");
+      throw new PaidmarkContractError("HostError: Error(Contract, #26)");
     }
     return { verified: true, cpuInstructions: 3_700_000, method: "m", contractId: C };
   }),
@@ -146,7 +146,7 @@ const stub: ApiService = {
   releasePrepare: rec("releasePrepare", { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "a", expiresAtLedger: 1 }),
   submitPrepared: rec("submitPrepared", { action: "release", txHash: tx.txHash, tx, result: {} }),
   releaseDemo: rec("releaseDemo", () => {
-    throw new WaybillContractError("HostError: Error(Contract, #19)");
+    throw new PaidmarkContractError("HostError: Error(Contract, #19)");
   }),
   refund: rec("refund", { simulated: { ok: false, result: "InvoiceNotExpired" }, executed: null }),
   cancel: rec("cancel", (id, cancelCode) => {
@@ -157,7 +157,7 @@ const stub: ApiService = {
   }),
   reconcile: rec("reconcile", (id, input) => {
     if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed, not Draft", "InvalidInvoiceState");
-    if (id === 1004) throw new WaybillContractError("HostError: Error(Contract, #22)");
+    if (id === 1004) throw new PaidmarkContractError("HostError: Error(Contract, #22)");
     if (id === 1005) throw new HttpError(409, "the escrow arbiter is not this API's sponsor", "ArbiterNotManaged");
     if (id === 1009) throw new HttpError(409, "every transfer was already reconciled", "TxAlreadyReconciled");
     if (id === 1008) throw new HttpError(403, "no transfers from the payer were found", "PayerNotVerified");
@@ -236,7 +236,7 @@ let webDir = "";
 let recoveryHtml = "";
 
 beforeAll(async () => {
-  webDir = mkdtempSync(join(tmpdir(), "waybill-web-"));
+  webDir = mkdtempSync(join(tmpdir(), "paidmark-web-"));
   writeFileSync(join(webDir, "index.html"), '<!doctype html><div id="root"></div>');
   recoveryHtml = await renderRecoveryHtml({
     escrowContractId: C,
@@ -349,10 +349,10 @@ describe("passkey endpoints", () => {
   });
 
   it("POST /api/passkey/verify accepts an RP ID and maps RpIdMismatch (#26) to 422", async () => {
-    const ok = await post("/api/passkey/verify", { publicKeyHex65: pk, rpId: "waybill.local", challengeHex32: "00".repeat(32), ...sig });
+    const ok = await post("/api/passkey/verify", { publicKeyHex65: pk, rpId: "paidmark.local", challengeHex32: "00".repeat(32), ...sig });
     expect(ok.status).toBe(200);
-    expect(calls.at(-1)?.args[0]).toMatchObject({ rpId: "waybill.local" });
-    const mismatch = await post("/api/passkey/verify", { publicKeyHex65: pk, rpId: "waybill.local", challengeHex32: "ee".repeat(32), ...sig });
+    expect(calls.at(-1)?.args[0]).toMatchObject({ rpId: "paidmark.local" });
+    const mismatch = await post("/api/passkey/verify", { publicKeyHex65: pk, rpId: "paidmark.local", challengeHex32: "ee".repeat(32), ...sig });
     expect(mismatch.status).toBe(422);
     const j = await mismatch.json();
     expect(j.code).toBe("RpIdMismatch");
@@ -519,7 +519,7 @@ describe("invoice endpoints", () => {
     expect((await post("/api/invoices/1001/release/submit", { requestId: id, walletSignatureBase64: "AAAA" })).status).toBe(400);
   });
 
-  it("maps contract errors to 422 with the WaybillError name", async () => {
+  it("maps contract errors to 422 with the PaidmarkError name", async () => {
     const r = await post("/api/invoices/1001/release", { milestoneIndex: 0, mode: "demo" });
     expect(r.status).toBe(422);
     const j = await r.json();
@@ -720,10 +720,10 @@ describe("offline recovery page", () => {
   });
 
   it("GET /recovery?download=1 and the .html path download the file", async () => {
-    for (const p of ["/recovery?download=1", "/recovery/waybill-refund-exit.html"]) {
+    for (const p of ["/recovery?download=1", "/recovery/paidmark-refund-exit.html"]) {
       const r = await get(p);
       expect(r.status).toBe(200);
-      expect(r.headers.get("content-disposition")).toMatch(/^attachment; filename="?waybill-refund-exit\.html"?$/);
+      expect(r.headers.get("content-disposition")).toMatch(/^attachment; filename="?paidmark-refund-exit\.html"?$/);
     }
   });
 });
@@ -751,13 +751,13 @@ describe("static hosting and rate limiting", () => {
 
 describe("env loader", () => {
   it("loads .env values without overriding existing variables", () => {
-    const dir = mkdtempSync(join(tmpdir(), "waybill-env-"));
+    const dir = mkdtempSync(join(tmpdir(), "paidmark-env-"));
     const file = join(dir, ".env");
-    writeFileSync(file, "# comment\nWAYBILL_TEST_A=one\nWAYBILL_TEST_B=\"two\"\nnot a pair\n");
-    process.env.WAYBILL_TEST_B = "kept";
+    writeFileSync(file, "# comment\nPAIDMARK_TEST_A=one\nPAIDMARK_TEST_B=\"two\"\nnot a pair\n");
+    process.env.PAIDMARK_TEST_B = "kept";
     expect(loadDotEnv(file)).toBe(1);
-    expect(process.env.WAYBILL_TEST_A).toBe("one");
-    expect(process.env.WAYBILL_TEST_B).toBe("kept");
+    expect(process.env.PAIDMARK_TEST_A).toBe("one");
+    expect(process.env.PAIDMARK_TEST_B).toBe("kept");
     expect(loadDotEnv(join(dir, "missing.env"))).toBe(0);
   });
 });

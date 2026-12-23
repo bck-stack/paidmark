@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson, slippageBps } from "@waybill/sdk/browser";
+import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson, slippageBps } from "@paidmark/sdk/browser";
 import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
@@ -269,7 +269,7 @@ export function EscrowTab({
     try {
       const funded = invoices.filter((i) => BigInt(i.funded_amount) > 0n);
       const details = await mapLimit(funded, INVOICE_READ_CONCURRENCY, (i) => api.invoice(Number(i.id)));
-      download(`waybill-bookkeeping-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", bookkeepingCsvFor(details, txByMilestone));
+      download(`paidmark-bookkeeping-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", bookkeepingCsvFor(details, txByMilestone));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -533,7 +533,7 @@ export function EscrowTab({
               {signerKind === "demo" && inv.status !== "Completed" && inv.status !== "Refunded" && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
                   {plain
-                    ? "Demo client: this invoice was paid by a Waybill test key that lives on the server, so the server signs the approval, not your device. Reviewers without a device can try it right away; create an invoice for your own passkey in tab 2 to approve with your own device."
+                    ? "Demo client: this invoice was paid by a Paidmark test key that lives on the server, so the server signs the approval, not your device. Reviewers without a device can try it right away; create an invoice for your own passkey in tab 2 to approve with your own device."
                     : inv.payer === externalAccount
                       ? "Payer is the server-held Testnet external wallet (G...); the API signs release_milestone with that test key."
                       : "Payer is the demo payer passkey account; the API signs its WebAuthn assertion with the server-held Testnet P-256 key, not your device."}
@@ -567,10 +567,10 @@ export function EscrowTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-4">
-              <Button variant="secondary" disabled={!receipt} onClick={() => receipt && download(`waybill-invoice-${inv.id}.json`, "application/json", receiptToJson(receipt))}>
+              <Button variant="secondary" disabled={!receipt} onClick={() => receipt && download(`paidmark-invoice-${inv.id}.json`, "application/json", receiptToJson(receipt))}>
                 Download Receipt JSON
               </Button>
-              <Button variant="secondary" disabled={!receipt} onClick={() => receipt && download(`waybill-invoice-${inv.id}.csv`, "text/csv", receiptToCsv(receipt))}>
+              <Button variant="secondary" disabled={!receipt} onClick={() => receipt && download(`paidmark-invoice-${inv.id}.csv`, "text/csv", receiptToCsv(receipt))}>
                 Download CSV
               </Button>
               <Button variant="secondary" onClick={() => window.print()} testId="print-receipt">
@@ -602,7 +602,7 @@ export function EscrowTab({
                 <p className="mt-2 text-[12px] text-ink-soft">
                   {plain
                     ? "If the exchange rate moves too far before your client pays, payment stops. Updating the rate opens it again; the invoice amount stays the same."
-                    : "Calls waybill-escrow.requote_invoice: the live quote replaces the creation quote that max_slippage_bps is measured from. Draft only, creator auth."}
+                    : "Calls paidmark-escrow.requote_invoice: the live quote replaces the creation quote that max_slippage_bps is measured from. Draft only, creator auth."}
                 </p>
                 {requoted?.invoiceId === Number(inv.id) && (
                   <p className="num mt-2 flex flex-wrap items-center gap-2 text-[12px]" data-testid="requote-result">
@@ -640,7 +640,7 @@ export function EscrowTab({
                         <span className="text-[12px] text-brick">
                           {plain
                             ? `Cancel this invoice? Money not yet paid out goes back to the payer. This cannot be undone.${passkeyCancellable ? " Your passkey signs the cancellation." : ""}`
-                            : `Calls waybill-escrow.cancel_invoice: unreleased escrow is refunded to the payer and the invoice becomes Refunded. Irreversible.${passkeyCancellable ? " Authorized by invoice.creator (your passkey account), fee-bumped." : " Authorized by the relayer with this invoice's HMAC cancelCode."}`}
+                            : `Calls paidmark-escrow.cancel_invoice: unreleased escrow is refunded to the payer and the invoice becomes Refunded. Irreversible.${passkeyCancellable ? " Authorized by invoice.creator (your passkey account), fee-bumped." : " Authorized by the relayer with this invoice's HMAC cancelCode."}`}
                         </span>
                         <Button variant="primary" onClick={cancelInvoice} busy={busy === "cancel"} disabled={busy !== null} testId="cancel-confirm">
                           {passkeyCancellable ? "Yes, sign with my passkey" : "Yes, cancel invoice"}

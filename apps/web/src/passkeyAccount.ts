@@ -1,4 +1,4 @@
-import { bytesToHex } from "@waybill/sdk/browser";
+import { bytesToHex } from "@paidmark/sdk/browser";
 import { api } from "./api";
 import { createBiometricPasskey, createInstantPasskey, saveWallet, toMeta, type NewPasskey, type WalletRecord } from "./wallet";
 

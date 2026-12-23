@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fromE7 } from "@waybill/sdk/browser";
+import { fromE7 } from "@paidmark/sdk/browser";
 import { ApiError, api, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { ACCOUNT_RE } from "./ExternalWalletPay";

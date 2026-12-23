@@ -10,7 +10,7 @@ importers:
 
   apps/api:
     dependencies:
-      '@waybill/sdk':
+      '@paidmark/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
       express:
@@ -44,7 +44,7 @@ importers:
       '@stellar/freighter-api':
         specifier: 6.0.2
         version: 6.0.2
-      '@waybill/sdk':
+      '@paidmark/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
       qrcode-generator:
@@ -93,7 +93,7 @@ importers:
 
   packages/cli:
     dependencies:
-      '@waybill/sdk':
+      '@paidmark/sdk':
         specifier: workspace:*
         version: link:../sdk
     devDependencies:

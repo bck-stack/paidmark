@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, scValToNative, scv, type Deployment, type xdr } from "@waybill/sdk";
+import { Keypair, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
 import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
 import { LiveService, excessRefFor } from "../src/service.js";
 import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
@@ -56,7 +56,7 @@ describe("invoice cancel codes", () => {
     const { createHmac } = await import("node:crypto");
     const a = deriveCancelCode(seed, 1010);
     expect(a).toMatch(new RegExp(`^[0-9a-f]{${CANCEL_CODE_HEX_LEN}}$`));
-    expect(a).toBe(createHmac("sha256", seed).update("waybill-invoice-cancel-v1|1010").digest("hex").slice(0, 32));
+    expect(a).toBe(createHmac("sha256", seed).update("paidmark-invoice-cancel-v1|1010").digest("hex").slice(0, 32));
     expect(deriveCancelCode(seed, "1010")).toBe(a);
     expect(deriveCancelCode(seed, 1011)).not.toBe(a);
     expect(deriveCancelCode(Keypair.random().rawSecretKey(), 1010)).not.toBe(a);
@@ -165,7 +165,7 @@ describe("direct W... transfer verification", () => {
 /* ------------------------------------------------------------------ */
 
 const deployment = {
-  project: "waybill",
+  project: "paidmark",
   network: "testnet",
   protocolVersion: 30,
   networkPassphrase: "Test SDF Network ; September 2015",
@@ -230,8 +230,8 @@ function harness(
     if (method === "predict_address") return { value: ACCOUNT, cpuInstructions: 1 };
     if (method === "unallocated_balance") return { value: opts.unallocated ?? "0", cpuInstructions: 1 };
     if (method === "reconcile_direct_muxed_deposit" && opts.reconcileOk === false) {
-      const { WaybillContractError } = await import("@waybill/sdk");
-      throw new WaybillContractError("HostError: Error(Contract, #15)");
+      const { PaidmarkContractError } = await import("@paidmark/sdk");
+      throw new PaidmarkContractError("HostError: Error(Contract, #15)");
     }
     if (method === "get_signer") {
       return {
@@ -376,7 +376,7 @@ describe("LiveService CAP-71 guardian recovery", () => {
     const base = { accountId: ACCOUNT, newCredentialId: "a1", newPublicKey: newPk };
     expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: "0".repeat(32) }))).toBe("InvalidRecoveryCode");
     const code = recoveryCodeFor(ok.guardian.rawSecretKey(), ACCOUNT);
-    expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: code, newRpId: "waybill-login.evil" }))).toBe("RpIdMismatch");
+    expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: code, newRpId: "paidmark-login.evil" }))).toBe("RpIdMismatch");
     expect(await codeOf(ok.svc.rotatePasskey({ ...base, newPublicKey: "04" + "ab".repeat(64), recoveryCode: code }))).toBe("SameKey");
     expect(ok.relayed).toHaveLength(0);
     // sha256("localhost") is the pinned hash above, so the same RP ID passes.
@@ -696,10 +696,10 @@ describe("LiveService contractor review window", () => {
   it("claim simulates first and maps a contract rejection to 422 with its error name", async () => {
     const h = harness({ guardian: null });
     h.s.readInvoice = async () => funded([{ recipient: ACCOUNT, bps: 10_000 }]);
-    const { WaybillContractError } = await import("@waybill/sdk");
+    const { PaidmarkContractError } = await import("@paidmark/sdk");
     const read = (h.svc.chain as unknown as Record<string, (id: string, m: string, a?: unknown) => Promise<unknown>>).read!;
     (h.svc.chain as unknown as Record<string, unknown>).read = async (id: string, m: string, a?: unknown) => {
-      if (m === "claim_milestone_after_review") throw new WaybillContractError("HostError: Error(Contract, #29)");
+      if (m === "claim_milestone_after_review") throw new PaidmarkContractError("HostError: Error(Contract, #29)");
       return read(id, m, a);
     };
     expect(await codeOf(h.svc.claimMilestone(1011, 1))).toBe("MilestonePendingReview");

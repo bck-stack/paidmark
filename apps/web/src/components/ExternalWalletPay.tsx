@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { TESTNET_USDC_ISSUER, buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount } from "@waybill/sdk/browser";
+import { TESTNET_USDC_ISSUER, buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount } from "@paidmark/sdk/browser";
 import { api, type DepositBoxInfo, type FundFromBoxInput, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { hasStellarWallet } from "../stellarWallet";
@@ -22,7 +22,7 @@ export function invoicePayUri(inv: InvoiceView, destination: string, dueStroops:
     assetCode: usdc ? inv.pay_symbol : undefined,
     assetIssuer: usdc ? TESTNET_USDC_ISSUER : undefined,
     networkPassphrase: TESTNET_PASSPHRASE,
-    msg: `Waybill invoice #${inv.id}: ${inv.reference}`.slice(0, 300),
+    msg: `Paidmark invoice #${inv.id}: ${inv.reference}`.slice(0, 300),
   });
 }
 

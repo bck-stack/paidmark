@@ -32,7 +32,7 @@ export function createReceiver({ secret, file, handOver }) {
     req.on("data", (c) => parts.push(c));
     req.on("end", () => {
       const raw = Buffer.concat(parts);
-      if (!signatureIsValid(secret, raw, req.headers["x-waybill-signature-256"])) return res.writeHead(401).end();
+      if (!signatureIsValid(secret, raw, req.headers["x-paidmark-signature-256"])) return res.writeHead(401).end();
       const event = JSON.parse(raw.toString("utf8"));
       if (!done.has(event.id)) {
         if (event.type === "milestone.released") handOver(event.data.invoiceId, event.data.milestone_index);

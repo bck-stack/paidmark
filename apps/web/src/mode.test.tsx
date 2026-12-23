@@ -79,13 +79,13 @@ describe("ModeProvider", () => {
     act(() => screen.getByRole("button", { name: "toggle" }).click());
     expect(screen.getByTestId("mode").textContent).toBe("technical");
     expect(screen.getByTestId("title").textContent).toBe(COPY.technical.heroTitle);
-    expect(window.localStorage.getItem("waybill-mode")).toBe("technical");
+    expect(window.localStorage.getItem("paidmark-mode")).toBe("technical");
     expect(new URLSearchParams(window.location.search).get("mode")).toBe("technical");
     expect(document.documentElement.dataset.mode).toBe("technical");
   });
 
   it("reads ?mode=technical from the URL before localStorage", () => {
-    window.localStorage.setItem("waybill-mode", "plain");
+    window.localStorage.setItem("paidmark-mode", "plain");
     window.history.replaceState(null, "", "/?mode=technical");
     render(
       <ModeProvider>

@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Keypair, scValToNative, type Deployment, type xdr } from "@waybill/sdk";
+import { Keypair, scValToNative, type Deployment, type xdr } from "@paidmark/sdk";
 import { createApp } from "../src/app.js";
 import { LiveService } from "../src/service.js";
 import { HttpError, type ApiService, type CreateInvoiceInput } from "../src/types.js";

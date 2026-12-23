@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WaybillContractError, errorMessage, toError } from "../src/errors.js";
+import { PaidmarkContractError, errorMessage, toError } from "../src/errors.js";
 
 describe("errorMessage", () => {
   it.each([
@@ -53,7 +53,7 @@ describe("errorMessage", () => {
     expect(e).toBeInstanceOf(Error);
     expect(e.message).toBe("internal error (code -32603)");
     expect((e as { cause?: unknown }).cause).toBe(rpc);
-    const contract = new WaybillContractError("HostError: Error(Contract, #22)");
+    const contract = new PaidmarkContractError("HostError: Error(Contract, #22)");
     expect(toError(contract)).toBe(contract);
   });
 });

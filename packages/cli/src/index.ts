@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { WaybillStellar, describeContractError } from "@waybill/sdk";
+import { PaidmarkStellar, describeContractError } from "@paidmark/sdk";
 import {
   HELP,
   cmdAudit,
@@ -22,7 +22,7 @@ async function main(): Promise<void> {
     return;
   }
   const deployment = loadDeployment(findDeployment(process.cwd(), args.flags.deployments as string | undefined));
-  const chain = new WaybillStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.deployer });
+  const chain = new PaidmarkStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.deployer });
   const json = Boolean(args.flags.json);
   switch (args.command) {
     case "status":

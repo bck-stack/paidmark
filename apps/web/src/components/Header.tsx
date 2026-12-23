@@ -106,7 +106,7 @@ export function Brand({ href, tagline, size = 24 }: { href?: string; tagline?: s
   const inner = (
     <>
       <img src="/favicon.svg" alt="" width={size} height={size} className="shrink-0" />
-      <span className="shrink-0 text-[17px] font-bold tracking-tight">Waybill</span>
+      <span className="shrink-0 text-[17px] font-bold tracking-tight">Paidmark</span>
       {tagline && <span className="hidden min-w-0 truncate text-[13px] text-ink-faint md:inline">{tagline}</span>}
     </>
   );

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "contracts/waybill-types",
-    "contracts/waybill-fx-guard",
-    "contracts/waybill-passkey-account",
-    "contracts/waybill-account-factory",
-    "contracts/waybill-deposit-box",
-    "contracts/waybill-escrow",
+    "contracts/paidmark-types",
+    "contracts/paidmark-fx-guard",
+    "contracts/paidmark-passkey-account",
+    "contracts/paidmark-account-factory",
+    "contracts/paidmark-deposit-box",
+    "contracts/paidmark-escrow",
 ]
 
 [workspace.package]
@@ -17,7 +17,7 @@ publish = false
 
 [workspace.dependencies]
 soroban-sdk = "30.1.0"
-waybill-types = { path = "contracts/waybill-types" }
+paidmark-types = { path = "contracts/paidmark-types" }
 p256 = { version = "0.13", features = ["ecdsa"] }
 sha2 = "0.10"
 

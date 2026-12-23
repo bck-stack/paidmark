@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, deriveDepositBoxAddress, type Deployment } from "@waybill/sdk";
+import { Keypair, deriveDepositBoxAddress, type Deployment } from "@paidmark/sdk";
 import { LiveService } from "../src/service.js";
 import { HttpError, type FundFromBoxResult } from "../src/types.js";
 

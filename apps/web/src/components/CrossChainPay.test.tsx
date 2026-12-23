@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { CCTP_EVM_TOKEN_MESSENGER, CCTP_SOURCE_DOMAINS, parseCctpForwarderHookData } from "@waybill/sdk/browser";
+import { CCTP_EVM_TOKEN_MESSENGER, CCTP_SOURCE_DOMAINS, parseCctpForwarderHookData } from "@paidmark/sdk/browser";
 import type { CctpConfig } from "../api";
 import { mockFetch } from "../test/fetchMock";
 import { MY_PASSKEY } from "../test/fixtures";
@@ -67,7 +67,7 @@ describe("paying with USDC from another chain", () => {
 
   it("finishes a burn from an earlier visit without a wallet", async () => {
     circle();
-    localStorage.setItem(`waybill.cctp.${MY_PASSKEY}`, JSON.stringify({ domain: base.domain, hash: BURN, startedAt: 1 }));
+    localStorage.setItem(`paidmark.cctp.${MY_PASSKEY}`, JSON.stringify({ domain: base.domain, hash: BURN, startedAt: 1 }));
     const onArrived = vi.fn();
     render(<CrossChainPay account={MY_PASSKEY} dueStroops="10000000" config={config} onArrived={onArrived} />);
     expect(screen.queryByTestId("cross-chain-start")).toBeNull();

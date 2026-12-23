@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fromE7 } from "@waybill/sdk/browser";
+import { fromE7 } from "@paidmark/sdk/browser";
 import { api, type AuditReport } from "../api";
 import { useMode } from "../mode";
 import { Badge, Button, Card, CardHeader, ErrorNote } from "./ui";
@@ -65,7 +65,7 @@ export function BooksCheck() {
           </div>
         )}
         <p className="text-ink-faint">
-          The same check without this website: <span className="mono break-anywhere text-[12px]">pnpm waybill audit</span>
+          The same check without this website: <span className="mono break-anywhere text-[12px]">pnpm paidmark audit</span>
         </p>
         <ErrorNote error={error} />
       </div>

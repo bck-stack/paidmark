@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { bytesToHex, isLowS, randomBytes, sigDataToJson } from "@waybill/sdk/browser";
+import { bytesToHex, isLowS, randomBytes, sigDataToJson } from "@paidmark/sdk/browser";
 import { api, type PasskeyAccountInfo, type RotatePasskeyResult } from "../api";
 import { BE_THE_CLIENT_TITLE, BeTheClient } from "../components/BeTheClient";
 import { AnchorCard, CctpPanel } from "../components/Rails";
@@ -212,7 +212,7 @@ export function PasskeyTab({
               </span>
               <span className="block text-[12px] text-ink-faint">
                 {plain
-                  ? "A recovery helper can only swap in a new key for you; it cannot sign payments directly. Because a new key can then sign, on this Testnet demo the helper is the Waybill server plus your recovery code. For real money, pick an independent helper such as a multisig or hardware key."
+                  ? "A recovery helper can only swap in a new key for you; it cannot sign payments directly. Because a new key can then sign, on this Testnet demo the helper is the Paidmark server plus your recovery code. For real money, pick an independent helper such as a multisig or hardware key."
                   : "A separate API recovery key is registered as guardian; it is neither the fee sponsor nor the arbiter. It can only invoke rotate_passkey (direct transfers from the guardian fail with Error(Auth, InvalidAction)). Because key rotation grants future signing power, on Testnet it only acts for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian."}
               </span>
             </span>
@@ -231,7 +231,7 @@ export function PasskeyTab({
           subtitle={
             plain
               ? "Your device approves every payout directly on-chain (no server holds your key)"
-              : "waybill-passkey-account implements CustomAccountInterface::__check_auth"
+              : "paidmark-passkey-account implements CustomAccountInterface::__check_auth"
           }
           right={wallet ? <Badge tone="cobalt">{wallet.meta.kind === "browser" ? "Biometric" : "Instant P-256"}</Badge> : undefined}
         />

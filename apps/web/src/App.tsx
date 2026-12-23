@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseInvoiceParam } from "@waybill/sdk/browser";
+import { parseInvoiceParam } from "@paidmark/sdk/browser";
 import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { ReceiptView } from "./ReceiptView";
@@ -160,7 +160,7 @@ export function App() {
       <Telemetry state={state} error={stateError} />
       <footer className="border-t border-line bg-white">
         <div className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2 ${PAGE_PAD} py-5 text-[12px] text-ink-faint`}>
-          <span>Waybill runs on Stellar Testnet. Testnet assets have no monetary value.</span>
+          <span>Paidmark runs on Stellar Testnet. Testnet assets have no monetary value.</span>
           <span className="flex items-center gap-3">
             <LiveStatsLink />
             <TelegramLink />

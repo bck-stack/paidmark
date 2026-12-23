@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Generates recovery/waybill-refund-exit.html from deployments/testnet.json:
+ * Generates recovery/paidmark-refund-exit.html from deployments/testnet.json:
  * a single self-contained page (0 external scripts, 0 stylesheets, 0 CDNs,
  * `default-src 'none'` CSP) that derives CAP-84 W... invoice addresses
  * offline and prints the stellar CLI commands for `refund_expired`.
@@ -23,7 +23,7 @@ import {
 } from "../packages/sdk/dist/index.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const deploymentPath = process.env.WAYBILL_DEPLOYMENTS ?? join(ROOT, "deployments", "testnet.json");
+const deploymentPath = process.env.PAIDMARK_DEPLOYMENTS ?? join(ROOT, "deployments", "testnet.json");
 const out = join(ROOT, RECOVERY_FILE);
 
 const deployment = JSON.parse(readFileSync(deploymentPath, "utf8"));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BOOKKEEPING_COLUMNS,
-  WAYBILL_ERRORS,
+  PAIDMARK_ERRORS,
   authDataRpIdHash,
   batchCsv,
   bookkeepingCsv,
@@ -27,15 +27,15 @@ describe("RP ID hash pinning helpers", () => {
   });
 
   it("software assertions start with the passkey's RP ID hash", async () => {
-    const pk = await createSoftwarePasskey("waybill.local");
+    const pk = await createSoftwarePasskey("paidmark.local");
     const sig = await signWithSoftwarePasskey(pk, new Uint8Array(32));
-    expect(authDataRpIdHash(sig.authenticatorData)).toEqual(await rpIdHash("waybill.local"));
+    expect(authDataRpIdHash(sig.authenticatorData)).toEqual(await rpIdHash("paidmark.local"));
     expect(authDataRpIdHash(await buildAuthenticatorData("localhost"))).toEqual(await rpIdHash("localhost"));
     expect(() => authDataRpIdHash(new Uint8Array(36))).toThrow();
   });
 
   it("maps contract error #26 to RpIdMismatch", () => {
-    expect(WAYBILL_ERRORS[26]?.name).toBe("RpIdMismatch");
+    expect(PAIDMARK_ERRORS[26]?.name).toBe("RpIdMismatch");
     expect(describeContractError("HostError: Error(Contract, #26)")).toMatch(/^RpIdMismatch \(#26\)/);
   });
 });

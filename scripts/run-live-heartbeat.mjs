@@ -3,14 +3,14 @@
  * Autonomous live Testnet heartbeat. Runs N consecutive read-only checks
  * against the deployed contracts (0 XLM spent, nothing submitted):
  *
- * - Reflector fiat EUR/USD, USDC and XLM prices and staleness via waybill-fx-guard.health,
+ * - Reflector fiat EUR/USD, USDC and XLM prices and staleness via paidmark-fx-guard.health,
  * - the cross-check against Chainlink (EUR) and RedStone (XLM, USDC), no divergence beyond the guard,
  * - the USDC depeg guard,
- * - waybill-escrow.get_stats,
+ * - paidmark-escrow.get_stats,
  * - invoice #1001 (Completed) and #1003 (Funded),
- * - a live secp256r1 WebAuthn check: waybill-passkey-account.verify_assertion_preview
+ * - a live secp256r1 WebAuthn check: paidmark-passkey-account.verify_assertion_preview
  *   on the RP-ID-pinned demo payer when its Testnet passkey is in .env, otherwise
- *   waybill-account-factory.verify_assertion with a fresh pinned key.
+ *   paidmark-account-factory.verify_assertion with a fresh pinned key.
  *
  * Each run gets a SHA-256 fingerprint over the canonical JSON of its record,
  * and all runs are appended to deployments/live-runs.json.
@@ -21,7 +21,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  WaybillStellar,
+  PaidmarkStellar,
   fingerprintOf,
   importSoftwarePasskey,
   runLiveHeartbeat,
@@ -47,23 +47,23 @@ function demoPayerFromEnv() {
   const file = join(ROOT, ".env");
   if (existsSync(file)) {
     for (const raw of readFileSync(file, "utf8").split(/\r?\n/)) {
-      const m = /^(WAYBILL_DEMO_PAYER_ACCOUNT|WAYBILL_DEMO_PAYER_PASSKEY)=(.*)$/.exec(raw.trim());
+      const m = /^(PAIDMARK_DEMO_PAYER_ACCOUNT|PAIDMARK_DEMO_PAYER_PASSKEY)=(.*)$/.exec(raw.trim());
       if (m && env[m[1]] === undefined) env[m[1]] = m[2].replace(/^["']|["']$/g, "");
     }
   }
-  if (!env.WAYBILL_DEMO_PAYER_ACCOUNT || !env.WAYBILL_DEMO_PAYER_PASSKEY) return null;
-  return { account: env.WAYBILL_DEMO_PAYER_ACCOUNT, b64: env.WAYBILL_DEMO_PAYER_PASSKEY };
+  if (!env.PAIDMARK_DEMO_PAYER_ACCOUNT || !env.PAIDMARK_DEMO_PAYER_PASSKEY) return null;
+  return { account: env.PAIDMARK_DEMO_PAYER_ACCOUNT, b64: env.PAIDMARK_DEMO_PAYER_PASSKEY };
 }
 
 async function main() {
   const deployment = JSON.parse(readFileSync(join(ROOT, "deployments", "testnet.json"), "utf8"));
-  const chain = new WaybillStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.accounts.relayer });
+  const chain = new PaidmarkStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.accounts.relayer });
   const demo = demoPayerFromEnv();
   const passkey = demo
     ? { account: demo.account, passkey: await importSoftwarePasskey(JSON.parse(Buffer.from(demo.b64, "base64").toString("utf8"))) }
     : null;
   console.log(
-    `Waybill live heartbeat: ${runs} run(s) against escrow ${deployment.contracts.escrow.contractId.slice(0, 8)}..., ` +
+    `Paidmark live heartbeat: ${runs} run(s) against escrow ${deployment.contracts.escrow.contractId.slice(0, 8)}..., ` +
       `secp256r1 check via ${passkey ? `verify_assertion_preview on ${passkey.account.slice(0, 6)}...` : "factory verify_assertion (no demo passkey in .env)"}\n`,
   );
 
@@ -87,7 +87,7 @@ async function main() {
 
   const all = [...previous, ...fresh].slice(-keep);
   const file = {
-    project: "waybill",
+    project: "paidmark",
     network: "testnet",
     description:
       "Live read-only Testnet heartbeat runs (0 XLM each) written by scripts/run-live-heartbeat.mjs. Each run's fingerprint is SHA-256 over the canonical JSON (sorted keys, no whitespace) of the run without its fingerprint field; the file fingerprint covers the runs array.",

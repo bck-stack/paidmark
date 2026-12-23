@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CCTP_SOURCE_DOMAINS, cctpBurnAmounts, encodeBurnToStellar, encodeUsdcApprove, CCTP_EVM_TOKEN_MESSENGER, fromE7, type CctpSourceChain } from "@waybill/sdk/browser";
+import { CCTP_SOURCE_DOMAINS, cctpBurnAmounts, encodeBurnToStellar, encodeUsdcApprove, CCTP_EVM_TOKEN_MESSENGER, fromE7, type CctpSourceChain } from "@paidmark/sdk/browser";
 import { api, type CctpConfig } from "../api";
 import { Button, ErrorNote, TxLink, inputClass } from "./ui";
 
@@ -23,14 +23,14 @@ const STEP_TEXT: Record<Exclude<Step, "idle">, string> = {
   burn: "Confirm the payment in your wallet",
   attest: "Circle is confirming the transfer",
   mint: "Delivering USDC on Stellar",
-  done: "USDC arrived in your Waybill account",
+  done: "USDC arrived in your Paidmark account",
 };
 const ORDER: Step[] = ["connect", "approve", "burn", "attest", "mint", "done"];
 
 const POLL_MS = 3_000;
 const RECEIPT_TIMEOUT_MS = 180_000;
 const ATTEST_TIMEOUT_MS = 30 * 60_000;
-const pendingKey = (account: string) => `waybill.cctp.${account}`;
+const pendingKey = (account: string) => `paidmark.cctp.${account}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function readPendingBurn(account: string): PendingBurn | null {

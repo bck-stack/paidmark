@@ -9,7 +9,7 @@
  * `to_muxed_id` in the data map), adding up to the live quote, and passes
  * one of their tx hashes on-chain as the single-use `tx_ref`.
  */
-import { readContractEvents, scValToNative, scv, type WaybillStellar, type xdr } from "@waybill/sdk";
+import { readContractEvents, scValToNative, scv, type PaidmarkStellar, type xdr } from "@paidmark/sdk";
 
 export interface ContractEventLike {
   topic: xdr.ScVal[];
@@ -116,7 +116,7 @@ export function owedToPayer(input: {
 
 /** Reads SAC `transfer` events from `from` to `escrow` since `startLedger`, as far back as the RPC keeps them. */
 export async function readTransferEvents(
-  chain: WaybillStellar,
+  chain: PaidmarkStellar,
   q: { token: string; from: string; escrow: string; startLedger: number },
 ): Promise<ContractEventLike[]> {
   const filters = [
@@ -131,14 +131,14 @@ export async function readTransferEvents(
 
 /** Per-transaction transfers from `from` to the invoice's W... address. */
 export async function listInvoiceTransfers(
-  chain: WaybillStellar,
+  chain: PaidmarkStellar,
   q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
 ): Promise<InvoiceTransfer[]> {
   return groupInvoiceTransfers(await readTransferEvents(chain, q), q);
 }
 
 export async function findInvoiceTransfers(
-  chain: WaybillStellar,
+  chain: PaidmarkStellar,
   q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
 ): Promise<{ totalStroops: bigint; txHashes: string[] }> {
   return sumInvoiceTransfers(await readTransferEvents(chain, q), q);

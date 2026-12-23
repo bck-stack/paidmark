@@ -1,4 +1,4 @@
-/** Waybill CLI commands. Each command takes a `Chain` so tests can stub it. */
+/** Paidmark CLI commands. Each command takes a `Chain` so tests can stub it. */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -19,7 +19,7 @@ import {
   symbolToCurrency,
   toE7,
   verifyAssertionLocally,
-  WaybillContractError,
+  PaidmarkContractError,
   type Deployment,
   type EscrowStatsJson,
   type FxHealthJson,
@@ -28,7 +28,7 @@ import {
   type InvoiceJson,
   type MilestoneReceiptJson,
   type xdr,
-} from "@waybill/sdk";
+} from "@paidmark/sdk";
 
 export interface Chain {
   latestLedger(): Promise<{ sequence: number; protocolVersion: number }>;
@@ -40,7 +40,7 @@ export type Print = (line: string) => void;
 export function findDeployment(start = process.cwd(), explicit?: string): string {
   const candidates: string[] = [];
   if (explicit) candidates.push(resolve(explicit));
-  if (process.env.WAYBILL_DEPLOYMENTS) candidates.push(resolve(process.env.WAYBILL_DEPLOYMENTS));
+  if (process.env.PAIDMARK_DEPLOYMENTS) candidates.push(resolve(process.env.PAIDMARK_DEPLOYMENTS));
   let dir = resolve(start);
   for (let i = 0; i < 6; i++) {
     candidates.push(join(dir, "deployments", "testnet.json"));
@@ -57,16 +57,16 @@ export function loadDeployment(path: string): Deployment {
 
 /** Reads the demo payer passkey from the environment or the repo .env, if present. */
 export function loadDemoPasskey(): { account: string; exported: Parameters<typeof importSoftwarePasskey>[0] } | null {
-  let account = process.env.WAYBILL_DEMO_PAYER_ACCOUNT;
-  let encoded = process.env.WAYBILL_DEMO_PAYER_PASSKEY;
+  let account = process.env.PAIDMARK_DEMO_PAYER_ACCOUNT;
+  let encoded = process.env.PAIDMARK_DEMO_PAYER_PASSKEY;
   if (!account || !encoded) {
     try {
       const envPath = join(dirname(dirname(findDeployment())), ".env");
       if (existsSync(envPath)) {
         for (const line of readFileSync(envPath, "utf8").split(/\r?\n/)) {
           const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-          if (m?.[1] === "WAYBILL_DEMO_PAYER_ACCOUNT") account = m[2];
-          if (m?.[1] === "WAYBILL_DEMO_PAYER_PASSKEY") encoded = m[2];
+          if (m?.[1] === "PAIDMARK_DEMO_PAYER_ACCOUNT") account = m[2];
+          if (m?.[1] === "PAIDMARK_DEMO_PAYER_PASSKEY") encoded = m[2];
         }
       }
     } catch {
@@ -101,12 +101,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
   return { command, positional, flags };
 }
 
-export const HELP = `waybill: live Stellar Testnet (Protocol 30) tools for Waybill
+export const HELP = `paidmark: live Stellar Testnet (Protocol 30) tools for Paidmark
 
 Commands:
   status                                  Ledger, Reflector fiat EUR/USD, USDC, XLM, Chainlink and RedStone prices, escrow stats
   quote --currency EUR --amount 250 --pay XLM
-                                          Live waybill-fx-guard.quote_settlement simulation
+                                          Live paidmark-fx-guard.quote_settlement simulation
   address <invoiceId>                     Derive and verify the CAP-84 W... deposit address
   invoice <invoiceId>                     Live invoice, milestones and receipts
   verify-passkey                          New P-256 passkey, W3C assertion, on-chain verify
@@ -163,7 +163,7 @@ export async function cmdQuote(chain: Chain, d: Deployment, flags: ParsedArgs["f
 }
 
 export function cmdAddress(d: Deployment, invoiceId: string | undefined, print: Print): string {
-  if (!invoiceId || !/^\d+$/.test(invoiceId)) throw new Error("usage: waybill address <invoiceId>");
+  if (!invoiceId || !/^\d+$/.test(invoiceId)) throw new Error("usage: paidmark address <invoiceId>");
   const w = deriveInvoiceAddress(d.contracts.escrow.contractId, invoiceId);
   const parsed = parseInvoiceAddress(w);
   if (parsed.contractId !== d.contracts.escrow.contractId || parsed.invoiceId !== invoiceId) {
@@ -175,7 +175,7 @@ export function cmdAddress(d: Deployment, invoiceId: string | undefined, print: 
 }
 
 export async function cmdInvoice(chain: Chain, d: Deployment, invoiceId: string | undefined, print: Print, json = false): Promise<InvoiceJson> {
-  if (!invoiceId || !/^\d+$/.test(invoiceId)) throw new Error("usage: waybill invoice <invoiceId>");
+  if (!invoiceId || !/^\d+$/.test(invoiceId)) throw new Error("usage: paidmark invoice <invoiceId>");
   const inv = (await chain.read<InvoiceJson>(d.contracts.escrow.contractId, "get_invoice", [scv.u64(invoiceId)])).value;
   const receipts = (await chain.read<MilestoneReceiptJson[]>(d.contracts.escrow.contractId, "get_receipts", [scv.u64(invoiceId)])).value;
   if (json) {
@@ -215,7 +215,7 @@ export async function cmdVerifyPasskey(
   d: Deployment,
   print: Print,
 ): Promise<{ verified: boolean; cpuInstructions: number; wrongOriginRejection: string }> {
-  const passkey = await createSoftwarePasskey("waybill.local");
+  const passkey = await createSoftwarePasskey("paidmark.local");
   const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
   const sig = await signWithSoftwarePasskey(passkey, challenge);
   const local = await verifyAssertionLocally(passkey.publicKey, sig);
@@ -228,23 +228,23 @@ export async function cmdVerifyPasskey(
     buildWebAuthnSigScVal(sig),
     pinned,
   ]);
-  print(`on-chain secp256r1_verify (waybill-account-factory.verify_assertion, RP ID ${passkey.rpId} pinned): ${r.value}  cpu ${r.cpuInstructions}`);
+  print(`on-chain secp256r1_verify (paidmark-account-factory.verify_assertion, RP ID ${passkey.rpId} pinned): ${r.value}  cpu ${r.cpuInstructions}`);
   // Same key and challenge, signed for another relying party.
-  const phishing = await signWithSoftwarePasskey({ ...passkey, rpId: "waybill-login.evil" }, challenge);
+  const phishing = await signWithSoftwarePasskey({ ...passkey, rpId: "paidmark-login.evil" }, challenge);
   let wrongOriginRejection = "accepted";
   try {
     await chain.read(factory, "verify_assertion", [scv.bytes(passkey.publicKey), scv.bytes(challenge), buildWebAuthnSigScVal(phishing), pinned]);
   } catch (e) {
-    wrongOriginRejection = e instanceof WaybillContractError ? (e.errorName ?? e.message) : e instanceof Error ? e.message : String(e);
+    wrongOriginRejection = e instanceof PaidmarkContractError ? (e.errorName ?? e.message) : e instanceof Error ? e.message : String(e);
   }
-  print(`wrong-origin assertion (rpId waybill-login.evil, same key): rejected with ${wrongOriginRejection}`);
+  print(`wrong-origin assertion (rpId paidmark-login.evil, same key): rejected with ${wrongOriginRejection}`);
   const demo = loadDemoPasskey();
   if (demo && demo.account === d.accounts.demoPayerPasskeyAccount) {
     const pk = await importSoftwarePasskey(demo.exported);
     const c2 = globalThis.crypto.getRandomValues(new Uint8Array(32));
     const s2 = await signWithSoftwarePasskey(pk, c2);
     const r2 = await chain.read<boolean>(demo.account, "verify_assertion_preview", [scv.bytes(c2), buildWebAuthnSigScVal(s2)]);
-    print(`deployed waybill-passkey-account ${demo.account}.verify_assertion_preview: ${r2.value}  cpu ${r2.cpuInstructions}`);
+    print(`deployed paidmark-passkey-account ${demo.account}.verify_assertion_preview: ${r2.value}  cpu ${r2.cpuInstructions}`);
   }
   const proof = d.proofs.find((p) => p.step === 6);
   if (proof) print(`recorded passkey __check_auth release tx: ${explorerTx(proof.txHash)}`);

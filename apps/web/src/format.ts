@@ -1,4 +1,4 @@
-import { fromE7, symbolToCurrency } from "@waybill/sdk/browser";
+import { fromE7, symbolToCurrency } from "@paidmark/sdk/browser";
 
 export const usd = (e7: string | number | bigint, digits = 4): string => `$${fromE7(e7, digits)}`;
 

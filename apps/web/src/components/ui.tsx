@@ -166,12 +166,12 @@ export function ShareReceiptButtons({ invoiceId, link }: { invoiceId: number | s
   );
 }
 
-/** Offline refund exit page: works from file:// even if Waybill's servers are gone. */
+/** Offline refund exit page: works from file:// even if Paidmark's servers are gone. */
 export function RecoveryDownload({ withOpen = false }: { withOpen?: boolean }) {
   const cls = "inline-flex items-center justify-center rounded-lg border border-line bg-white px-3.5 py-2 text-[13px] font-semibold text-ink hover:bg-paper";
   return (
     <>
-      <a className={cls} href={RECOVERY_DOWNLOAD_URL} download="waybill-refund-exit.html" data-testid="download-recovery">
+      <a className={cls} href={RECOVERY_DOWNLOAD_URL} download="paidmark-refund-exit.html" data-testid="download-recovery">
         Download Offline Recovery HTML
       </a>
       {withOpen && (

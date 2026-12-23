@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Live Testnet smoke test for the Waybill API and web host.
+ * Live Testnet smoke test for the Paidmark API and web host.
  *
  * Starts apps/api on a free ephemeral port (unless --url is given), then
  * checks health, state, quote, the 5-second self-test, the 0-CDN offline
@@ -24,11 +24,11 @@
  * It also checks the 3-key role separation (fee sponsor, escrow arbiter and
  * recovery guardian are distinct), the dual-oracle health (Reflector fiat
  * EUR/USD, Chainlink and RedStone), the SDF Test Anchor discovery (SEP-45 / SEP-24),
- * live CCTP domain 27 reachability, the embeddable Pay with Waybill button,
+ * live CCTP domain 27 reachability, the embeddable Pay with Paidmark button,
  * and a live refund_unallocated_deposit of an underpaid direct W... transfer.
  *
  * The arbiter-signed checks need the API's arbiter key to be the deployed
- * escrow arbiter (WAYBILL_ARBITER_SECRET in .env). Without it (a fresh
+ * escrow arbiter (PAIDMARK_ARBITER_SECRET in .env). Without it (a fresh
  * clone, zero secrets) the suite instead checks that reconcile answers 409
  * ArbiterNotManaged and that a draft cancels only with its cancelCode, and
  * reports the arbiter-signed check as SKIP without failing.
@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import {
   Keypair,
   TESTNET,
-  WaybillStellar,
+  PaidmarkStellar,
   auditRecoveryHtml,
   ensureXlmBalance,
   errorMessage,
@@ -83,7 +83,7 @@ function localEnv() {
       if (m && !raw.trim().startsWith("#")) out[m[1]] = m[2].trim().replace(/^(["'])(.*)\1$/, "$2");
     }
   }
-  return { ...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("WAYBILL_"))) };
+  return { ...out, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("PAIDMARK_"))) };
 }
 // Port 0 lets the OS pick a free port; the API logs the real one.
 const PORT = Number(process.env.SMOKE_PORT ?? 0);
@@ -149,7 +149,7 @@ async function startServer() {
   child.stderr.on("data", (d) => (output += d));
   for (let i = 0; i < 120; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const url = /Waybill API on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
+    const url = /Paidmark API on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
     if (url) {
       try {
         const r = await fetch(`${url}/api/health`);
@@ -168,7 +168,7 @@ async function startServer() {
 
 async function main() {
   if (urlFlag < 0) await startServer();
-  console.log(`Waybill smoke test against ${base}\n`);
+  console.log(`Paidmark smoke test against ${base}\n`);
 
   let health;
   await check("GET /api/health reports Protocol 30 Testnet", async () => {
@@ -236,8 +236,8 @@ async function main() {
     return `domain ${c.live.localDomain}, forwarder ${c.cctpForwarder.slice(0, 6)}...`;
   });
 
-  await check("Embeddable Pay with Waybill button: 0-dependency script served cross-origin", async () => {
-    const r = await fetch(base + "/embed/waybill-button.js");
+  await check("Embeddable Pay with Paidmark button: 0-dependency script served cross-origin", async () => {
+    const r = await fetch(base + "/embed/paidmark-button.js");
     const js = await r.text();
     assert(r.ok && /javascript/.test(r.headers.get("content-type") ?? "") && r.headers.get("access-control-allow-origin") === "*", "not served as cross-origin JS");
     assert(js.includes("/?invoice=") && !/fetch\(|innerHTML|https?:\/\//.test(js), "script is not dependency-free");
@@ -417,7 +417,7 @@ async function main() {
   });
 
   if (!skipLifecycle) {
-    const user = await createSoftwarePasskey("waybill.local");
+    const user = await createSoftwarePasskey("paidmark.local");
     let account;
     await check("POST /api/passkey/deploy deploys a passkey smart account gaslessly", async () => {
       const r = await ok("POST", "/api/passkey/deploy", {
@@ -461,7 +461,7 @@ async function main() {
 
     await check("POST /api/passkey/verify rejects a wrong-origin assertion with RpIdMismatch", async () => {
       const challenge = crypto.getRandomValues(new Uint8Array(32));
-      const sig = await signWithSoftwarePasskey({ ...user, rpId: "waybill-login.evil" }, challenge);
+      const sig = await signWithSoftwarePasskey({ ...user, rpId: "paidmark-login.evil" }, challenge);
       const r = await api("POST", "/api/passkey/verify", {
         accountAddress: account,
         challengeHex32: bytesToHex(challenge),
@@ -472,7 +472,7 @@ async function main() {
     });
 
     await check("CAP-71 guardian recovery: POST /api/passkey/rotate swaps the passkey on the same C... address", async () => {
-      const lost = await createSoftwarePasskey("waybill.local");
+      const lost = await createSoftwarePasskey("paidmark.local");
       const d = await ok("POST", "/api/passkey/deploy", {
         credentialIdHex: bytesToHex(lost.credentialId),
         publicKeyHex65: bytesToHex(lost.publicKey),
@@ -489,7 +489,7 @@ async function main() {
         recoveryCode: "0".repeat(32),
       });
       assert(bad.status === 403 && bad.json.code === "InvalidRecoveryCode", `wrong code got ${bad.status}`);
-      const next = await createSoftwarePasskey("waybill.local");
+      const next = await createSoftwarePasskey("paidmark.local");
       const r = await ok("POST", "/api/passkey/rotate", {
         accountId: d.accountAddress,
         newCredentialId: bytesToHex(next.credentialId),
@@ -613,16 +613,16 @@ async function main() {
 
     await check("Demo payer passkey account holds >= 500 XLM (live sponsor top-up, Friendbot merge if the sponsor is low)", async () => {
       const env = localEnv();
-      const holder = env.WAYBILL_DEMO_PAYER_ACCOUNT || state.deployment.accounts.demoPayerPasskeyAccount;
+      const holder = env.PAIDMARK_DEMO_PAYER_ACCOUNT || state.deployment.accounts.demoPayerPasskeyAccount;
       assert(/^C[A-Z2-7]{55}$/.test(holder ?? ""), "no demo payer passkey account");
-      const chain = new WaybillStellar({ rpcUrl: state.deployment.rpcUrl ?? TESTNET.rpcUrl });
-      if (!env.WAYBILL_SPONSOR_SECRET) {
+      const chain = new PaidmarkStellar({ rpcUrl: state.deployment.rpcUrl ?? TESTNET.rpcUrl });
+      if (!env.PAIDMARK_SPONSOR_SECRET) {
         const bal = await chain.tokenBalance(TESTNET.nativeSac, holder);
         return `${holder.slice(0, 4)}...${holder.slice(-4)} holds ${(Number(bal) / 1e7).toFixed(2)} XLM; no local sponsor secret, fund-demo tops up on demand`;
       }
       const r = await ensureXlmBalance({
         chain,
-        sponsor: Keypair.fromSecret(env.WAYBILL_SPONSOR_SECRET),
+        sponsor: Keypair.fromSecret(env.PAIDMARK_SPONSOR_SECRET),
         holder,
         min: DEMO_PAYER_MIN,
         target: DEMO_PAYER_TARGET,
@@ -672,7 +672,7 @@ async function main() {
       skip("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", SKIP_ARBITER);
     } else {
       await check("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", async () => {
-        const chain = new WaybillStellar({ rpcUrl: state.deployment.rpcUrl ?? TESTNET.rpcUrl });
+        const chain = new PaidmarkStellar({ rpcUrl: state.deployment.rpcUrl ?? TESTNET.rpcUrl });
         const sender = Keypair.random();
         const fb = await fetch(`${TESTNET.friendbotUrl}?addr=${sender.publicKey()}`);
         assert(fb.ok, `friendbot answered ${fb.status}`);

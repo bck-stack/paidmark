@@ -1,4 +1,4 @@
-import { bytesToHex, canonicalJson, canonicalReceipt, encodeMuxedContractLocal, utf8 } from "@waybill/sdk/browser";
+import { bytesToHex, canonicalJson, canonicalReceipt, encodeMuxedContractLocal, utf8 } from "@paidmark/sdk/browser";
 import type { InvoiceDetail, ReceiptInfo } from "./api";
 
 export interface ReceiptVerdict {

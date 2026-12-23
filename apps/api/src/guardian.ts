@@ -12,7 +12,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-const DOMAIN = "waybill-guardian-recovery-v1";
+const DOMAIN = "paidmark-guardian-recovery-v1";
 /** 128-bit code, 32 hex characters. */
 export const RECOVERY_CODE_HEX_LEN = 32;
 
@@ -34,13 +34,13 @@ export function verifyRecoveryCode(guardianSeed: Uint8Array, accountId: string, 
  * invoice made through this API is the API's relayer channel account. Without
  * a second factor anyone could ask the API to cancel any open invoice it
  * created. `POST /api/invoices/create` therefore returns a cancel code,
- * `HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)`
+ * `HMAC-SHA256(channel seed, "paidmark-invoice-cancel-v1|" || invoice id)`
  * (first 32 hex characters), and `POST /api/invoices/:id/cancel` (and
  * `/refund` with `execute: true`) only relays `cancel_invoice` when the
  * caller presents it. Stateless, unique per invoice, never logged and never
  * part of `GET /api/invoices` or `GET /api/invoices/:id`.
  */
-const CANCEL_DOMAIN = "waybill-invoice-cancel-v1";
+const CANCEL_DOMAIN = "paidmark-invoice-cancel-v1";
 /** 128-bit code, 32 hex characters. */
 export const CANCEL_CODE_HEX_LEN = 32;
 

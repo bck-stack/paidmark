@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
  */
 export type Mode = "plain" | "technical";
 
-const STORAGE_KEY = "waybill-mode";
+const STORAGE_KEY = "paidmark-mode";
 
 function readInitialMode(): Mode {
   const fromUrl = new URLSearchParams(window.location.search).get("mode");
@@ -46,7 +46,7 @@ export const COPY = {
     invoicesTitle: "Your invoices",
     proofsContractsTitle: "Live contracts",
     webhooks: {
-      subtitle: "Every invoice update is sealed with a secret key, so your accounting tool can prove it really came from Waybill.",
+      subtitle: "Every invoice update is sealed with a secret key, so your accounting tool can prove it really came from Paidmark.",
       emit: "Send Test Webhook",
       verify: "Verify Signature",
       tamper: "Tamper 1 Byte",
@@ -54,7 +54,7 @@ export const COPY = {
       signatureLabel: "Signature",
       payloadLabel: "Message",
       empty: "No webhooks yet. Send a test one; it creates no payment.",
-      validNote: "The message is exactly what Waybill sent.",
+      validNote: "The message is exactly what Paidmark sent.",
       invalidNote: "One character changed, so the signature no longer matches. A receiver would reject this message.",
       eventLabels: {
         "invoice.created": "Invoice sent",
@@ -90,17 +90,17 @@ export const COPY = {
     liveStats: "Live Stats",
     invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in USDC (default) or XLM, priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
     quoteTitle: "Live Reflector FX quote",
-    quoteSubtitle: "waybill-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
+    quoteSubtitle: "paidmark-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
     depositLabel: "CAP-84 W... invoice address",
     invoicesTitle: "Testnet invoices",
     proofsContractsTitle: "Deployed contracts",
     webhooks: {
-      subtitle: "HMAC-SHA256 over the raw UTF-8 payload, sent as X-Waybill-Signature-256: sha256=<hex>, checked with timingSafeEqual.",
+      subtitle: "HMAC-SHA256 over the raw UTF-8 payload, sent as X-Paidmark-Signature-256: sha256=<hex>, checked with timingSafeEqual.",
       emit: "Emit Test Webhook",
       verify: "Verify HMAC-SHA256",
       tamper: "Tamper 1 Byte",
       keyLabel: "Key fingerprint (one-way SHA-256)",
-      signatureLabel: "X-Waybill-Signature-256",
+      signatureLabel: "X-Paidmark-Signature-256",
       payloadLabel: "payloadJson (signed bytes)",
       empty: "No events yet. Emit a synthetic invoice.funded event; no transaction is submitted.",
       validNote: "HMAC-SHA256 of the exact payload bytes matches the header.",

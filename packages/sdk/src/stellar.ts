@@ -1,5 +1,5 @@
 /**
- * Live Soroban client for Waybill.
+ * Live Soroban client for Paidmark.
  *
  * Custom-account invocations use a 2-pass simulation:
  * 1. Pass 1 (recording mode) discovers the footprint and the authorization
@@ -32,7 +32,7 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { bytesEqual, bytesToHex } from "./bytes.js";
-import { WaybillContractError, toError } from "./errors.js";
+import { PaidmarkContractError, toError } from "./errors.js";
 import { withRpcRetry } from "./rpc-retry.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
@@ -63,7 +63,7 @@ export interface PasskeyAuthSigner {
  * CAP-71 delegated signers for a smart account. The account's own
  * signature stays `scvVoid`; each delegate (a `G...` ed25519 key) signs the
  * shared address-bound payload, and the account's `__check_auth` decides
- * whether to `delegate_auth` to them. Waybill passkey accounts accept only
+ * whether to `delegate_auth` to them. Paidmark passkey accounts accept only
  * their registered guardian, and only for `rotate_passkey`.
  */
 export interface DelegatesAuthSigner {
@@ -247,14 +247,14 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    throw e instanceof WaybillContractError ? e : toError(e);
+    throw e instanceof PaidmarkContractError ? e : toError(e);
   }
 }
 
 /** How often a submitted transaction is looked up; a ledger closes about every 5 seconds. */
 const POLL_INTERVAL_MS = 500;
 
-export class WaybillStellar {
+export class PaidmarkStellar {
   readonly server: rpc.Server;
   readonly networkPassphrase: string;
   readonly readSource: string;
@@ -281,7 +281,7 @@ export class WaybillStellar {
 
   private async simulate(tx: Transaction): Promise<SimSuccess> {
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw new WaybillContractError(sim.error);
+    if (rpc.Api.isSimulationError(sim)) throw new PaidmarkContractError(sim.error);
     if (rpc.Api.isSimulationRestore(sim)) throw new Error("ledger entries are archived and need a restore");
     return sim as SimSuccess;
   }
@@ -393,7 +393,7 @@ export class WaybillStellar {
       const code = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractErrorCode(final.diagnosticEventsXdr ?? []) : null;
       const message = `transaction ${sent.hash} failed with status ${final.status}`;
       // The state may change between simulation and ledger (a price update, a competing payment).
-      throw code === null ? new Error(message) : new WaybillContractError(`${message}: Error(Contract, #${code})`);
+      throw code === null ? new Error(message) : new PaidmarkContractError(`${message}: Error(Contract, #${code})`);
     }
     const ok = final as rpc.Api.GetSuccessfulTransactionResponse;
     const cpu = simInstructions(enforcingSim);
@@ -572,7 +572,7 @@ export async function nativeBalanceStroops(publicKey: string, horizonUrl: string
  * throwaway keypair and merges it into `destination` (an existing `G...`
  * account), adding about 10,000 Testnet XLM.
  */
-export async function friendbotMergeInto(chain: WaybillStellar, destination: string): Promise<{ hash: string; via: string }> {
+export async function friendbotMergeInto(chain: PaidmarkStellar, destination: string): Promise<{ hash: string; via: string }> {
   const tmp = Keypair.random();
   await friendbotFund(tmp.publicKey());
   const account = await guard(() => chain.server.getAccount(tmp.publicKey()));
@@ -610,7 +610,7 @@ export interface XlmTopUpResult {
  * transactions (pass the caller's mutex).
  */
 export async function ensureXlmBalance(opts: {
-  chain: WaybillStellar;
+  chain: PaidmarkStellar;
   sponsor: Keypair;
   holder: string;
   min: bigint;

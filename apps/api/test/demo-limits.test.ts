@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Keypair, WaybillContractError, type Deployment } from "@waybill/sdk";
+import { Keypair, PaidmarkContractError, type Deployment } from "@paidmark/sdk";
 import { createApp } from "../src/app.js";
 import { DEMO_AMOUNT_LIMIT_MESSAGE, DEMO_FUNDING_CAP_E7, withinDemoFundingCap } from "../src/demo-limits.js";
 import { LiveService } from "../src/service.js";
@@ -151,7 +151,7 @@ describe("demo funding cap", () => {
     const relay = s.relay as (...a: unknown[]) => Promise<unknown>;
     let short = 1;
     s.relay = async (...a: unknown[]) => {
-      if (short-- > 0) throw new WaybillContractError("HostError: Error(Contract, #22)");
+      if (short-- > 0) throw new PaidmarkContractError("HostError: Error(Contract, #22)");
       return relay(...a);
     };
     expect((await h.svc.fundDemo(1050)).fundedStroops).toBe("929146430");
@@ -159,8 +159,8 @@ describe("demo funding cap", () => {
     short = 2;
     await expect(h.svc.fundDemo(1050)).rejects.toMatchObject({ errorName: "AmountTooLow" });
     short = 0;
-    s.relay = async () => Promise.reject(new WaybillContractError("HostError: Error(Contract, #21)"));
-    await expect(h.svc.fundDemo(1050)).rejects.toBeInstanceOf(WaybillContractError);
+    s.relay = async () => Promise.reject(new PaidmarkContractError("HostError: Error(Contract, #21)"));
+    await expect(h.svc.fundDemo(1050)).rejects.toBeInstanceOf(PaidmarkContractError);
   });
 
   it("fundDemo funds invoices up to exactly 50 EUR and 55 USD", async () => {

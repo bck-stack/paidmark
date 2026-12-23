@@ -1,7 +1,7 @@
 /**
- * Embeddable "Pay with Waybill" button. Browser safe.
+ * Embeddable "Pay with Paidmark" button. Browser safe.
  *
- * `waybillButtonScript()` is the source served at `GET /embed/waybill-button.js`:
+ * `paidmarkButtonScript()` is the source served at `GET /embed/paidmark-button.js`:
  * no dependencies, no network requests, no `innerHTML`. It reads
  * `data-invoice` (digits only) and the optional `data-label` from its own
  * `<script>` tag and inserts one styled link to `<origin>/?invoice=<id>`
@@ -9,8 +9,8 @@
  * from.
  */
 
-export const EMBED_SCRIPT_PATH = "/embed/waybill-button.js";
-export const EMBED_DEFAULT_LABEL = "Pay with Waybill (EUR -> USDC)";
+export const EMBED_SCRIPT_PATH = "/embed/paidmark-button.js";
+export const EMBED_DEFAULT_LABEL = "Pay with Paidmark (EUR -> USDC)";
 
 const BUTTON_CSS = [
   "display:inline-flex",
@@ -27,8 +27,8 @@ const BUTTON_CSS = [
 ].join(";");
 
 /** Source of the 0-dependency button script. */
-export function waybillButtonScript(): string {
-  return `/* Waybill "Pay with Waybill" button. 0 dependencies, 0 network requests. */
+export function paidmarkButtonScript(): string {
+  return `/* Paidmark "Pay with Paidmark" button. 0 dependencies, 0 network requests. */
 (function () {
   var s = document.currentScript;
   if (!s || !s.parentNode) return;
@@ -41,7 +41,7 @@ export function waybillButtonScript(): string {
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   a.textContent = s.getAttribute("data-label") || ${JSON.stringify(EMBED_DEFAULT_LABEL)};
-  a.setAttribute("data-waybill-invoice", id);
+  a.setAttribute("data-paidmark-invoice", id);
   a.style.cssText = ${JSON.stringify(BUTTON_CSS)};
   s.parentNode.insertBefore(a, s.nextSibling);
 })();
@@ -53,7 +53,7 @@ function escapeAttr(v: string): string {
 }
 
 /** Copyable HTML snippet that renders the button for one invoice. */
-export function waybillEmbedSnippet(origin: string, invoiceId: number | string, label?: string): string {
+export function paidmarkEmbedSnippet(origin: string, invoiceId: number | string, label?: string): string {
   const id = String(invoiceId).replace(/[^0-9]/g, "");
   if (!id) throw new Error("invoice id must be numeric");
   const base = origin.replace(/\/+$/, "");

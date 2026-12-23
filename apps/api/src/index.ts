@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { errorMessage, type Deployment } from "@waybill/sdk";
+import { errorMessage, type Deployment } from "@paidmark/sdk";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
-import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv } from "./delivery.js";
+import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, scopedStore } from "./delivery.js";
 import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
@@ -24,18 +24,18 @@ async function main(): Promise<void> {
     reportProcessErrors(reporter);
     startupReporter = reporter;
   }
-  const deploymentPath = process.env.WAYBILL_DEPLOYMENTS ?? join(REPO_ROOT, "deployments", "testnet.json");
+  const deploymentPath = process.env.PAIDMARK_DEPLOYMENTS ?? join(REPO_ROOT, "deployments", "testnet.json");
   const deployment = JSON.parse(readFileSync(deploymentPath, "utf8")) as Deployment;
   const service = new LiveService({
     deployment,
-    sponsorSecret: process.env.WAYBILL_SPONSOR_SECRET || undefined,
-    channelSecret: process.env.WAYBILL_CHANNEL_SECRET || undefined,
-    arbiterSecret: process.env.WAYBILL_ARBITER_SECRET || undefined,
-    guardianSecret: process.env.WAYBILL_GUARDIAN_SECRET || undefined,
-    demoPayerAccount: process.env.WAYBILL_DEMO_PAYER_ACCOUNT || undefined,
-    demoPayerPasskeyB64: process.env.WAYBILL_DEMO_PAYER_PASSKEY || undefined,
-    externalPayerSecret: process.env.WAYBILL_EXTERNAL_PAYER_SECRET || undefined,
-    liveRunsPath: process.env.WAYBILL_LIVE_RUNS ?? join(REPO_ROOT, "deployments", "live-runs.json"),
+    sponsorSecret: process.env.PAIDMARK_SPONSOR_SECRET || undefined,
+    channelSecret: process.env.PAIDMARK_CHANNEL_SECRET || undefined,
+    arbiterSecret: process.env.PAIDMARK_ARBITER_SECRET || undefined,
+    guardianSecret: process.env.PAIDMARK_GUARDIAN_SECRET || undefined,
+    demoPayerAccount: process.env.PAIDMARK_DEMO_PAYER_ACCOUNT || undefined,
+    demoPayerPasskeyB64: process.env.PAIDMARK_DEMO_PAYER_PASSKEY || undefined,
+    externalPayerSecret: process.env.PAIDMARK_EXTERNAL_PAYER_SECRET || undefined,
+    liveRunsPath: process.env.PAIDMARK_LIVE_RUNS ?? join(REPO_ROOT, "deployments", "live-runs.json"),
   });
   await service.init();
   const roles = service.roles();
@@ -55,14 +55,15 @@ async function main(): Promise<void> {
   );
   // Studios are told about their invoices from the ledger's events, also after a restart.
   const { store, kind } = deliveryStoreFromEnv(process.env, join(REPO_ROOT, ".data", "deliveries.json"));
+  const invoices = scopedStore(store, deployment.contracts.escrow.contractId);
   let studioUrl: (id: number) => string = () => "";
   const delivery = new DeliveryEngine({
-    store,
-    key: await deliveryKey(store, process.env.WAYBILL_WEBHOOK_SECRET?.trim()),
+    store: invoices,
+    key: await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim()),
     readEvents: (from) => service.invoiceEvents(from),
     demoUrl: (id) => studioUrl(id),
   });
-  const demoStudio = new DemoStudio(store, (id) => delivery.secretFor(id, DEMO_STUDIO));
+  const demoStudio = new DemoStudio(invoices, (id) => delivery.secretFor(id, DEMO_STUDIO));
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {
     const [open] = await Promise.all([delivery.load(), demoStudio.load()]);
@@ -76,8 +77,8 @@ async function main(): Promise<void> {
   const telegram = telegramConfigFromEnv(process.env);
   for (const w of telegram.warnings) console.warn(`[api] ${w}`);
   const app = createApp(service, {
-    webDist: process.env.WAYBILL_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
-    recoveryHtml: process.env.WAYBILL_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "waybill-refund-exit.html"),
+    webDist: process.env.PAIDMARK_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
+    recoveryHtml: process.env.PAIDMARK_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "paidmark-refund-exit.html"),
     telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret, publicOrigin: telegram.publicOrigin },
     reporter,
     stateCache,
@@ -109,7 +110,7 @@ async function main(): Promise<void> {
   const host = process.env.HOST ?? "0.0.0.0";
   const server = app.listen(port, host, () => {
     const actual = (server.address() as AddressInfo).port;
-    console.log(`[api] Waybill API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
+    console.log(`[api] Paidmark API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
   });
 }
 

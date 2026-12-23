@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { WaybillContractError, deriveInvoiceAddress } from "@waybill/sdk";
+import { PaidmarkContractError, deriveInvoiceAddress } from "@paidmark/sdk";
 import { API_CSP, SPA_CSP, createApp } from "../src/app.js";
 import {
   HELP_TEXT,
@@ -30,7 +30,7 @@ const ESCROW = "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2";
 const G = "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
 // Shape-valid fake Bot API token: never a real credential.
 const FAKE_TOKEN = "123456789:TEST_fake-token_for_unit_tests_only_x";
-const SECRET = "waybill-test-secret_01";
+const SECRET = "paidmark-test-secret_01";
 
 const calls: { name: string; args: unknown[] }[] = [];
 const quoteFixture = {
@@ -94,7 +94,7 @@ const rec =
 
 const stub = {
   quote: rec("quote", (currency, _amount, pay) => {
-    if (currency === "USD" && pay === "USDC") throw new WaybillContractError("HostError: Error(Contract, #17)");
+    if (currency === "USD" && pay === "USDC") throw new PaidmarkContractError("HostError: Error(Contract, #17)");
     return { ...quoteFixture, currency, pay_symbol: pay, cpuInstructions: 3_068_081 };
   }),
   getInvoice: rec("getInvoice", (id) => {
@@ -113,7 +113,7 @@ const stub = {
     algorithm: "SHA-256",
     sha256: "f0".repeat(32),
     snapshot: {
-      version: "waybill-stats-v2",
+      version: "paidmark-stats-v2",
       network: "stellar-testnet",
       ledger: { sequence: 6390123, protocolVersion: 30 },
       contracts: { escrow: ESCROW, accountFactory: ESCROW, fxGuard: ESCROW },
@@ -142,7 +142,7 @@ const stub = {
 const quiet = () => {};
 const card = (text: string) => replyForText(stub, text, quiet);
 const reply = async (text: string) => (await card(text)).reply;
-const ORIGIN = "https://waybill-pay.onrender.com";
+const ORIGIN = "https://paidmark.onrender.com";
 const webAppUrls = (rows: ButtonSpec[][]) => resolveButtons(rows, ORIGIN).flat().flatMap((b) => (b.kind === "web_app" ? [b.url] : []));
 const callbackData = (rows: ButtonSpec[][]) => resolveButtons(rows, ORIGIN).flat().flatMap((b) => (b.kind === "callback" ? [b.data] : []));
 
@@ -153,7 +153,7 @@ beforeEach(() => {
 describe("telegram command parsing", () => {
   it("parses commands, bot-name suffixes, case and extra whitespace", () => {
     expect(parseCommand("/start")).toEqual({ command: "start", args: [] });
-    expect(parseCommand("  /QUOTE@WaybillBot   250  eur   usdc ")).toEqual({ command: "quote", args: ["250", "eur", "usdc"] });
+    expect(parseCommand("  /QUOTE@PaidmarkBot   250  eur   usdc ")).toEqual({ command: "quote", args: ["250", "eur", "usdc"] });
     expect(parseCommand("/invoice 1003")).toEqual({ command: "invoice", args: ["1003"] });
     expect(parseCommand("hello /stats")).toBeNull();
     expect(parseCommand("/")).toBeNull();
@@ -162,14 +162,14 @@ describe("telegram command parsing", () => {
 
   it("reads the optional env vars, rejects malformed tokens and origins, and warns on a token without a secret", () => {
     expect(telegramConfigFromEnv({})).toEqual({ botToken: undefined, webhookSecret: undefined, publicOrigin: undefined, warnings: [] });
-    const ok = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: ` ${FAKE_TOKEN} `, WAYBILL_TELEGRAM_WEBHOOK_SECRET: SECRET, WAYBILL_PUBLIC_ORIGIN: `${ORIGIN}/` });
+    const ok = telegramConfigFromEnv({ PAIDMARK_TELEGRAM_BOT_TOKEN: ` ${FAKE_TOKEN} `, PAIDMARK_TELEGRAM_WEBHOOK_SECRET: SECRET, PAIDMARK_PUBLIC_ORIGIN: `${ORIGIN}/` });
     expect(ok).toEqual({ botToken: FAKE_TOKEN, webhookSecret: SECRET, publicOrigin: ORIGIN, warnings: [] });
-    const bad = telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: "not-a-token", WAYBILL_TELEGRAM_WEBHOOK_SECRET: "has spaces", WAYBILL_PUBLIC_ORIGIN: "https://evil.example/<x>" });
+    const bad = telegramConfigFromEnv({ PAIDMARK_TELEGRAM_BOT_TOKEN: "not-a-token", PAIDMARK_TELEGRAM_WEBHOOK_SECRET: "has spaces", PAIDMARK_PUBLIC_ORIGIN: "https://evil.example/<x>" });
     expect(bad.botToken).toBeUndefined();
     expect(bad.webhookSecret).toBe("has spaces");
     expect(bad.publicOrigin).toBeUndefined();
     expect(bad.warnings).toHaveLength(3);
-    expect(telegramConfigFromEnv({ WAYBILL_TELEGRAM_BOT_TOKEN: FAKE_TOKEN }).warnings[0]).toMatch(/without WAYBILL_TELEGRAM_WEBHOOK_SECRET/);
+    expect(telegramConfigFromEnv({ PAIDMARK_TELEGRAM_BOT_TOKEN: FAKE_TOKEN }).warnings[0]).toMatch(/without PAIDMARK_TELEGRAM_WEBHOOK_SECRET/);
     expect(JSON.stringify(bad.warnings)).not.toContain("not-a-token");
   });
 });
@@ -208,7 +208,7 @@ describe("telegram inline keyboards", () => {
   it("accepts only https origins for Mini App buttons", () => {
     expect(isMiniAppOrigin(ORIGIN)).toBe(true);
     expect(isMiniAppOrigin("https://pay.example.com:8443")).toBe(true);
-    for (const o of ["http://127.0.0.1:8788", "http://waybill-pay.onrender.com", "https://x.example/path", "", undefined, null]) expect(isMiniAppOrigin(o)).toBe(false);
+    for (const o of ["http://127.0.0.1:8788", "http://paidmark.onrender.com", "https://x.example/path", "", undefined, null]) expect(isMiniAppOrigin(o)).toBe(false);
   });
 
   it("/start has the app, demo checkout, receipt and quick callback rows", async () => {
@@ -305,7 +305,7 @@ describe("telegram inline keyboards", () => {
 describe("telegram commands", () => {
   it("/start shows the value prop and every command", async () => {
     expect(await reply("/start")).toBe(START_TEXT);
-    expect(START_TEXT.startsWith("<b>Waybill</b>\n")).toBe(true);
+    expect(START_TEXT.startsWith("<b>Paidmark</b>\n")).toBe(true);
     for (const c of ["/quote", "/invoice", "/stats", "/proofs", "/help", "test money"]) expect(START_TEXT).toContain(c);
     expect(calls).toHaveLength(0);
   });
@@ -402,7 +402,7 @@ describe("telegram commands", () => {
   it("/stats summarizes the live snapshot, invariant, TTL, Reflector and heartbeat", async () => {
     const r = await reply("/stats");
     expect(calls).toEqual([{ name: "stats", args: [] }]);
-    expect(r.startsWith("<b>Waybill Live Stats</b>\nStellar Testnet, ledger 6390123")).toBe(true);
+    expect(r.startsWith("<b>Paidmark Live Stats</b>\nStellar Testnet, ledger 6390123")).toBe(true);
     expect(r).toContain("Passkey accounts: 9");
     expect(r).toContain("Invoices: 16 total, 9 funded, 6 completed, 0 refunded");
     expect(r).toContain("Total settled: <b>$123.45</b>");
@@ -416,7 +416,7 @@ describe("telegram commands", () => {
   it("/proofs lists every recorded proof with an explorer link", async () => {
     const r = await reply("/proofs");
     expect(calls).toEqual([{ name: "state", args: [] }]);
-    expect(r.startsWith("<b>Waybill Proof Ledger</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
+    expect(r.startsWith("<b>Paidmark Proof Ledger</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
     expect(r).toContain(`1. fx-guard.quote_settlement - <a href="https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}">Explorer</a>`);
     // Empty explorerUrl falls back to the derived link.
     expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}">Explorer</a>`);
@@ -476,7 +476,7 @@ describe("POST /api/telegram/webhook", () => {
     failing.clear();
   });
 
-  const HTTPS = { "x-forwarded-proto": "https", "x-forwarded-host": "waybill-pay.onrender.com" };
+  const HTTPS = { "x-forwarded-proto": "https", "x-forwarded-host": "paidmark.onrender.com" };
   const update = (text?: string) => ({ update_id: 1, message: { message_id: 42, chat: { id: 777, type: "private" }, ...(text === undefined ? {} : { text }) } });
   const press = (data?: string, withMessage = true) => ({
     update_id: 3,
@@ -501,7 +501,7 @@ describe("POST /api/telegram/webhook", () => {
     const j = await r.json();
     expect(j).toMatchObject({ ok: true, handled: true, update: "message", command: "help", delivered: false, deliveryError: null, callbackAnswered: false, reply: HELP_TEXT, parseMode: "HTML", miniAppButtons: false });
     // The local origin is http, so the web_app button is only in the spec.
-    expect(j.buttons[0]).toEqual([{ text: "Open Waybill App", kind: "web_app", url: `${bases.open}/?tg=1` }]);
+    expect(j.buttons[0]).toEqual([{ text: "Open Paidmark App", kind: "web_app", url: `${bases.open}/?tg=1` }]);
     expect(JSON.stringify(j.replyMarkup)).not.toContain("web_app");
     expect(j.replyMarkup.inline_keyboard[0][0]).toEqual({ text: "250 EUR -> XLM", callback_data: "cb:quote:250:EUR:XLM" });
     expect(sent).toHaveLength(0);
@@ -545,7 +545,7 @@ describe("POST /api/telegram/webhook", () => {
       reply_parameters: { message_id: 42, allow_sending_without_reply: true },
       reply_markup: {
         inline_keyboard: [
-          [{ text: "Create Invoice in Waybill", web_app: { url: `${ORIGIN}/?tg=1&tab=invoice` } }],
+          [{ text: "Create Invoice in Paidmark", web_app: { url: `${ORIGIN}/?tg=1&tab=invoice` } }],
           [{ text: "Switch to USDC", callback_data: "cb:quote:25:EUR:USDC" }],
         ],
       },
@@ -668,7 +668,7 @@ describe("Telegram Mini App framing headers", () => {
   let server: Server;
   let base = "";
   beforeAll(async () => {
-    const dir = mkdtempSync(join(tmpdir(), "waybill-tg-"));
+    const dir = mkdtempSync(join(tmpdir(), "paidmark-tg-"));
     writeFileSync(join(dir, "index.html"), '<!doctype html><div id="root"></div>');
     writeFileSync(join(dir, "recovery.html"), "<!doctype html><title>exit</title>");
     server = createApp(stub, { webDist: dir, recoveryHtml: join(dir, "recovery.html") }).listen(0, "127.0.0.1");

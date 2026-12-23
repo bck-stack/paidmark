@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Deployment } from "@waybill/sdk";
+import type { Deployment } from "@paidmark/sdk";
 import type { Print } from "./commands.js";
 
 export interface WasmSource {
@@ -19,11 +19,11 @@ export interface WasmCheck {
 
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
 const FILES = {
-  fxGuard: "waybill_fx_guard.wasm",
-  accountFactory: "waybill_account_factory.wasm",
-  escrow: "waybill_escrow.wasm",
-  passkeyAccount: "waybill_passkey_account.wasm",
-  depositBox: "waybill_deposit_box.wasm",
+  fxGuard: "paidmark_fx_guard.wasm",
+  accountFactory: "paidmark_account_factory.wasm",
+  escrow: "paidmark_escrow.wasm",
+  passkeyAccount: "paidmark_passkey_account.wasm",
+  depositBox: "paidmark_deposit_box.wasm",
 } as const;
 
 /**

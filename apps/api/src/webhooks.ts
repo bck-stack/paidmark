@@ -5,16 +5,16 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
  * page. `delivery.ts` sends them to a studio's server. Every event body is
  * canonical JSON and is signed
  * with HMAC-SHA256 over its exact UTF-8 bytes. The signature travels in
- * `X-Waybill-Signature-256: sha256=<hex>`, so a receiver verifies the raw body
+ * `X-Paidmark-Signature-256: sha256=<hex>`, so a receiver verifies the raw body
  * it got before parsing it. The body carries its own `created` timestamp for
  * replay checks.
  *
- * The signing key comes from `WAYBILL_WEBHOOK_SECRET` (at least 32 chars) or
+ * The signing key comes from `PAIDMARK_WEBHOOK_SECRET` (at least 32 chars) or
  * is a random 32-byte key per process. Only a one-way fingerprint of the key
  * is ever published.
  */
-export const WEBHOOK_SIGNATURE_HEADER = "X-Waybill-Signature-256";
-export const WEBHOOK_EVENT_HEADER = "X-Waybill-Event";
+export const WEBHOOK_SIGNATURE_HEADER = "X-Paidmark-Signature-256";
+export const WEBHOOK_EVENT_HEADER = "X-Paidmark-Event";
 export const WEBHOOK_ALGORITHM = "HMAC-SHA256";
 export const WEBHOOK_MIN_SECRET_LENGTH = 32;
 export const WEBHOOK_MAX_EVENTS = 50;
@@ -43,7 +43,7 @@ export interface WebhookEvent {
   summary: string;
   /** The exact signed bytes. */
   payloadJson: string;
-  /** `sha256=<64 hex>`, the value of `X-Waybill-Signature-256`. */
+  /** `sha256=<64 hex>`, the value of `X-Paidmark-Signature-256`. */
   signatureHeader: string;
 }
 
@@ -74,7 +74,7 @@ export function verifyPayload(key: Buffer, payloadJson: string, signatureHeader:
 
 /** One-way, domain-separated fingerprint of the signing key (16 hex chars). */
 export function keyFingerprint(key: Buffer): string {
-  return createHash("sha256").update("waybill-webhook-key-v1:").update(key).digest("hex").slice(0, 16);
+  return createHash("sha256").update("paidmark-webhook-key-v1:").update(key).digest("hex").slice(0, 16);
 }
 
 export class WebhookHub {
@@ -145,13 +145,13 @@ export class WebhookHub {
   }
 }
 
-/** Builds the hub from `WAYBILL_WEBHOOK_SECRET`; a short secret falls back to an ephemeral key with a warning. */
+/** Builds the hub from `PAIDMARK_WEBHOOK_SECRET`; a short secret falls back to an ephemeral key with a warning. */
 export function webhookHubFromEnv(env: NodeJS.ProcessEnv): { hub: WebhookHub; warnings: string[] } {
-  const secret = env.WAYBILL_WEBHOOK_SECRET?.trim() || undefined;
+  const secret = env.PAIDMARK_WEBHOOK_SECRET?.trim() || undefined;
   if (secret && secret.length < WEBHOOK_MIN_SECRET_LENGTH) {
     return {
       hub: new WebhookHub(),
-      warnings: [`WAYBILL_WEBHOOK_SECRET is shorter than ${WEBHOOK_MIN_SECRET_LENGTH} characters; using an ephemeral per-process key instead`],
+      warnings: [`PAIDMARK_WEBHOOK_SECRET is shorter than ${WEBHOOK_MIN_SECRET_LENGTH} characters; using an ephemeral per-process key instead`],
     };
   }
   return { hub: new WebhookHub({ secret }), warnings: [] };

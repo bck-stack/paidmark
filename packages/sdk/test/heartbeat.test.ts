@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  WaybillContractError,
+  PaidmarkContractError,
   createSoftwarePasskey,
   reflectorFingerprint,
   reflectorSnapshotOf,
@@ -15,7 +15,7 @@ const deployment = {
     accountFactory: { contractId: "CFACTORY" },
     escrow: { contractId: "CESCROW" },
   },
-  rpIdPinning: { rpId: "waybill.local" },
+  rpIdPinning: { rpId: "paidmark.local" },
 } as never;
 
 const fx = {
@@ -68,7 +68,7 @@ describe("runLiveHeartbeat", () => {
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 7, source: "script" });
     expect(run).toMatchObject({ run: 7, source: "script", pass: true, passed: 7, total: 7, xlmSpent: "0", ledger: 6_390_000, protocolVersion: 30 });
     expect(run.checks.map((x) => x.id)).toEqual(["reflector", "second-source", "depeg", "stats", "invoice-1001", "invoice-1003", "secp256r1"]);
-    expect(run.passkey?.method).toBe("waybill-account-factory.verify_assertion");
+    expect(run.passkey?.method).toBe("paidmark-account-factory.verify_assertion");
     expect(run.reflector).toEqual(reflectorSnapshotOf(fx as never));
     expect(run.reflector?.redstone_xlm_usd_e7).toBe("1136700");
     expect(run.reflector?.chainlink_eur_usd_e7).toBe("10682000");
@@ -80,9 +80,9 @@ describe("runLiveHeartbeat", () => {
 
   it("uses verify_assertion_preview on the demo payer account when its passkey is available", async () => {
     const c = chain();
-    const passkey = await createSoftwarePasskey("waybill.local");
+    const passkey = await createSoftwarePasskey("paidmark.local");
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 1, source: "api", passkey: { account: "CDEMOPAYER", passkey } });
-    expect(run.passkey).toMatchObject({ method: "waybill-passkey-account.verify_assertion_preview", contractId: "CDEMOPAYER", verified: true });
+    expect(run.passkey).toMatchObject({ method: "paidmark-passkey-account.verify_assertion_preview", contractId: "CDEMOPAYER", verified: true });
     expect(c.calls).toContain("CDEMOPAYER.verify_assertion_preview");
     expect(run.pass).toBe(true);
   });
@@ -90,7 +90,7 @@ describe("runLiveHeartbeat", () => {
   it("fails the run, without throwing, on a stale oracle, a depeg, a wrong invoice status or a contract error", async () => {
     const c = chain({
       "CFX.health": { ...fx, stale: true, usdc_depeg_healthy: false, diverged: true },
-      "CFACTORY.verify_assertion": new WaybillContractError("HostError: Error(Contract, #26)"),
+      "CFACTORY.verify_assertion": new PaidmarkContractError("HostError: Error(Contract, #26)"),
     });
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 2, source: "script", invoices: [{ id: 1001, statuses: ["Refunded"] }] });
     expect(run.pass).toBe(false);

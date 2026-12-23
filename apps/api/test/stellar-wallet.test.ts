@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, type Deployment } from "@waybill/sdk";
+import { Keypair, type Deployment } from "@paidmark/sdk";
 import { LiveService } from "../src/service.js";
 import { HttpError } from "../src/types.js";
 

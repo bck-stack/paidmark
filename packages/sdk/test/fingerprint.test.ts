@@ -90,9 +90,9 @@ describe("canonicalJson", () => {
   });
 
   it("hashes with SHA-256 identical to node:crypto", async () => {
-    const text = canonicalJson({ hello: "waybill", n: 1 });
+    const text = canonicalJson({ hello: "paidmark", n: 1 });
     expect(await sha256Hex(text)).toBe(createHash("sha256").update(text, "utf8").digest("hex"));
-    expect(await fingerprintOf({ n: 1, hello: "waybill" })).toBe(await sha256Hex(text));
+    expect(await fingerprintOf({ n: 1, hello: "paidmark" })).toBe(await sha256Hex(text));
   });
 });
 
@@ -138,7 +138,7 @@ describe("canonical receipt fingerprint", () => {
 
 describe("heartbeat run fingerprint", () => {
   const body: Omit<HeartbeatRun, "fingerprint"> = {
-    version: "waybill-heartbeat-v2",
+    version: "paidmark-heartbeat-v2",
     run: 1,
     source: "script",
     network: "stellar-testnet",

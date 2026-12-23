@@ -18,7 +18,7 @@ import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, signPayload, type Webho
  * therefore at least once, and a receiver drops a repeat by its id. Events of
  * one invoice arrive in order; an unreachable server holds back only its own.
  */
-export const DELIVERY_ATTEMPT_HEADER = "X-Waybill-Attempt";
+export const DELIVERY_ATTEMPT_HEADER = "X-Paidmark-Attempt";
 export const DEMO_STUDIO = "demo-studio";
 /** Waits between tries, in ms; the last one repeats until `GIVE_UP_AFTER_MS`. */
 export const RETRY_MS = [5_000, 15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000] as const;
@@ -75,6 +75,15 @@ export class FileStore extends MemoryStore {
     writeFileSync(`${this.path}.tmp`, JSON.stringify(Object.fromEntries(this.map)));
     renameSync(`${this.path}.tmp`, this.path);
   }
+}
+
+/** The part of a store that belongs to one escrow contract; invoice numbers start again with the next one. */
+export function scopedStore(store: DeliveryStore, scope: string): DeliveryStore {
+  const at = `${scope}/`;
+  return {
+    list: async (prefix) => (await store.list(at + prefix)).map((e) => ({ ...e, key: e.key.slice(at.length) })),
+    put: (key, value) => store.put(at + key, value),
+  };
 }
 
 /** Remote key-value store for a host without a disk: `GET ?prefix=` lists, `PUT ?key=` writes. */
@@ -519,8 +528,8 @@ export type DeliveryStatus = NonNullable<ReturnType<DeliveryEngine["status"]>>;
 
 /** Picks the store from the environment: a remote one, a file, or memory only. */
 export function deliveryStoreFromEnv(env: NodeJS.ProcessEnv, defaultFile: string): { store: DeliveryStore; kind: string } {
-  const url = env.WAYBILL_STORE_URL?.trim();
-  const token = env.WAYBILL_STORE_TOKEN?.trim();
+  const url = env.PAIDMARK_STORE_URL?.trim();
+  const token = env.PAIDMARK_STORE_TOKEN?.trim();
   if (url && token) return { store: new HttpStore(url, token), kind: "remote" };
-  return { store: new FileStore(env.WAYBILL_STORE_FILE?.trim() || defaultFile), kind: "file" };
+  return { store: new FileStore(env.PAIDMARK_STORE_FILE?.trim() || defaultFile), kind: "file" };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { fromE7, taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@waybill/sdk/browser";
+import { fromE7, taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@paidmark/sdk/browser";
 import { INVOICE_READ_CONCURRENCY, api, mapLimit, type AppState, type InvoiceDetail } from "../api";
 import { usd } from "../format";
 import { download } from "../receipts";
@@ -66,7 +66,7 @@ export function TaxSummaryCard({ state }: { state: AppState | null }) {
         title="Tax & Split Summary"
         subtitle={
           summary
-            ? `${summary.invoices} funded invoice${summary.invoices === 1 ? "" : "s"} on waybill-escrow, totals from on-chain receipts`
+            ? `${summary.invoices} funded invoice${summary.invoices === 1 ? "" : "s"} on paidmark-escrow, totals from on-chain receipts`
             : "Reading funded invoices and milestone receipts from Testnet..."
         }
         right={
@@ -82,7 +82,7 @@ export function TaxSummaryCard({ state }: { state: AppState | null }) {
               variant="secondary"
               disabled={!summary}
               testId="export-tax-summary"
-              onClick={() => summary && download(`waybill-tax-split-summary-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", taxSummaryCsv(summary))}
+              onClick={() => summary && download(`paidmark-tax-split-summary-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", taxSummaryCsv(summary))}
             >
               Export Tax & Split Summary CSV
             </Button>

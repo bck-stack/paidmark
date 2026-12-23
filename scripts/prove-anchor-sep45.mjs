@@ -4,7 +4,7 @@
  *
  *   1. Fetches the live stellar.toml (SEP-1) and SEP-24 /info (USDC limits).
  *   2. Requests a real SEP-45 challenge for the demo payer's
- *      waybill-passkey-account (C...), checks every entry (contract,
+ *      paidmark-passkey-account (C...), checks every entry (contract,
  *      web_auth_verify, account, domains, server account) and verifies the
  *      anchor's ed25519 signature.
  *   3. Signs the client entry's 32-byte authorization payload with the
@@ -19,7 +19,7 @@
  * written or printed: only JWT claims, its SHA-256, statuses and ids.
  *
  * Needs `pnpm build` (uses apps/api/dist/anchor.js) and the demo payer
- * passkey in .env (WAYBILL_DEMO_PAYER_ACCOUNT, WAYBILL_DEMO_PAYER_PASSKEY).
+ * passkey in .env (PAIDMARK_DEMO_PAYER_ACCOUNT, PAIDMARK_DEMO_PAYER_PASSKEY).
  *
  * Usage: node scripts/prove-anchor-sep45.mjs
  */
@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TestAnchor } from "../apps/api/dist/anchor.js";
-import { WaybillStellar, decodeJwtClaims, hexToBytes, importSoftwarePasskey, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
+import { PaidmarkStellar, decodeJwtClaims, hexToBytes, importSoftwarePasskey, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
 import { ROOT, readDeployment, writeDeployment } from "./live-api.mjs";
 
 const log = (...a) => console.log("[anchor]", ...a);
@@ -37,13 +37,13 @@ function demoPayer() {
   const file = join(ROOT, ".env");
   if (existsSync(file)) {
     for (const raw of readFileSync(file, "utf8").split(/\r?\n/)) {
-      const m = /^(WAYBILL_DEMO_PAYER_ACCOUNT|WAYBILL_DEMO_PAYER_PASSKEY)=(.*)$/.exec(raw.trim());
+      const m = /^(PAIDMARK_DEMO_PAYER_ACCOUNT|PAIDMARK_DEMO_PAYER_PASSKEY)=(.*)$/.exec(raw.trim());
       if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, "");
     }
   }
-  const account = process.env.WAYBILL_DEMO_PAYER_ACCOUNT ?? env.WAYBILL_DEMO_PAYER_ACCOUNT;
-  const b64 = process.env.WAYBILL_DEMO_PAYER_PASSKEY ?? env.WAYBILL_DEMO_PAYER_PASSKEY;
-  if (!account || !b64) throw new Error("WAYBILL_DEMO_PAYER_ACCOUNT and WAYBILL_DEMO_PAYER_PASSKEY are required (run pnpm deploy:testnet)");
+  const account = process.env.PAIDMARK_DEMO_PAYER_ACCOUNT ?? env.PAIDMARK_DEMO_PAYER_ACCOUNT;
+  const b64 = process.env.PAIDMARK_DEMO_PAYER_PASSKEY ?? env.PAIDMARK_DEMO_PAYER_PASSKEY;
+  if (!account || !b64) throw new Error("PAIDMARK_DEMO_PAYER_ACCOUNT and PAIDMARK_DEMO_PAYER_PASSKEY are required (run pnpm deploy:testnet)");
   return { account, b64 };
 }
 
@@ -56,12 +56,12 @@ function safeUrl(url) {
 
 async function main() {
   const d = readDeployment();
-  const chain = new WaybillStellar({ rpcUrl: d.rpcUrl, readSource: d.accounts.relayer });
+  const chain = new PaidmarkStellar({ rpcUrl: d.rpcUrl, readSource: d.accounts.relayer });
   const anchor = new TestAnchor();
   const { account, b64 } = demoPayer();
   const passkey = await importSoftwarePasskey(JSON.parse(Buffer.from(b64, "base64").toString("utf8")));
   const signer = (await chain.read(account, "get_signer")).value;
-  log(`passkey account ${account} (waybill-passkey-account, RP ID hash ${String(signer.rp_id_hash).slice(0, 12)}...)`);
+  log(`passkey account ${account} (paidmark-passkey-account, RP ID hash ${String(signer.rp_id_hash).slice(0, 12)}...)`);
 
   const info = await anchor.info("USDC");
   log(`stellar.toml: SEP-45 ${info.toml.webAuthForContractsEndpoint}, contract ${info.toml.webAuthContractId}`);
@@ -98,7 +98,7 @@ async function main() {
     verifiedAt: new Date().toISOString(),
     ledger: latest.sequence,
     account,
-    accountContract: "waybill-passkey-account",
+    accountContract: "paidmark-passkey-account",
     toml: {
       webAuthForContractsEndpoint: info.toml.webAuthForContractsEndpoint,
       webAuthContractId: info.toml.webAuthContractId,

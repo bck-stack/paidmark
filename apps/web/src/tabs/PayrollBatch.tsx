@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@waybill/sdk/browser";
+import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { api, type AppState } from "../api";
 import { splitVaults } from "../accounts";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
@@ -253,7 +253,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
                 <Button
                   variant="secondary"
                   testId="download-batch-csv"
-                  onClick={() => download(`waybill-payroll-batch-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", batchCsv(results))}
+                  onClick={() => download(`paidmark-payroll-batch-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", batchCsv(results))}
                 >
                   Download Batch CSV
                 </Button>

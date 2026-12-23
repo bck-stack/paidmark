@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { canonicalJson, canonicalReceipt, type MilestoneReceiptJson } from "@waybill/sdk/browser";
+import { canonicalJson, canonicalReceipt, type MilestoneReceiptJson } from "@paidmark/sdk/browser";
 import { describe, expect, it } from "vitest";
 import { sha256HexOf, verifyReceiptIntegrity } from "./receiptVerify";
 import { CONTRACTOR, ESCROW, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice } from "./test/fixtures";

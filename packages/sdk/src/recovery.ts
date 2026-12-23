@@ -1,6 +1,6 @@
 /**
  * Offline refund exit: a single self-contained HTML file that lets a payer
- * reclaim unreleased escrow without the Waybill API or web app.
+ * reclaim unreleased escrow without the Paidmark API or web app.
  *
  * The page inlines its own StrKey codec (base32 + CRC16-XModem) to derive the
  * CAP-84 `W...` deposit address of any invoice, generates copy-paste
@@ -33,7 +33,7 @@ export interface RecoveryConfig {
   defaultInvoiceId?: number;
 }
 
-export const RECOVERY_FILE = "recovery/waybill-refund-exit.html";
+export const RECOVERY_FILE = "recovery/paidmark-refund-exit.html";
 
 /**
  * Page config from `deployments/<network>.json`. Uses the deploy time as the
@@ -57,7 +57,7 @@ export function recoveryConfigFromDeployment(d: Deployment): RecoveryConfig {
 /**
  * Inline script of the recovery page. Plain ES2020 with `var` and function
  * declarations, so tests can run it in a `vm` context without a DOM and call
- * `waybillMuxedAddress`, `recoveryCommands` and `analyzeInvoice` directly.
+ * `paidmarkMuxedAddress`, `recoveryCommands` and `analyzeInvoice` directly.
  */
 export const RECOVERY_SCRIPT = String.raw`"use strict";
 var ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -159,7 +159,7 @@ function checkContractId(contractId) {
 }
 
 /** CAP-84 muxed contract address: version 22 << 3, 32-byte contract id, 8-byte big-endian invoice id. */
-function waybillMuxedAddress(contractId, invoiceId) {
+function paidmarkMuxedAddress(contractId, invoiceId) {
   var contract = decodeCheck(VERSION_CONTRACT, checkContractId(contractId), 32);
   var id = parseInvoiceId(invoiceId);
   var payload = new Uint8Array(40);
@@ -171,7 +171,7 @@ function waybillMuxedAddress(contractId, invoiceId) {
   return encodeCheck(VERSION_MUXED_CONTRACT, payload);
 }
 
-function decodeWaybillMuxedAddress(w) {
+function decodePaidmarkMuxedAddress(w) {
   var payload = decodeCheck(VERSION_MUXED_CONTRACT, String(w).trim(), 40);
   var id = 0n;
   for (var i = 32; i < 40; i++) id = (id << 8n) | BigInt(payload[i]);
@@ -257,14 +257,14 @@ function describeCliError(text) {
   var m = /Error\(Contract, #(\d+)\)/.exec(String(text));
   if (!m) return null;
   var code = Number(m[1]);
-  return (ERRORS[code] || "WaybillError") + " (#" + code + ")";
+  return (ERRORS[code] || "PaidmarkError") + " (#" + code + ")";
 }
 
 function selfCheck(cfg) {
   var results = [];
   for (var i = 0; i < cfg.invoices.length; i++) {
     var inv = cfg.invoices[i];
-    var derived = waybillMuxedAddress(cfg.escrowContractId, inv.invoiceId);
+    var derived = paidmarkMuxedAddress(cfg.escrowContractId, inv.invoiceId);
     results.push({ invoiceId: inv.invoiceId, ok: derived === inv.muxedAddress, derived: derived });
   }
   return results;
@@ -272,7 +272,7 @@ function selfCheck(cfg) {
 
 if (typeof document !== "undefined") {
   (function () {
-    var cfg = JSON.parse(document.getElementById("waybill-config").textContent);
+    var cfg = JSON.parse(document.getElementById("paidmark-config").textContent);
     var $ = function (id) { return document.getElementById(id); };
     var known = {};
     for (var i = 0; i < cfg.invoices.length; i++) known[String(cfg.invoices[i].invoiceId)] = cfg.invoices[i];
@@ -291,9 +291,9 @@ if (typeof document !== "undefined") {
       setError("address-error", null);
       setError("command-error", null);
       try {
-        var w = waybillMuxedAddress(contractId, idText);
+        var w = paidmarkMuxedAddress(contractId, idText);
         setText("w-address", w);
-        var back = decodeWaybillMuxedAddress(w);
+        var back = decodePaidmarkMuxedAddress(w);
         var hit = known[back.invoiceId];
         var note = "Decodes back to contract " + back.contractId.slice(0, 8) + "... and invoice #" + back.invoiceId + ".";
         if (hit && contractId === cfg.escrowContractId) {
@@ -482,20 +482,20 @@ export async function renderRecoveryHtml(cfg: RecoveryConfig): Promise<string> {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Waybill Offline Refund Exit</title>
+<title>Paidmark Offline Refund Exit</title>
 <link rel="icon" href="data:,">
 <style>${RECOVERY_STYLE}</style>
 </head>
 <body>
-<header><div class="wrap"><span class="brand">Waybill</span><span class="pill">Stellar ${net}, offline tool</span></div></header>
+<header><div class="wrap"><span class="brand">Paidmark</span><span class="pill">Stellar ${net}, offline tool</span></div></header>
 <main class="wrap">
 <h1>Offline Refund Exit</h1>
-<p>This single file works from disk (<span class="mono">file://</span>) with no Waybill server, no API and no network access. Its Content-Security-Policy blocks every request, so nothing you type leaves this page. It derives your invoice deposit address offline and gives you the exact <span class="mono">stellar</span> CLI commands to inspect an invoice and reclaim all unreleased escrow after expiry.</p>
+<p>This single file works from disk (<span class="mono">file://</span>) with no Paidmark server, no API and no network access. Its Content-Security-Policy blocks every request, so nothing you type leaves this page. It derives your invoice deposit address offline and gives you the exact <span class="mono">stellar</span> CLI commands to inspect an invoice and reclaim all unreleased escrow after expiry.</p>
 <p><span id="self-check" class="pill" data-testid="self-check">Running self-check...</span></p>
 
 <section>
 <h2>1. Find your invoice</h2>
-<label for="contract">waybill-escrow contract id</label>
+<label for="contract">paidmark-escrow contract id</label>
 <input id="contract" spellcheck="false" autocomplete="off" data-testid="contract">
 <div class="row">
 <div><label for="known">Deployed invoices</label><select id="known" data-testid="known"></select></div>
@@ -537,14 +537,14 @@ export async function renderRecoveryHtml(cfg: RecoveryConfig): Promise<string> {
 <h2>How the exit works</h2>
 <ol>
 <li>Every invoice has its own <span class="mono">W...</span> address: version byte 22 &lt;&lt; 3, the 32-byte escrow contract id, the 8-byte big-endian invoice id, and a CRC16-XModem checksum, base32 encoded. No memo is involved.</li>
-<li>Funds stay in the <span class="mono">waybill-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or the escrow arbiter settles a dispute. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
+<li>Funds stay in the <span class="mono">paidmark-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or the escrow arbiter settles a dispute. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
 <li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice. While a delivered milestone is in review it fails with MilestonePendingReview (#29), and while one is disputed with MilestoneDisputed (#30), so a client cannot take back work that was already delivered. A dispute blocks the refund for at most 14 days (<span class="mono">DISPUTE_TIMEOUT_SECS</span>): if the escrow arbiter has not called <span class="mono">resolve_dispute</span> by then, this command works again, so an absent arbiter can never lock the funds.</li>
 <li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Before expiry, ask the escrow arbiter to reconcile it: it checks the transfer event and calls <span class="mono">reconcile_direct_muxed_deposit</span> with that transaction's hash (a deposit a few stroops short after an FX tick is accepted inside the invoice's slippage guard). If it can no longer fund the invoice (a large FX move, a partial payment or a payment after expiry), or for the excess of an overpayment, the arbiter returns it to the sender with <span class="mono">refund_unallocated_deposit</span>, which can only pay out the escrow's unallocated balance and never touches a funded invoice.</li>
 </ol>
 </section>
 </main>
 <footer>Generated from deployments/${net}.json (deployed ${escapeHtml(cfg.generatedAt)}). Network passphrase: <span class="mono">${escapeHtml(cfg.networkPassphrase)}</span>. MIT licensed.</footer>
-<script type="application/json" id="waybill-config">${embedJson(config)}</script>
+<script type="application/json" id="paidmark-config">${embedJson(config)}</script>
 <script>${RECOVERY_SCRIPT}</script>
 </body>
 </html>

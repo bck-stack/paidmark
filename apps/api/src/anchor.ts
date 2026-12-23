@@ -32,7 +32,7 @@ import {
   type Sep24Info,
   type Sep24Transaction,
   type WebAuthnSigData,
-} from "@waybill/sdk";
+} from "@paidmark/sdk";
 import { HttpError } from "./types.js";
 
 export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;

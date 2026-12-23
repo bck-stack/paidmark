@@ -50,7 +50,7 @@ export function fingerprintOf(value: unknown): Promise<string> {
 /* Receipts                                                     */
 /* ------------------------------------------------------------ */
 
-export const RECEIPT_FINGERPRINT_VERSION = "waybill-receipt-v1";
+export const RECEIPT_FINGERPRINT_VERSION = "paidmark-receipt-v1";
 
 /** On-chain invoice fields covered by the receipt fingerprint (a subset of `InvoiceJson`). */
 export interface ReceiptSourceInvoice {
@@ -197,8 +197,8 @@ export async function verifyReceiptFingerprint(r: CanonicalReceipt, expectedHex:
 /* Live heartbeat runs and stats                                */
 /* ------------------------------------------------------------ */
 
-export const HEARTBEAT_VERSION = "waybill-heartbeat-v2";
-export const STATS_VERSION = "waybill-stats-v2";
+export const HEARTBEAT_VERSION = "paidmark-heartbeat-v2";
+export const STATS_VERSION = "paidmark-stats-v2";
 
 export interface HeartbeatCheck {
   id: string;
@@ -209,7 +209,7 @@ export interface HeartbeatCheck {
 }
 
 /**
- * Oracle prices read through `waybill-fx-guard.health`: Reflector crypto
+ * Oracle prices read through `paidmark-fx-guard.health`: Reflector crypto
  * XLM and USDC, the real EUR/USD rate of the Reflector fiat feed, and the
  * RedStone second source for XLM and USDC (`"0"` when it has no price).
  * `chainlink_eur_usd_e7` is absent from runs recorded before the EUR check.

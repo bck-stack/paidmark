@@ -1,4 +1,4 @@
-import { bookkeepingCsv, invoicePayLink, invoiceReceiptLink, type BookkeepingEntry, type InvoiceReceipt } from "@waybill/sdk/browser";
+import { bookkeepingCsv, invoicePayLink, invoiceReceiptLink, type BookkeepingEntry, type InvoiceReceipt } from "@paidmark/sdk/browser";
 import type { InvoiceDetail } from "./api";
 
 /** Saves `body` as a file through a temporary object URL. */

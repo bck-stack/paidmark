@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { bytesToHex, canonicalJson, fromE7, heartbeatFingerprint, reflectorFingerprint, utf8 } from "@waybill/sdk/browser";
+import { bytesToHex, canonicalJson, fromE7, heartbeatFingerprint, reflectorFingerprint, utf8 } from "@paidmark/sdk/browser";
 import { api, explorerContract, type StatsInfo } from "./api";
 import { PageShell } from "./components/Header";
 import { Badge, Button, Card, CardHeader, ErrorNote, KV } from "./components/ui";
@@ -33,7 +33,7 @@ export function StatsView() {
 
   useEffect(() => {
     void load();
-    document.title = "Live stats | Waybill";
+    document.title = "Live stats | Paidmark";
     const t = setInterval(() => void load(), 30_000);
     return () => clearInterval(t);
   }, [load]);
@@ -86,7 +86,7 @@ export function StatsView() {
   const s = info.snapshot;
   const runs = [...info.heartbeat.runs].reverse();
   const metrics: { label: string; value: string; note: string; testId: string }[] = [
-    { label: mode === "plain" ? "FaceID wallets created" : "Passkey accounts deployed", value: String(s.passkeyAccounts), note: "waybill-account-factory.total_accounts", testId: "stat-passkeys" },
+    { label: mode === "plain" ? "FaceID wallets created" : "Passkey accounts deployed", value: String(s.passkeyAccounts), note: "paidmark-account-factory.total_accounts", testId: "stat-passkeys" },
     { label: "Invoices", value: String(s.invoices.total), note: `${s.invoices.funded} funded, ${s.invoices.completed} completed`, testId: "stat-invoices" },
     { label: mode === "plain" ? "Total paid in" : "Total USD settled", value: usd2(s.totalSettledUsdE7), note: "USD locked at funding (get_stats)", testId: "stat-usd" },
     { label: "Milestones released", value: String(s.invoices.milestonesReleased), note: `${s.invoices.directReconciliations} memo-less direct reconciliations`, testId: "stat-milestones" },
@@ -99,7 +99,7 @@ export function StatsView() {
       <div className="space-y-6" data-testid="stats-view">
         <section>
           <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-forest">Live Stats</p>
-          <h1 className="mt-1 text-[28px] font-bold tracking-tight">{mode === "plain" ? "Every number here is read live from the blockchain." : "Cumulative on-chain stats from waybill-escrow and waybill-account-factory."}</h1>
+          <h1 className="mt-1 text-[28px] font-bold tracking-tight">{mode === "plain" ? "Every number here is read live from the blockchain." : "Cumulative on-chain stats from paidmark-escrow and paidmark-account-factory."}</h1>
           <p className="mt-1 text-[13px] text-ink-faint">
             Ledger {s.ledger.sequence.toLocaleString("en-US")}, protocol {s.ledger.protocolVersion}, read {info.generatedAt.replace("T", " ").slice(0, 19)} UTC. Read-only, 0 XLM spent.
           </p>

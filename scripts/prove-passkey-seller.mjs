@@ -4,7 +4,7 @@
  *
  *   1. Starts the built API (sponsor and relayer from .env) and deploys a
  *      studio passkey smart account (C...) through the factory, RP ID pinned
- *      to waybill.local, fee-bumped.
+ *      to paidmark.local, fee-bumped.
  *   2. POST /api/invoices/prepare-create with creatorAccount = that account,
  *      signs the returned challenge with the studio passkey and submits it:
  *      create_invoice runs `creator.require_auth()` through the account's
@@ -40,7 +40,7 @@ async function main() {
     const health = await call(api.base, "GET", "/api/health");
     log(`API on ${api.base}, sponsor ${health.sponsorPublicKey}, relayer ${health.channelPublicKey}`);
 
-    const studio = await createSoftwarePasskey("waybill.local");
+    const studio = await createSoftwarePasskey("paidmark.local");
     const deployed = await call(api.base, "POST", "/api/passkey/deploy", {
       credentialIdHex: bytesToHex(studio.credentialId),
       publicKeyHex65: bytesToHex(studio.publicKey),
@@ -114,7 +114,7 @@ async function main() {
     const proofs = dep.proofs.filter((p) => p.step !== 15);
     proofs.push({
       step: 15,
-      title: `waybill-escrow.create_invoice #${id} and cancel_invoice #${id}: on-chain passkey seller identity; the studio's own passkey smart account ${account} is the creator and signs both calls (WebAuthn __check_auth, FeeBumpTransaction, 0 XLM for the seller); cancel refunds the funded escrow to the payer`,
+      title: `paidmark-escrow.create_invoice #${id} and cancel_invoice #${id}: on-chain passkey seller identity; the studio's own passkey smart account ${account} is the creator and signs both calls (WebAuthn __check_auth, FeeBumpTransaction, 0 XLM for the seller); cancel refunds the funded escrow to the payer`,
       txHash: created.txHash,
       ledger: created.tx.ledger,
       explorerUrl: explorerTx(created.txHash),
@@ -125,7 +125,7 @@ async function main() {
       feeSource: created.tx.feeSource,
       innerSource: health.channelPublicKey,
       passkeyAuthEntries: 1,
-      contract: "waybill-escrow",
+      contract: "paidmark-escrow",
       invoiceId: id,
       creator: account,
       cancelTxHash: cancelled.txHash,

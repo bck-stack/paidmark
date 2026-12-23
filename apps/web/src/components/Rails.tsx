@@ -8,10 +8,10 @@ import {
   fromE7,
   hexToBytes,
   sigDataToJson,
-  waybillEmbedSnippet,
+  paidmarkEmbedSnippet,
   SEP24_FINAL_STATUSES,
   type Sep24Transaction,
-} from "@waybill/sdk/browser";
+} from "@paidmark/sdk/browser";
 import { api, openClientInvoice, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
 import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -102,13 +102,13 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
   );
 }
 
-/** Copyable "Pay with Waybill" embed snippet for one invoice. */
+/** Copyable "Pay with Paidmark" embed snippet for one invoice. */
 export function EmbedSnippet({ invoiceId }: { invoiceId: number }) {
-  const snippet = waybillEmbedSnippet(window.location.origin, invoiceId);
+  const snippet = paidmarkEmbedSnippet(window.location.origin, invoiceId);
   return (
     <div className="rounded-lg border border-line bg-paper p-3" data-testid="embed-snippet">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] font-semibold">Embed a "Pay with Waybill (EUR -&gt; USDC)" button</p>
+        <p className="text-[13px] font-semibold">Embed a "Pay with Paidmark (EUR -&gt; USDC)" button</p>
         <CopyButton text={snippet} label="Copy HTML" testId="embed-copy" />
       </div>
       <pre className="mono mt-2 overflow-x-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{snippet}</pre>
@@ -341,7 +341,7 @@ export function CctpPanel({ account, dueStroops, onArrived }: { account: string 
         title={mode === "plain" ? "Pay with USDC from another chain" : "Pay from Ethereum / Base / Arbitrum USDC (Circle CCTP -> Passkey Account)"}
         subtitle={
           mode === "plain"
-            ? "Have USDC on another chain? Circle moves it to your Waybill account on Stellar; then one FaceID tap pays the invoice."
+            ? "Have USDC on another chain? Circle moves it to your Paidmark account on Stellar; then one FaceID tap pays the invoice."
             : "CCTP V2 depositForBurnWithHook to domain 27: mintRecipient and destinationCaller are the CctpForwarder, hookData names your C... passkey account as forwardRecipient."
         }
         right={<Badge tone={cfg?.live.reachable ? "forest" : "muted"}>{cfg ? (cfg.live.reachable ? "Domain 27 live" : "Checking") : "Connecting"}</Badge>}

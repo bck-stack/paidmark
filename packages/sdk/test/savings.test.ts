@@ -25,8 +25,8 @@ describe("calculateRailSavings", () => {
     expect(s.invoiceUsd).toBe(2675.5);
     expect(s.rails.wire).toMatchObject({ feeUsd: 35, fxCostUsd: 93.64, totalCostUsd: 128.64, netUsd: 2546.86, settlement: "3 to 5 business days" });
     expect(s.rails.card).toMatchObject({ feeUsd: 77.89, fxCostUsd: 40.13, totalCostUsd: 118.02, netUsd: 2557.48, settlement: "2 to 7 business days" });
-    expect(s.rails.waybill).toMatchObject({ feeUsd: 0, fxCostUsd: 0, payerGasUsd: 0, totalCostUsd: 0, netUsd: 2675.5, costPct: 0, settlement: "~5 seconds" });
-    expect(s.rails.waybill.netInvoiceCurrency).toBe(2500);
+    expect(s.rails.paidmark).toMatchObject({ feeUsd: 0, fxCostUsd: 0, payerGasUsd: 0, totalCostUsd: 0, netUsd: 2675.5, costPct: 0, settlement: "~5 seconds" });
+    expect(s.rails.paidmark.netInvoiceCurrency).toBe(2500);
     expect(s.keepMoreVsWireUsd).toBe(128.64);
     expect(s.keepMoreVsCardUsd).toBe(118.02);
     expect(s.keepMoreUsd).toBe(118.02);
@@ -63,7 +63,7 @@ describe("calculateRailSavings", () => {
     expect(s.rails.card.totalCostUsd).toBe(440.3);
     expect(s.cheapestAlternative).toBe("wire");
     expect(s.keepMoreUsd).toBe(385);
-    expect(s.rails.waybill.netUsd).toBe(10000);
+    expect(s.rails.paidmark.netUsd).toBe(10000);
   });
 
   it.each([
@@ -72,14 +72,14 @@ describe("calculateRailSavings", () => {
     ["USD", "2500"],
     ["USD", "0.01"],
     ["EUR", "999999.9999999"],
-  ] as const)("keeps %s %s consistent: net = gross - cost, savings = waybill net - legacy net", (currency, amount) => {
+  ] as const)("keeps %s %s consistent: net = gross - cost, savings = paidmark net - legacy net", (currency, amount) => {
     const s = calculateRailSavings({ currency, amount, eurUsdE7: EURC, xlmUsdE7: XLM });
     expect(s.valid).toBe(true);
     for (const r of Object.values(s.rails)) {
       expect(Math.abs(r.grossUsd - r.totalCostUsd - r.netUsd)).toBeLessThanOrEqual(0.011);
       expect(r.totalCostUsd).toBeLessThanOrEqual(r.grossUsd);
     }
-    expect(Math.abs(s.keepMoreVsWireUsd - (s.rails.waybill.netUsd - s.rails.wire.netUsd))).toBeLessThanOrEqual(0.011);
+    expect(Math.abs(s.keepMoreVsWireUsd - (s.rails.paidmark.netUsd - s.rails.wire.netUsd))).toBeLessThanOrEqual(0.011);
     expect(s.keepMoreUsd).toBe(Math.min(s.keepMoreVsWireUsd, s.keepMoreVsCardUsd));
     expectSane(s);
   });
@@ -114,6 +114,6 @@ describe("calculateRailSavings", () => {
   it("labels the wire and card figures as typical published benchmarks", () => {
     expect(RAIL_BENCHMARKS.wire.note).toMatch(/typical published retail wire benchmarks/);
     expect(RAIL_BENCHMARKS.card.note).toMatch(/typical published/);
-    expect(RAIL_BENCHMARKS.waybill).toMatchObject({ fixedFeeUsd: "0", feeBps: 0, fxMarkupBps: 0, payerGasUsd: "0" });
+    expect(RAIL_BENCHMARKS.paidmark).toMatchObject({ fixedFeeUsd: "0", feeBps: 0, fxMarkupBps: 0, payerGasUsd: "0" });
   });
 });

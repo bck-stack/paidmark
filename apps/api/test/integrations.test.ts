@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EMBED_DEFAULT_LABEL, parseAnchorToml } from "@waybill/sdk";
+import { EMBED_DEFAULT_LABEL, parseAnchorToml } from "@paidmark/sdk";
 import { createApp } from "../src/app.js";
 import { TestAnchor, decodeAuthEntries, encodeAuthEntries, verifyServerEntry } from "../src/anchor.js";
 import { C, G, TX_HASH, listen, makeService, postJson, tx } from "./helpers.js";
@@ -63,10 +63,10 @@ describe("SEP-45 challenge validation (recorded live testanchor.stellar.org chal
 describe("new API routes", () => {
   const withApp = async (service = makeService()) => listen(createApp(service));
 
-  it("GET /embed/waybill-button.js serves the 0-dependency button for any origin", async () => {
+  it("GET /embed/paidmark-button.js serves the 0-dependency button for any origin", async () => {
     const { server, base } = await withApp();
     try {
-      const r = await fetch(`${base}/embed/waybill-button.js`);
+      const r = await fetch(`${base}/embed/paidmark-button.js`);
       expect(r.status).toBe(200);
       expect(r.headers.get("content-type")).toMatch(/application\/javascript/);
       expect(r.headers.get("access-control-allow-origin")).toBe("*");

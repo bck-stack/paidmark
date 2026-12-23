@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Deploys the 5 Waybill contracts to Stellar Testnet and records live proof
+ * Deploys the 5 Paidmark contracts to Stellar Testnet and records live proof
  * transactions in deployments/testnet.json: proofs 1 to 11, Proof #14
  * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
  * through `delegate_auth`, fee-bumped), Proof #17 (`refund_unallocated_deposit`
@@ -10,24 +10,24 @@
  * afterwards by scripts/prove-usdc-invoice.mjs.
  *
  * Three separate demo keys (role separation):
- * - WAYBILL_SPONSOR_SECRET: fee source of every FeeBumpTransaction (and the
+ * - PAIDMARK_SPONSOR_SECRET: fee source of every FeeBumpTransaction (and the
  *   Testnet demo faucet); no contract role,
- * - WAYBILL_ARBITER_SECRET: the escrow `arbiter` (reconcile, unallocated
+ * - PAIDMARK_ARBITER_SECRET: the escrow `arbiter` (reconcile, unallocated
  *   refunds, dispute resolution),
- * - WAYBILL_GUARDIAN_SECRET: the CAP-71 demo recovery guardian
+ * - PAIDMARK_GUARDIAN_SECRET: the CAP-71 demo recovery guardian
  *   (`rotate_passkey` only).
  * The sponsor, relayer channel, external payer and demo payer keys are reused from an
  * existing .env; the arbiter and guardian keys are generated once and kept.
  *
- * waybill-fx-guard reads four oracles: the Reflector crypto feed (XLM,
+ * paidmark-fx-guard reads four oracles: the Reflector crypto feed (XLM,
  * USDC) and fiat feed (real EUR/USD), and as second sources the Chainlink
  * proxy (EUR) and the RedStone adapter (XLM, USDC), with OracleDivergence
  * beyond 200 bps.
  *
  * Usage: node scripts/deploy-testnet.mjs [--skip-build]
  *
- * The deployer is the Stellar CLI identity named by WAYBILL_DEPLOYER_IDENTITY
- * (default: waybill-dev). Its secret is read in memory from
+ * The deployer is the Stellar CLI identity named by PAIDMARK_DEPLOYER_IDENTITY
+ * (default: paidmark-dev). Its secret is read in memory from
  * `stellar keys show` and never written anywhere. Freshly generated Testnet
  * helper keys (sponsor, relayer, demo payer passkey) are written only to the
  * gitignored .env file so the API can operate the demo.
@@ -42,7 +42,7 @@ import {
   Operation,
   TransactionBuilder,
   TESTNET,
-  WaybillStellar,
+  PaidmarkStellar,
   createSoftwarePasskey,
   deriveDepositBoxAddress,
   deriveInvoiceAddress,
@@ -63,7 +63,7 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WASM_DIR = join(ROOT, "target", "wasm32v1-none", "release");
-const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
+const IDENTITY = process.env.PAIDMARK_DEPLOYER_IDENTITY ?? "paidmark-dev";
 const STALENESS_SECS = 900;
 /** Reflector fiat feed window (it publishes every 5 minutes). */
 const FIAT_STALENESS_SECS = 3_600;
@@ -89,8 +89,8 @@ const TEST_ANCHOR = {
 const SLIPPAGE_BPS = 150;
 const INVOICE_EUR = "25";
 /** RP ID of the server-held demo passkeys; their accounts pin SHA-256 of it. */
-const DEMO_RP_ID = "waybill.local";
-const PHISHING_RP_ID = "waybill-login.evil";
+const DEMO_RP_ID = "paidmark.local";
+const PHISHING_RP_ID = "paidmark-login.evil";
 const STELLAR = process.platform === "win32" ? "stellar.exe" : "stellar";
 
 const log = (...a) => console.log("[deploy]", ...a);
@@ -176,7 +176,7 @@ async function main() {
   if (deployer.publicKey() !== deployerPublic) throw new Error("identity mismatch");
   log(`deployer ${deployerPublic} (${IDENTITY})`);
 
-  const chain = new WaybillStellar({ readSource: deployerPublic });
+  const chain = new PaidmarkStellar({ readSource: deployerPublic });
   const latest = await chain.latestLedger();
   if (latest.protocolVersion < 30) throw new Error(`Testnet protocol is ${latest.protocolVersion}, need 30`);
   log(`Testnet protocol ${latest.protocolVersion}, ledger ${latest.sequence}`);
@@ -248,12 +248,12 @@ async function main() {
     return { contractId: id, deployTx: r.hashes.find((h) => h !== wasmHash) ?? null };
   };
 
-  const fxWasm = await upload("waybill_fx_guard");
-  const accountWasm = await upload("waybill_passkey_account");
-  const factoryWasm = await upload("waybill_account_factory");
-  const escrowWasm = await upload("waybill_escrow");
+  const fxWasm = await upload("paidmark_fx_guard");
+  const accountWasm = await upload("paidmark_passkey_account");
+  const factoryWasm = await upload("paidmark_account_factory");
+  const escrowWasm = await upload("paidmark_escrow");
   // Never deployed here: the escrow creates one instance per invoice and payer.
-  const boxWasm = await upload("waybill_deposit_box");
+  const boxWasm = await upload("paidmark_deposit_box");
   await ensureDeployerFunds(deployer);
 
   const fx = deploy(fxWasm.wasmHash, [
@@ -276,11 +276,11 @@ async function main() {
   // transfers (with a verified tx_ref), refund unallocated deposits and
   // resolve milestone disputes.
   const envFile = readEnvFile();
-  const sponsorKey = keyFromEnv(envFile, "WAYBILL_SPONSOR_SECRET");
-  const relayerKey = keyFromEnv(envFile, "WAYBILL_CHANNEL_SECRET");
-  const arbiterKey = keyFromEnv(envFile, "WAYBILL_ARBITER_SECRET");
-  const guardianKey = keyFromEnv(envFile, "WAYBILL_GUARDIAN_SECRET");
-  const externalKey = keyFromEnv(envFile, "WAYBILL_EXTERNAL_PAYER_SECRET");
+  const sponsorKey = keyFromEnv(envFile, "PAIDMARK_SPONSOR_SECRET");
+  const relayerKey = keyFromEnv(envFile, "PAIDMARK_CHANNEL_SECRET");
+  const arbiterKey = keyFromEnv(envFile, "PAIDMARK_ARBITER_SECRET");
+  const guardianKey = keyFromEnv(envFile, "PAIDMARK_GUARDIAN_SECRET");
+  const externalKey = keyFromEnv(envFile, "PAIDMARK_EXTERNAL_PAYER_SECRET");
   const sponsor = sponsorKey.kp;
   const relayer = relayerKey.kp;
   const arbiter = arbiterKey.kp;
@@ -294,7 +294,7 @@ async function main() {
   }
   // Persist freshly generated keys before the escrow names the arbiter, so a
   // failure later in this run cannot orphan the deployed arbiter role.
-  const fresh = [["WAYBILL_SPONSOR_SECRET", sponsorKey], ["WAYBILL_CHANNEL_SECRET", relayerKey], ["WAYBILL_ARBITER_SECRET", arbiterKey], ["WAYBILL_GUARDIAN_SECRET", guardianKey], ["WAYBILL_EXTERNAL_PAYER_SECRET", externalKey]].filter(([, k]) => !k.reused);
+  const fresh = [["PAIDMARK_SPONSOR_SECRET", sponsorKey], ["PAIDMARK_CHANNEL_SECRET", relayerKey], ["PAIDMARK_ARBITER_SECRET", arbiterKey], ["PAIDMARK_GUARDIAN_SECRET", guardianKey], ["PAIDMARK_EXTERNAL_PAYER_SECRET", externalKey]].filter(([, k]) => !k.reused);
   if (fresh.length) {
     for (const [name, k] of fresh) envFile.set(name, k.kp.secret());
     const head = "# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file.";
@@ -349,8 +349,8 @@ async function main() {
   });
   const q = quoteTx.returnValue;
   const fxHealth0 = (await chain.read(fx.contractId, "health")).value;
-  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from the live Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone", quoteTx, {
-    contract: "waybill-fx-guard",
+  record(1, "paidmark-fx-guard.quote_settlement: 25 EUR to XLM from the live Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone", quoteTx, {
+    contract: "paidmark-fx-guard",
     quote: q,
     chainlink: {
       eurUsdE7: fxHealth0.secondary_eur_usd_e7,
@@ -370,7 +370,7 @@ async function main() {
   /* -------- Tx 2 / 3: passkey smart accounts via factory (fee-bumped) -------- */
   // The demo payer key survives a redeploy, so a running server only needs the
   // new account address, which it reads from deployments/testnet.json.
-  const storedPayerKey = envFile.get("WAYBILL_DEMO_PAYER_PASSKEY");
+  const storedPayerKey = envFile.get("PAIDMARK_DEMO_PAYER_PASSKEY");
   const payerKey = storedPayerKey
     ? await importSoftwarePasskey(JSON.parse(Buffer.from(storedPayerKey, "base64").toString("utf8")))
     : await createSoftwarePasskey(DEMO_RP_ID);
@@ -387,8 +387,8 @@ async function main() {
     });
   const payerDeploy = await deployAccount(payerKey);
   const payerAccount = payerDeploy.returnValue;
-  record(2, `waybill-account-factory.deploy_passkey_account: demo payer passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, payerDeploy, {
-    contract: "waybill-account-factory",
+  record(2, `paidmark-account-factory.deploy_passkey_account: demo payer passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, payerDeploy, {
+    contract: "paidmark-account-factory",
     account: payerAccount,
     credentialIdHex: bytesToHex(payerKey.credentialId),
     publicKeyHex: bytesToHex(payerKey.publicKey),
@@ -397,8 +397,8 @@ async function main() {
   });
   const contractorDeploy = await deployAccount(contractorKey);
   const contractorAccount = contractorDeploy.returnValue;
-  record(3, `waybill-account-factory.deploy_passkey_account: contractor passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, contractorDeploy, {
-    contract: "waybill-account-factory",
+  record(3, `paidmark-account-factory.deploy_passkey_account: contractor passkey smart account pinned to RP ID ${DEMO_RP_ID} (sponsored fee bump)`, contractorDeploy, {
+    contract: "paidmark-account-factory",
     account: contractorAccount,
     credentialIdHex: bytesToHex(contractorKey.credentialId),
     publicKeyHex: bytesToHex(contractorKey.publicKey),
@@ -485,16 +485,16 @@ async function main() {
   const c1 = await createInvoice("Q4 Design Retainer", null);
   const id1 = Number(c1.returnValue);
   const w1 = deriveInvoiceAddress(escrow.contractId, id1);
-  record(4, `waybill-escrow.create_invoice #${id1}: 25 EUR, milestones 50/50, split 80/15/5`, c1, {
-    contract: "waybill-escrow",
+  record(4, `paidmark-escrow.create_invoice #${id1}: 25 EUR, milestones 50/50, split 80/15/5`, c1, {
+    contract: "paidmark-escrow",
     invoiceId: id1,
     muxedAddress: w1,
   });
 
   /* -------- Tx 5: passkey deposit to W... -------- */
   const d1 = await depositWithPasskey(id1);
-  record(5, `waybill-escrow.deposit_for_invoice #${id1}: XLM paid to CAP-84 address ${w1} with no memo, passkey-signed, fee-bumped`, d1.r, {
-    contract: "waybill-escrow",
+  record(5, `paidmark-escrow.deposit_for_invoice #${id1}: XLM paid to CAP-84 address ${w1} with no memo, passkey-signed, fee-bumped`, d1.r, {
+    contract: "paidmark-escrow",
     invoiceId: id1,
     muxedAddress: w1,
     amountStroops: d1.amount.toString(),
@@ -513,8 +513,8 @@ async function main() {
   const payerXlmBefore = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
   const r0 = await release(id1, 0);
   const payerXlmAfter = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
-  record(6, `waybill-escrow.release_milestone #${id1} milestone 0: WebAuthn secp256r1 __check_auth by passkey account, gasless FeeBumpTransaction`, r0, {
-    contract: "waybill-escrow",
+  record(6, `paidmark-escrow.release_milestone #${id1} milestone 0: WebAuthn secp256r1 __check_auth by passkey account, gasless FeeBumpTransaction`, r0, {
+    contract: "paidmark-escrow",
     invoiceId: id1,
     passkeyAccount: payerAccount,
     passkeyXlmSpentStroops: (payerXlmBefore - payerXlmAfter).toString(),
@@ -525,8 +525,8 @@ async function main() {
   const paid = r1.returnValue.payouts.reduce((a, p) => a + BigInt(p.amount), 0n) +
     r0.returnValue.payouts.reduce((a, p) => a + BigInt(p.amount), 0n);
   if (paid !== BigInt(inv1.funded_amount)) throw new Error("split payouts do not sum to the funded amount");
-  record(7, `waybill-escrow.release_milestone #${id1} milestone 1: invoice Completed, 3-way split with 0 stroop dust`, r1, {
-    contract: "waybill-escrow",
+  record(7, `paidmark-escrow.release_milestone #${id1} milestone 1: invoice Completed, 3-way split with 0 stroop dust`, r1, {
+    contract: "paidmark-escrow",
     invoiceId: id1,
     status: inv1.status,
     fundedStroops: inv1.funded_amount,
@@ -538,7 +538,7 @@ async function main() {
   const c2 = await createInvoice("Brand Sprint (external wallet)", externalPayer.publicKey());
   const id2 = Number(c2.returnValue);
   const w2 = deriveInvoiceAddress(escrow.contractId, id2);
-  setup(`waybill-escrow.create_invoice #${id2} bound to external payer`, c2, { invoiceId: id2 });
+  setup(`paidmark-escrow.create_invoice #${id2} bound to external payer`, c2, { invoiceId: id2 });
   const amount2 = await liveQuote(id2);
   const direct = await chain.transfer(TESTNET.nativeSac, externalPayer, w2, amount2);
   record(8, `Plain SAC token.transfer from an external wallet straight to ${w2} (invoice #${id2}), no memo`, direct, {
@@ -559,8 +559,8 @@ async function main() {
   });
   const reconciledInto = (await chain.read(escrow.contractId, "get_reconciled_tx", [scv.bytes(hexToBytes(direct.hash))])).value;
   if (Number(reconciledInto) !== id2) throw new Error(`get_reconciled_tx(${direct.hash}) is ${reconciledInto}, expected ${id2}`);
-  record(9, `waybill-escrow.reconcile_direct_muxed_deposit #${id2}: arbiter-signed memo-less reconciliation, tx_ref = Proof #8 tx hash (single use)`, rec, {
-    contract: "waybill-escrow",
+  record(9, `paidmark-escrow.reconcile_direct_muxed_deposit #${id2}: arbiter-signed memo-less reconciliation, tx_ref = Proof #8 tx hash (single use)`, rec, {
+    contract: "paidmark-escrow",
     invoiceId: id2,
     fundingMethod: rec.returnValue.funding_method,
     arbiter: arbiter.publicKey(),
@@ -570,10 +570,10 @@ async function main() {
   /* -------- Tx 10: active funded invoice for visitors -------- */
   const c3 = await createInvoice("Website Rebuild Phase 2", null);
   const id3 = Number(c3.returnValue);
-  setup(`waybill-escrow.create_invoice #${id3}`, c3, { invoiceId: id3 });
+  setup(`paidmark-escrow.create_invoice #${id3}`, c3, { invoiceId: id3 });
   const d3 = await depositWithPasskey(id3);
-  record(10, `waybill-escrow.deposit_for_invoice #${id3}: funded and left open for live release testing`, d3.r, {
-    contract: "waybill-escrow",
+  record(10, `paidmark-escrow.deposit_for_invoice #${id3}: funded and left open for live release testing`, d3.r, {
+    contract: "paidmark-escrow",
     invoiceId: id3,
     muxedAddress: d3.w,
     amountStroops: d3.amount.toString(),
@@ -599,10 +599,10 @@ async function main() {
   if (rpTx.returnValue !== true) throw new Error("pinned verify_assertion_preview did not return true");
   record(
     11,
-    `waybill-passkey-account.verify_assertion_preview on the RP-ID-pinned demo payer: assertion for ${DEMO_RP_ID} verified on-chain; the same key signing for ${PHISHING_RP_ID} is rejected with RpIdMismatch (#26)`,
+    `paidmark-passkey-account.verify_assertion_preview on the RP-ID-pinned demo payer: assertion for ${DEMO_RP_ID} verified on-chain; the same key signing for ${PHISHING_RP_ID} is rejected with RpIdMismatch (#26)`,
     rpTx,
     {
-      contract: "waybill-passkey-account",
+      contract: "paidmark-passkey-account",
       account: payerAccount,
       rpId: DEMO_RP_ID,
       rpIdHash: bytesToHex(pinnedRpIdHash),
@@ -625,7 +625,7 @@ async function main() {
     args: [scv.bytes(lostKey.credentialId), scv.bytes(lostKey.publicKey), scv.address(guardian.publicKey()), scv.bytes(pinnedRpIdHash)],
   });
   const recoveryAccount = guardedDeploy.returnValue;
-  setup(`waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${guardian.publicKey()}`, guardedDeploy, {
+  setup(`paidmark-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${guardian.publicKey()}`, guardedDeploy, {
     account: recoveryAccount,
     guardian: guardian.publicKey(),
   });
@@ -680,10 +680,10 @@ async function main() {
   if (recPreview.value !== true) throw new Error("replacement passkey does not verify after rotation");
   record(
     14,
-    `waybill-passkey-account.rotate_passkey on ${recoveryAccount}: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected`,
+    `paidmark-passkey-account.rotate_passkey on ${recoveryAccount}: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected`,
     rotation,
     {
-      contract: "waybill-passkey-account",
+      contract: "paidmark-passkey-account",
       account: recoveryAccount,
       guardian: guardian.publicKey(),
       credentialType: "addressWithDelegates",
@@ -704,7 +704,7 @@ async function main() {
   const c4 = await createInvoice("Underpaid direct transfer (refund proof)", externalPayer.publicKey());
   const id4 = Number(c4.returnValue);
   const w4 = deriveInvoiceAddress(escrow.contractId, id4);
-  setup(`waybill-escrow.create_invoice #${id4} bound to the external payer`, c4, { invoiceId: id4 });
+  setup(`paidmark-escrow.create_invoice #${id4} bound to the external payer`, c4, { invoiceId: id4 });
   const quote4 = await liveQuote(id4);
   const partial = quote4 / 2n;
   const trackedBefore = BigInt((await chain.read(escrow.contractId, "tracked_balance", [scv.address(TESTNET.nativeSac)])).value);
@@ -739,10 +739,10 @@ async function main() {
   if (replayRejection !== "TxAlreadyReconciled") throw new Error(`replay was not rejected with TxAlreadyReconciled: ${replayRejection}`);
   record(
     17,
-    `waybill-escrow.refund_unallocated_deposit: an underpaid direct transfer to ${w4} (invoice #${id4}, half the quote, AmountTooLow on reconcile) returned 100% to its sender by the arbiter; tx_ref = that transfer's hash, replay rejected with TxAlreadyReconciled (#28), tracked escrow unchanged`,
+    `paidmark-escrow.refund_unallocated_deposit: an underpaid direct transfer to ${w4} (invoice #${id4}, half the quote, AmountTooLow on reconcile) returned 100% to its sender by the arbiter; tx_ref = that transfer's hash, replay rejected with TxAlreadyReconciled (#28), tracked escrow unchanged`,
     refund,
     {
-      contract: "waybill-escrow",
+      contract: "paidmark-escrow",
       invoiceId: id4,
       muxedAddress: w4,
       arbiter: arbiter.publicKey(),
@@ -758,7 +758,7 @@ async function main() {
   /* -------- Tx 18: requote_invoice -------- */
   const c5 = await createInvoice("Long-lived retainer (requote proof)", null);
   const id5 = Number(c5.returnValue);
-  setup(`waybill-escrow.create_invoice #${id5}`, c5, { invoiceId: id5 });
+  setup(`paidmark-escrow.create_invoice #${id5}`, c5, { invoiceId: id5 });
   const before5 = (await chain.read(escrow.contractId, "get_invoice", [scv.u64(id5)])).value;
   const requote = await chain.invoke({
     source: deployer,
@@ -770,10 +770,10 @@ async function main() {
   if (after5.quoted_pay_amount_stroops !== requote.returnValue.pay_amount_stroops) throw new Error("requote_invoice did not store the live quote");
   record(
     18,
-    `waybill-escrow.requote_invoice #${id5}: the creator refreshed a Draft quote from the live fx-guard (${fromE7(before5.quoted_pay_amount_stroops, 7)} -> ${fromE7(after5.quoted_pay_amount_stroops, 7)} XLM), so a long-lived invoice stays payable after XLM moves beyond its slippage guard`,
+    `paidmark-escrow.requote_invoice #${id5}: the creator refreshed a Draft quote from the live fx-guard (${fromE7(before5.quoted_pay_amount_stroops, 7)} -> ${fromE7(after5.quoted_pay_amount_stroops, 7)} XLM), so a long-lived invoice stays payable after XLM moves beyond its slippage guard`,
     requote,
     {
-      contract: "waybill-escrow",
+      contract: "paidmark-escrow",
       invoiceId: id5,
       previousPayAmountStroops: before5.quoted_pay_amount_stroops,
       quotedPayAmountStroops: after5.quoted_pay_amount_stroops,
@@ -786,7 +786,7 @@ async function main() {
   // has no role in the escrow, locks it: no arbiter and no payer signature.
   const c6 = await createInvoice("Any-wallet payment (deposit box proof)", null);
   const id6 = Number(c6.returnValue);
-  setup(`waybill-escrow.create_invoice #${id6}`, c6, { invoiceId: id6 });
+  setup(`paidmark-escrow.create_invoice #${id6}`, c6, { invoiceId: id6 });
   const boxArgs = [scv.u64(id6), scv.address(externalPayer.publicKey())];
   const box = (await chain.read(escrow.contractId, "deposit_box", boxArgs)).value;
   const boxLocal = await deriveDepositBoxAddress({
@@ -801,8 +801,8 @@ async function main() {
   setup(`Plain SAC transfer of ${fromE7(amount6, 7)} XLM from the external wallet to its deposit box ${box} (invoice #${id6}), no memo`, boxTransfer, { invoiceId: id6, amountStroops: amount6.toString() });
   const boxFund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "fund_from_box", args: boxArgs });
   if (boxFund.returnValue.status !== "Funded" || boxFund.returnValue.payer !== externalPayer.publicKey()) throw new Error("fund_from_box did not bind and fund the invoice");
-  record(19, `waybill-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature`, boxFund, {
-    contract: "waybill-escrow",
+  record(19, `paidmark-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature`, boxFund, {
+    contract: "paidmark-escrow",
     invoiceId: id6,
     depositBox: box,
     payer: externalPayer.publicKey(),
@@ -818,8 +818,8 @@ async function main() {
   const boxRefund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "refund_box", args: [...boxArgs, scv.address(TESTNET.nativeSac)] });
   const payerGot = (await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey())) - payerBefore;
   if (payerGot !== late || String(boxRefund.returnValue) !== late.toString()) throw new Error(`refund_box returned ${payerGot}, expected ${late}`);
-  record(20, `waybill-escrow.refund_box #${id6}: a second transfer that arrived after funding returned in full to the payer, submitted by an unrelated account that cannot choose the destination`, boxRefund, {
-    contract: "waybill-escrow",
+  record(20, `paidmark-escrow.refund_box #${id6}: a second transfer that arrived after funding returned in full to the payer, submitted by an unrelated account that cannot choose the destination`, boxRefund, {
+    contract: "paidmark-escrow",
     invoiceId: id6,
     depositBox: box,
     payer: externalPayer.publicKey(),
@@ -847,7 +847,7 @@ async function main() {
   const finalLedger = await chain.latestLedger();
 
   const out = {
-    project: "waybill",
+    project: "paidmark",
     network: "testnet",
     protocolVersion: finalLedger.protocolVersion,
     networkPassphrase: TESTNET.networkPassphrase,
@@ -858,10 +858,10 @@ async function main() {
     deployer: deployerPublic,
     contracts: {
       fxGuard: { contractId: fx.contractId, wasmHash: fxWasm.wasmHash, wasmBytes: fxWasm.sizeBytes, uploadTx: fxWasm.uploadTx, deployTx: fx.deployTx, explorerUrl: explorerContract(fx.contractId) },
-      passkeyAccount: { wasmHash: accountWasm.wasmHash, wasmBytes: accountWasm.sizeBytes, uploadTx: accountWasm.uploadTx, note: "Deployed per user by waybill-account-factory" },
+      passkeyAccount: { wasmHash: accountWasm.wasmHash, wasmBytes: accountWasm.sizeBytes, uploadTx: accountWasm.uploadTx, note: "Deployed per user by paidmark-account-factory" },
       accountFactory: { contractId: factory.contractId, wasmHash: factoryWasm.wasmHash, wasmBytes: factoryWasm.sizeBytes, uploadTx: factoryWasm.uploadTx, deployTx: factory.deployTx, explorerUrl: explorerContract(factory.contractId) },
       escrow: { contractId: escrow.contractId, wasmHash: escrowWasm.wasmHash, wasmBytes: escrowWasm.sizeBytes, uploadTx: escrowWasm.uploadTx, deployTx: escrow.deployTx, explorerUrl: explorerContract(escrow.contractId) },
-      depositBox: { wasmHash: boxWasm.wasmHash, wasmBytes: boxWasm.sizeBytes, uploadTx: boxWasm.uploadTx, note: "Deployed per invoice and payer by waybill-escrow" },
+      depositBox: { wasmHash: boxWasm.wasmHash, wasmBytes: boxWasm.sizeBytes, uploadTx: boxWasm.uploadTx, note: "Deployed per invoice and payer by paidmark-escrow" },
     },
     references: {
       reflectorOracle: TESTNET.reflectorOracle,
@@ -946,7 +946,7 @@ async function main() {
     guardianRecovery: {
       account: recoveryAccount,
       guardian: guardian.publicKey(),
-      guardianRole: "API recovery guardian (WAYBILL_GUARDIAN_SECRET), a key separate from the fee sponsor and the arbiter",
+      guardianRole: "API recovery guardian (PAIDMARK_GUARDIAN_SECRET), a key separate from the fee sponsor and the arbiter",
       scope: "rotate_passkey only (contexts_are_recovery_only)",
       proofStep: 14,
       proofTx: rotation.hash,
@@ -966,13 +966,13 @@ async function main() {
 
   const exported = await exportSoftwarePasskey(payerKey);
   const managed = new Map([
-    ["WAYBILL_SPONSOR_SECRET", sponsor.secret()],
-    ["WAYBILL_CHANNEL_SECRET", relayer.secret()],
-    ["WAYBILL_ARBITER_SECRET", arbiter.secret()],
-    ["WAYBILL_GUARDIAN_SECRET", guardian.secret()],
-    ["WAYBILL_DEMO_PAYER_ACCOUNT", payerAccount],
-    ["WAYBILL_DEMO_PAYER_PASSKEY", Buffer.from(JSON.stringify(exported)).toString("base64")],
-    ["WAYBILL_EXTERNAL_PAYER_SECRET", externalPayer.secret()],
+    ["PAIDMARK_SPONSOR_SECRET", sponsor.secret()],
+    ["PAIDMARK_CHANNEL_SECRET", relayer.secret()],
+    ["PAIDMARK_ARBITER_SECRET", arbiter.secret()],
+    ["PAIDMARK_GUARDIAN_SECRET", guardian.secret()],
+    ["PAIDMARK_DEMO_PAYER_ACCOUNT", payerAccount],
+    ["PAIDMARK_DEMO_PAYER_PASSKEY", Buffer.from(JSON.stringify(exported)).toString("base64")],
+    ["PAIDMARK_EXTERNAL_PAYER_SECRET", externalPayer.secret()],
   ]);
   const lines = ["# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file."];
   for (const [k, v] of managed) lines.push(`${k}=${v}`);

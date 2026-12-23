@@ -1,26 +1,26 @@
-# Waybill architecture
+# Paidmark architecture
 
 ## Components
 
 ```text
  Browser (React 19)                      apps/api (Express)                      Stellar Testnet (Protocol 30)
  ------------------                      ------------------                      -----------------------------
- WebAuthn ES256 passkey  --challenge-->  prepare: simulate (recording),          waybill-account-factory
- or WebCrypto P-256 key  <--payload---   capture auth payload                      deploys waybill-passkey-account
- signs payload           --assertion-->  submit: attach signature,               waybill-passkey-account
+ WebAuthn ES256 passkey  --challenge-->  prepare: simulate (recording),          paidmark-account-factory
+ or WebCrypto P-256 key  <--payload---   capture auth payload                      deploys paidmark-passkey-account
+ signs payload           --assertion-->  submit: attach signature,               paidmark-passkey-account
                                          simulate (enforcing), sign inner          __check_auth: WebAuthn + secp256r1_verify
-                                         as relayer, wrap in FeeBumpTransaction  waybill-escrow
+                                         as relayer, wrap in FeeBumpTransaction  paidmark-escrow
                                          paid by sponsor, send, poll               invoices, W... deposits, milestones, splits,
                                                                                    review window, reconcile, refund, requote
-                                                                                 waybill-deposit-box
+                                                                                 paidmark-deposit-box
                                                                                    one address per invoice and payer
- GET /api/state, /quote  ------------->  read-only simulations                   waybill-fx-guard
+ GET /api/state, /quote  ------------->  read-only simulations                   paidmark-fx-guard
                                                                                    Reflector SEP-40 (EUR/USD fiat feed; XLM, USDC)
                                                                                    Chainlink proxy (EUR cross-check)
                                                                                    RedStone adapter (XLM, USDC cross-check)
 ```
 
-- `contracts/waybill-types`: shared `WaybillError` (codes 1 to 34, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 34, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
@@ -39,7 +39,7 @@
 ```
 
 - The bot only reads (`quote`, `getInvoice`, `stats`, `state`). Callback data (`cb:quote:<amt>:<cur>:<pay>`, `cb:invoice:<id>`, `cb:stats`, `cb:proofs`, `cb:help`) is matched against fixed patterns and mapped to the same commands; nothing else runs.
-- Cards are built from escaped strings (`escapeHtml`) and returned as `ButtonSpec` rows (Mini App path or callback). `inlineKeyboard` binds them to the public origin (`WAYBILL_PUBLIC_ORIGIN`, else the request origin) and drops `web_app` buttons when that origin is not `https://`, as Telegram requires.
+- Cards are built from escaped strings (`escapeHtml`) and returned as `ButtonSpec` rows (Mini App path or callback). `inlineKeyboard` binds them to the public origin (`PAIDMARK_PUBLIC_ORIGIN`, else the request origin) and drops `web_app` buttons when that origin is not `https://`, as Telegram requires.
 - The Mini App bridge is local code: it posts `web_app_ready`, `web_app_expand`, `web_app_set_header_color` and `web_app_set_background_color` through `TelegramWebviewProxy.postEvent` (mobile and desktop) or `window.parent.postMessage` to `https://web.telegram.org`. `?tab=passkey|invoice|escrow|audit` selects the first tab.
 - Framing: SPA responses send `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` without `X-Frame-Options`; `/api/*` and `/recovery` keep `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
 
@@ -47,7 +47,7 @@
 
 `__check_auth(signature_payload, signature: Option<WebAuthnSigData>, auth_contexts)`:
 
-1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, on Testnet the guardian is an API key of its own that acts only for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with its guardian key.
+1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, on Testnet the guardian is an API key of its own that acts only for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian. Off-chain, `PaidmarkStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with its guardian key.
 2. Otherwise the signature must be present and is verified by `verify_webauthn_assertion`:
    - public key starts with `0x04` (uncompressed SEC1, 65 bytes),
    - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set,
@@ -57,7 +57,7 @@
    - `env.crypto().secp256r1_verify(public_key, digest, signature)`, which traps on an invalid or high-S signature.
 3. `auth_count` is incremented, which is why the enforcing simulation pass is required (it adds the instance entry to the read-write footprint).
 
-Clients must normalize ECDSA signatures to low-S (`s <= n / 2`, `n = FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551`). `derToCompactLowS` and `normalizeLowS` in `@waybill/sdk` do this for both browser DER signatures and WebCrypto raw signatures.
+Clients must normalize ECDSA signatures to low-S (`s <= n / 2`, `n = FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551`). `derToCompactLowS` and `normalizeLowS` in `@paidmark/sdk` do this for both browser DER signatures and WebCrypto raw signatures.
 
 The factory derives `salt = sha256(u32_be(len(credential_id)) || credential_id || public_key || (0x00 | 0x01 || rp_id_hash) || (0x00 | 0x01 || u32_be(len) || XDR(guardian)))`, deploys with `deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), (credential_id, public_key, guardian, rp_id_hash))` (the SDK 30 replacement for the deprecated `deploy_v2`), stores `AccountBySalt(salt) -> address` and emits `PasskeyAccountDeployed`. Because the key, the RP ID pin and the guardian are all part of the salt, an address commits to everything that controls it, and `predict_address` / `get_account` take `(credential_id, public_key, guardian, rp_id_hash)`. Someone who deploys a victim's public key with another guardian or RP ID lands at a different address. `verify_assertion` (with an optional `rp_id_hash`) lets a client prove a brand-new key verifies on-chain in a zero-fee simulation before any account exists.
 
@@ -92,12 +92,12 @@ Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key 
 
 ```text
 payer account --> deposit_box(invoice, payer) = C... address   (derived in the browser, contract not deployed yet)
-any wallet    --> token.transfer(from, C..., amount)           (no memo, no signature on Waybill)
+any wallet    --> token.transfer(from, C..., amount)           (no memo, no signature on Paidmark)
 anyone        --> escrow.fund_from_box(invoice, payer)         deploys the box, owner-only pay() into the escrow, invoice Funded
 anyone        --> escrow.refund_box(invoice, payer, token)     once the invoice cannot take the money: back to the payer
 ```
 
-A token balance can sit on a contract address before the contract exists, so the address works as soon as it is computed; the first `fund_from_box` or `refund_box` deploys the 1.3 KB box. The address is `sha256(HashIdPreimage::ContractId(network, escrow, salt))` with `salt = sha256(invoice_id as 8 big-endian bytes || XDR(ScVal payer))`; `deriveDepositBoxAddress` in `@waybill/sdk` computes it without the Stellar SDK and is checked against the SDK's XDR types and the deployed contract. Because the address names both the invoice and the payer, funding needs no signature and no arbiter. The API watches the addresses it showed in the last hour, so a payer can close the page after sending.
+A token balance can sit on a contract address before the contract exists, so the address works as soon as it is computed; the first `fund_from_box` or `refund_box` deploys the 1.3 KB box. The address is `sha256(HashIdPreimage::ContractId(network, escrow, salt))` with `salt = sha256(invoice_id as 8 big-endian bytes || XDR(ScVal payer))`; `deriveDepositBoxAddress` in `@paidmark/sdk` computes it without the Stellar SDK and is checked against the SDK's XDR types and the deployed contract. Because the address names both the invoice and the payer, funding needs no signature and no arbiter. The API watches the addresses it showed in the last hour, so a payer can close the page after sending.
 
 ## Plain transfers to the shared `W...` address
 
@@ -164,7 +164,7 @@ any unreleased --release_milestone (payer)--> Released
 
 `create_invoice` authenticates `creator` and `cancel_invoice` authenticates `invoice.creator`. A studio with a passkey account issues invoices as their creator: `POST /api/invoices/prepare-create` (`creatorAccount`) simulates the call and returns the auth payload, the browser signs it with WebAuthn, and `POST /api/invoices/submit-create` submits it fee-bumped; `prepare-cancel` / `submit-cancel` cancel and `prepare-requote` / `submit-requote` refresh the quote the same way. Pending prepares are bound to their action and invoice.
 
-For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) (like `/requote`) relays the creator call only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
+For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "paidmark-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) (like `/requote`) relays the creator call only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `paidmark.cancelCodes` and shows the cancel button only for invoices it has a code for.
 
 ## Storage and TTL
 

@@ -123,7 +123,7 @@ describe("public key extraction", () => {
 
 describe("software passkey assertions", () => {
   it("produces a W3C assertion that verifies with the same math as the contract", async () => {
-    const pk = await createSoftwarePasskey("waybill.example");
+    const pk = await createSoftwarePasskey("paidmark.example");
     const challenge = crypto.getRandomValues(new Uint8Array(32));
     const sig = await signWithSoftwarePasskey(pk, challenge);
     expect(sig.signature.length).toBe(64);
@@ -164,9 +164,9 @@ describe("software passkey assertions", () => {
   });
 
   it("builds an exact clientDataJSON document", () => {
-    const json = new TextDecoder().decode(buildClientDataJson(new Uint8Array(32), "https://waybill.example"));
+    const json = new TextDecoder().decode(buildClientDataJson(new Uint8Array(32), "https://paidmark.example"));
     expect(json).toBe(
-      '{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"https://waybill.example","crossOrigin":false}',
+      '{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"https://paidmark.example","crossOrigin":false}',
     );
   });
 

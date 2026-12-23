@@ -1,4 +1,4 @@
-import { encodeMuxedContractLocal } from "@waybill/sdk/browser";
+import { encodeMuxedContractLocal } from "@paidmark/sdk/browser";
 import type { AppState, InvoiceDetail, InvoiceView } from "../api";
 import type { WalletRecord } from "../wallet";
 

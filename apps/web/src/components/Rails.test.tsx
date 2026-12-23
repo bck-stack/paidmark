@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { CCTP_STELLAR_TESTNET, contractToBytes32Hex } from "@waybill/sdk/browser";
+import { CCTP_STELLAR_TESTNET, contractToBytes32Hex } from "@paidmark/sdk/browser";
 import { COPY, ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
 import { MY_PASSKEY, fakeSig, makeInvoice, makeState, makeWallet } from "../test/fixtures";
@@ -16,9 +16,9 @@ describe("rails copy", () => {
     expect(COPY.plain.heroSubtitle).toContain("waits in escrow until the client approves your work, then reaches you in seconds");
   });
 
-  it("shows the USDC settlement first and the third-party ramp cost inside the Waybill card", () => {
+  it("shows the USDC settlement first and the third-party ramp cost inside the Paidmark card", () => {
     wrap(<SavingsCalculator state={makeState()} />);
-    const card = screen.getByTestId("savings-rail-waybill");
+    const card = screen.getByTestId("savings-rail-paidmark");
     expect(card.textContent).toContain("Third-party fiat on/off-ramp (~0.5% to 1.5%)");
     expect(screen.getByTestId("savings-ramp-fee").textContent).toMatch(/\$\d+\.\d{2} to \$\d+\.\d{2}/);
     const usdc = screen.getByTestId("savings-usdc-preview");
@@ -59,10 +59,10 @@ describe("landing flow", () => {
   });
 });
 
-describe("Pay with Waybill embed snippet", () => {
+describe("Pay with Paidmark embed snippet", () => {
   it("is a copyable script tag for this origin and invoice", () => {
     wrap(<EmbedSnippet invoiceId={1008} />);
-    expect(screen.getByTestId("embed-snippet").textContent).toContain(`<script src="${window.location.origin}/embed/waybill-button.js" data-invoice="1008" async></script>`);
+    expect(screen.getByTestId("embed-snippet").textContent).toContain(`<script src="${window.location.origin}/embed/paidmark-button.js" data-invoice="1008" async></script>`);
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * 7-decimal fixed-point helpers mirroring the on-chain math in
- * `waybill-types::fx`. All arithmetic uses `bigint`; floats are only used
+ * `paidmark-types::fx`. All arithmetic uses `bigint`; floats are only used
  * for display.
  */
 

@@ -13,7 +13,7 @@ import type {
   Sep24Transaction,
   WebAuthnSigDataJson,
   WithdrawalTransfer,
-} from "@waybill/sdk";
+} from "@paidmark/sdk";
 import type { AnchorInfo, Sep24InteractiveResult, Sep45Challenge, Sep45TokenResult } from "./anchor.js";
 
 export class HttpError extends Error {
@@ -49,13 +49,13 @@ export interface InvoiceView extends InvoiceJson {
  */
 export interface RoleKeys {
   roleSeparation: boolean;
-  /** `WAYBILL_SPONSOR_SECRET`: fee source of every FeeBumpTransaction (and the Testnet demo faucet); no contract role. */
+  /** `PAIDMARK_SPONSOR_SECRET`: fee source of every FeeBumpTransaction (and the Testnet demo faucet); no contract role. */
   feeSponsor: string;
-  /** `WAYBILL_ARBITER_SECRET`: `reconcile_direct_muxed_deposit`, `refund_unallocated_deposit`, `resolve_dispute`. */
+  /** `PAIDMARK_ARBITER_SECRET`: `reconcile_direct_muxed_deposit`, `refund_unallocated_deposit`, `resolve_dispute`. */
   escrowArbiter: string;
-  /** `WAYBILL_GUARDIAN_SECRET`: CAP-71 demo recovery guardian, `rotate_passkey` only. */
+  /** `PAIDMARK_GUARDIAN_SECRET`: CAP-71 demo recovery guardian, `rotate_passkey` only. */
   recoveryGuardian: string;
-  /** `WAYBILL_CHANNEL_SECRET`: inner transaction source and creator of relayer invoices. */
+  /** `PAIDMARK_CHANNEL_SECRET`: inner transaction source and creator of relayer invoices. */
   relayerChannel: string;
 }
 
@@ -148,7 +148,7 @@ export interface InvoiceDetail {
 }
 
 /**
- * `waybill-escrow.get_milestone_review` entry. Timestamps are Unix seconds;
+ * `paidmark-escrow.get_milestone_review` entry. Timestamps are Unix seconds;
  * 0 means not delivered (`delivered_at`) or not disputed (`disputed_at`,
  * `dispute_timeout_at`). After `dispute_timeout_at` an unresolved dispute no
  * longer blocks `refund_expired`.
@@ -463,7 +463,7 @@ export interface RefundUnallocatedResult {
   payer: string;
   token: string;
   paySymbol: string;
-  /** Hex `tx_ref` spent on-chain: the transfer's tx hash, or for an overpayment excess `sha256("waybill-unallocated-excess-v1|" || tx hash)`. */
+  /** Hex `tx_ref` spent on-chain: the transfer's tx hash, or for an overpayment excess `sha256("paidmark-unallocated-excess-v1|" || tx hash)`. */
   txRef: string;
   refKind: "transfer" | "excess";
   refTransferTx: string;

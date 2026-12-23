@@ -6,7 +6,7 @@
  * - local machine paths,
  * - em dash or en dash characters,
  * - leftover task markers,
- * - a recovery/waybill-refund-exit.html that loads anything from the network.
+ * - a recovery/paidmark-refund-exit.html that loads anything from the network.
  *
  * Patterns are assembled from fragments so this file does not match itself.
  */

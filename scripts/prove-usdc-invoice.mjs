@@ -20,7 +20,7 @@ import {
   TransactionBuilder,
   TESTNET,
   TESTNET_USDC_ISSUER,
-  WaybillStellar,
+  PaidmarkStellar,
   deriveInvoiceAddress,
   explorerTx,
   fromE7,
@@ -31,7 +31,7 @@ import {
 } from "../packages/sdk/dist/index.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
+const IDENTITY = process.env.PAIDMARK_DEPLOYER_IDENTITY ?? "paidmark-dev";
 const STELLAR = process.platform === "win32" ? "stellar.exe" : "stellar";
 
 function loadDotEnv(path = join(ROOT, ".env")) {
@@ -63,10 +63,10 @@ async function main() {
 
   const deployerSecret = execFileSync(STELLAR, ["keys", "show", IDENTITY], { encoding: "utf8" }).trim();
   const deployer = Keypair.fromSecret(deployerSecret);
-  const relayerSecret = process.env.WAYBILL_CHANNEL_SECRET;
-  const payerPasskeyB64 = process.env.WAYBILL_DEMO_PAYER_PASSKEY;
+  const relayerSecret = process.env.PAIDMARK_CHANNEL_SECRET;
+  const payerPasskeyB64 = process.env.PAIDMARK_DEMO_PAYER_PASSKEY;
   if (!relayerSecret || !payerPasskeyB64) {
-    throw new Error("Missing WAYBILL_CHANNEL_SECRET or WAYBILL_DEMO_PAYER_PASSKEY in .env");
+    throw new Error("Missing PAIDMARK_CHANNEL_SECRET or PAIDMARK_DEMO_PAYER_PASSKEY in .env");
   }
   const relayer = Keypair.fromSecret(relayerSecret);
   const payerKey = await importSoftwarePasskey(JSON.parse(Buffer.from(payerPasskeyB64, "base64").toString("utf8")));
@@ -78,7 +78,7 @@ async function main() {
   const usdcAsset = new Asset("USDC", TESTNET_USDC_ISSUER);
 
   const horizon = new Horizon.Server(TESTNET.horizonUrl);
-  const chain = new WaybillStellar();
+  const chain = new PaidmarkStellar();
 
   console.log("[usdc] checking deployer trustline and USDC balance...");
   let { acc, hasTrustline, balance } = await getUsdcBalance(horizon, deployer.publicKey());
@@ -136,7 +136,7 @@ async function main() {
     scv.struct({ recipient: scv.address(deployer.publicKey()), bps: scv.u32(2000) }),
   ]);
 
-  console.log("[usdc] creating 2.50 EUR -> USDC invoice on waybill-escrow...");
+  console.log("[usdc] creating 2.50 EUR -> USDC invoice on paidmark-escrow...");
   const cRes = await chain.invoke({
     source: deployer,
     contractId: escrowId,
@@ -206,7 +206,7 @@ async function main() {
   const proofs = dep.proofs.filter((p) => p.step !== 12 && p.step !== 13);
   proofs.push({
     step: 12,
-    title: `waybill-escrow.deposit_for_invoice #${invoiceId}: live Testnet USDC stablecoin (CBIEL...DAMA) paid for 2.50 EUR invoice to CAP-84 ${muxedW}, passkey-signed, fee-bumped`,
+    title: `paidmark-escrow.deposit_for_invoice #${invoiceId}: live Testnet USDC stablecoin (CBIEL...DAMA) paid for 2.50 EUR invoice to CAP-84 ${muxedW}, passkey-signed, fee-bumped`,
     txHash: depRes.hash,
     ledger: depRes.ledger,
     explorerUrl: explorerTx(depRes.hash),
@@ -216,7 +216,7 @@ async function main() {
     feeSource: depRes.feeSource,
     innerSource: depRes.innerSource,
     passkeyAuthEntries: depRes.passkeyAuthEntries,
-    contract: "waybill-escrow",
+    contract: "paidmark-escrow",
     invoiceId,
     settlementAsset: "USDC",
     payAssetSac: TESTNET.usdcSac,
@@ -225,7 +225,7 @@ async function main() {
   });
   proofs.push({
     step: 13,
-    title: `waybill-escrow.release_milestone #${invoiceId} final milestone: live USDC stablecoin invoice Completed, 80/20 split to passkey contractor + studio with 0 stroop dust`,
+    title: `paidmark-escrow.release_milestone #${invoiceId} final milestone: live USDC stablecoin invoice Completed, 80/20 split to passkey contractor + studio with 0 stroop dust`,
     txHash: rel1.hash,
     ledger: rel1.ledger,
     explorerUrl: explorerTx(rel1.hash),
@@ -235,7 +235,7 @@ async function main() {
     feeSource: rel1.feeSource,
     innerSource: rel1.innerSource,
     passkeyAuthEntries: rel1.passkeyAuthEntries,
-    contract: "waybill-escrow",
+    contract: "paidmark-escrow",
     invoiceId,
     settlementAsset: "USDC",
     payAssetSac: TESTNET.usdcSac,

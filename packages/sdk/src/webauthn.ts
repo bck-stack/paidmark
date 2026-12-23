@@ -255,7 +255,7 @@ export async function buildAuthenticatorData(rpId: string, flags = 0x05, counter
 }
 
 /**
- * `SHA-256(rpId)`: the 32-byte value a `waybill-passkey-account` pins with
+ * `SHA-256(rpId)`: the 32-byte value a `paidmark-passkey-account` pins with
  * `rp_id_hash`, and the first 32 bytes of every authenticator data the
  * relying party's passkeys produce.
  */
@@ -277,7 +277,7 @@ export async function webAuthnDigest(sig: Pick<WebAuthnSigData, "authenticatorDa
 }
 
 /** Creates a WebCrypto P-256 software passkey (no biometric hardware needed). */
-export async function createSoftwarePasskey(rpId = "waybill.local"): Promise<SoftwarePasskey> {
+export async function createSoftwarePasskey(rpId = "paidmark.local"): Promise<SoftwarePasskey> {
   const pair = (await globalThis.crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
     "sign",
     "verify",
@@ -384,7 +384,7 @@ export async function isBrowserPasskeyAvailable(): Promise<boolean> {
 }
 
 /**
- * Waybill asks for user verification (biometric or PIN) by default. Only
+ * Paidmark asks for user verification (biometric or PIN) by default. Only
  * when the browser rejects `"required"` itself (`NotSupportedError`,
  * `ConstraintError` or `TypeError`, for example an authenticator that
  * cannot verify the user) does it retry once with `"preferred"`. A user
@@ -410,13 +410,13 @@ export async function withUserVerificationFallback<T>(run: (uv: UserVerification
 /** Registers a real platform passkey (FaceID, TouchID, Windows Hello). */
 export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Promise<PasskeyPublicInfo> {
   const rpId = opts.rpId ?? globalThis.location.hostname;
-  const userName = opts.userName ?? "waybill-user";
+  const userName = opts.userName ?? "paidmark-user";
   const user = { id: randomBytes(16) as BufferSource, name: userName, displayName: userName };
   const cred = (await withUserVerificationFallback((userVerification) =>
     navigator.credentials.create({
       publicKey: {
         challenge: randomBytes(32) as BufferSource,
-        rp: { name: opts.rpName ?? "Waybill", id: rpId },
+        rp: { name: opts.rpName ?? "Paidmark", id: rpId },
         user,
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         authenticatorSelection: { userVerification, residentKey: "preferred" },

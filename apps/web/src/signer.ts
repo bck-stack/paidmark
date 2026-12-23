@@ -1,4 +1,4 @@
-import { hexToBytes, sigDataToJson } from "@waybill/sdk/browser";
+import { hexToBytes, sigDataToJson } from "@paidmark/sdk/browser";
 import type { PrepareInfo, SignedRequest } from "./api";
 import { signWithStellarWallet } from "./stellarWallet";
 import { signChallenge, type WalletRecord } from "./wallet";

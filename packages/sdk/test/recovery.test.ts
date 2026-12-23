@@ -20,8 +20,8 @@ const cfg = recoveryConfigFromDeployment(deployment);
 const ESCROW = deployment.contracts.escrow.contractId;
 
 interface PageApi {
-  waybillMuxedAddress(contractId: string, invoiceId: string | number): string;
-  decodeWaybillMuxedAddress(w: string): { contractId: string; invoiceId: string };
+  paidmarkMuxedAddress(contractId: string, invoiceId: string | number): string;
+  decodePaidmarkMuxedAddress(w: string): { contractId: string; invoiceId: string };
   recoveryCommands(
     c: { rpcUrl: string; networkPassphrase: string },
     contractId: string,
@@ -79,18 +79,18 @@ describe("offline recovery HTML", () => {
     expect(cfg.invoices.map((i) => i.invoiceId)).toEqual(deployment.invoices.map((i) => i.invoiceId));
     expect(cfg.invoices.at(-1)!.invoiceId).toBe(deployment.usdcShowcase!.invoiceId);
     for (const inv of cfg.invoices) {
-      const w = page.waybillMuxedAddress(ESCROW, inv.invoiceId);
+      const w = page.paidmarkMuxedAddress(ESCROW, inv.invoiceId);
       expect(w).toBe(encodeMuxedContractAddress(ESCROW, String(inv.invoiceId)));
       expect(w).toBe(inv.muxedAddress);
-      expect(page.decodeWaybillMuxedAddress(w)).toEqual({ contractId: ESCROW, invoiceId: String(inv.invoiceId) });
+      expect(page.decodePaidmarkMuxedAddress(w)).toEqual({ contractId: ESCROW, invoiceId: String(inv.invoiceId) });
     }
     for (const id of ["0", "1", "4294967296", "18446744073709551615"]) {
-      expect(page.waybillMuxedAddress(ESCROW, id)).toBe(encodeMuxedContractAddress(ESCROW, id));
+      expect(page.paidmarkMuxedAddress(ESCROW, id)).toBe(encodeMuxedContractAddress(ESCROW, id));
     }
     expect(page.selfCheck(cfg).every((r) => r.ok)).toBe(true);
-    expect(() => page.waybillMuxedAddress(ESCROW, "18446744073709551616")).toThrow(/u64/);
-    expect(() => page.waybillMuxedAddress(ESCROW.slice(0, -1) + "A", 1001)).toThrow();
-    expect(() => page.waybillMuxedAddress(deployment.accounts.taxVault, 1001)).toThrow(/start with C/);
+    expect(() => page.paidmarkMuxedAddress(ESCROW, "18446744073709551616")).toThrow(/u64/);
+    expect(() => page.paidmarkMuxedAddress(ESCROW.slice(0, -1) + "A", 1001)).toThrow();
+    expect(() => page.paidmarkMuxedAddress(deployment.accounts.taxVault, 1001)).toThrow(/start with C/);
   });
 
   it("generates permissionless refund_expired CLI commands and refuses secrets or shell metacharacters", () => {

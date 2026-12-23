@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { RAIL_BENCHMARKS, THIRD_PARTY_RAMP_FEE, calculateRailSavings, fromE7, type RailCost } from "@waybill/sdk/browser";
+import { RAIL_BENCHMARKS, THIRD_PARTY_RAMP_FEE, calculateRailSavings, fromE7, type RailCost } from "@paidmark/sdk/browser";
 import type { AppState } from "../api";
 import { useMode } from "../mode";
 import { Badge, Card, CardHeader, Segmented, inputBase } from "./ui";
@@ -11,7 +11,7 @@ const local = (n: number, currency: string): string =>
   `${currency === "EUR" ? "EUR " : "$"}${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**
- * Cross-border fee and FX savings calculator: bank wire vs card vs Waybill,
+ * Cross-border fee and FX savings calculator: bank wire vs card vs Paidmark,
  * valued at the live Reflector rates from `/api/state`.
  */
 export function SavingsCalculator({ state }: { state: AppState | null }) {
@@ -84,10 +84,10 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
               <RailColumn r={s.rails.wire} currency={currency} note={RAIL_BENCHMARKS.wire.note} />
               <RailColumn r={s.rails.card} currency={currency} note={RAIL_BENCHMARKS.card.note} />
               <RailColumn
-                r={s.rails.waybill}
+                r={s.rails.paidmark}
                 currency={currency}
                 highlight
-                note={RAIL_BENCHMARKS.waybill.note}
+                note={RAIL_BENCHMARKS.paidmark.note}
                 extra={
                   <>
                     <div className="num mt-2 flex items-baseline justify-between gap-2 rounded-md border border-ochre/30 bg-ochre-wash px-2 py-1.5 text-[12px]" data-testid="savings-ramp-fee">
@@ -96,7 +96,7 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
                         {money(s.rampFeeUsd.min)} to {money(s.rampFeeUsd.max)}
                       </span>
                     </div>
-                    <p className="mt-1 text-[11px] text-ink-faint">Charged by your card or bank to USDC provider, not by Waybill; not included above.</p>
+                    <p className="mt-1 text-[11px] text-ink-faint">Charged by your card or bank to USDC provider, not by Paidmark; not included above.</p>
                     {s.usdcPreviewStroops && (
                       <p className="num mt-2 text-[12px] text-ink-soft" data-testid="savings-usdc-preview">
                         Client sends <span className="font-semibold text-ink">{fromE7(s.usdcPreviewStroops, 2)} USDC</span>
@@ -124,9 +124,9 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
           </>
         )}
         <p className="text-[11px] text-ink-faint" data-testid="savings-disclaimer">
-          Wire and card costs are typical published retail benchmarks, not a quote from any specific bank or processor. Waybill values the invoice at the
+          Wire and card costs are typical published retail benchmarks, not a quote from any specific bank or processor. Paidmark values the invoice at the
           live Reflector mid-market rate: 0% protocol FX markup (excludes third-party fiat on/off-ramp fees). The payer's network fee is paid by the
-          Waybill sponsor through a FeeBumpTransaction.
+          Paidmark sponsor through a FeeBumpTransaction.
         </p>
       </div>
     </Card>

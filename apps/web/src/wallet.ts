@@ -17,7 +17,7 @@ import {
   signWithSoftwarePasskey,
   type SoftwarePasskey,
   type WebAuthnSigData,
-} from "@waybill/sdk/browser";
+} from "@paidmark/sdk/browser";
 import { isTelegramMiniApp } from "./telegramWebApp";
 
 export interface WalletMeta {
@@ -47,7 +47,7 @@ interface WalletRecord {
   privateKey?: CryptoKey;
 }
 
-const DB = "waybill";
+const DB = "paidmark";
 const STORE = "wallet";
 const KEY = "primary";
 
@@ -111,7 +111,7 @@ export async function createInstantPasskey(): Promise<NewPasskey> {
 }
 
 export async function createBiometricPasskey(): Promise<NewPasskey> {
-  const p = await createBrowserPasskey({ rpName: "Waybill", rpId: location.hostname, userName: `waybill-${Date.now()}` });
+  const p = await createBrowserPasskey({ rpName: "Paidmark", rpId: location.hostname, userName: `paidmark-${Date.now()}` });
   return { kind: "browser", credentialId: p.credentialId, publicKey: p.publicKey, rpId: p.rpId };
 }
 

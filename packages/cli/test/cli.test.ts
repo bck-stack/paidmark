@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WaybillContractError, bytesEqual, scValToNative, verifyAssertionLocally, type Deployment, type xdr } from "@waybill/sdk";
+import { PaidmarkContractError, bytesEqual, scValToNative, verifyAssertionLocally, type Deployment, type xdr } from "@paidmark/sdk";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,7 +77,7 @@ function stubChain(calls: string[] = []): Chain {
           const [pk, , sig, rpHash] = native as [Uint8Array, Uint8Array, Record<string, Uint8Array>, Uint8Array | null];
           // Mirrors the contract: a pinned RP ID hash must match authenticatorData[0..32].
           if (rpHash && !bytesEqual(new Uint8Array(sig.authenticator_data!).slice(0, 32), new Uint8Array(rpHash))) {
-            throw new WaybillContractError("HostError: Error(Contract, #26)");
+            throw new PaidmarkContractError("HostError: Error(Contract, #26)");
           }
           value = await verifyAssertionLocally(new Uint8Array(pk), {
             signature: new Uint8Array(sig.signature!),
@@ -167,7 +167,7 @@ describe("commands", () => {
     const r = await cmdVerifyPasskey(stubChain(calls), deployment, (l) => out.push(l));
     expect(r.wrongOriginRejection).toBe("RpIdMismatch");
     expect(calls.filter((c) => c.endsWith(".verify_assertion"))).toHaveLength(2);
-    expect(out.join("\n")).toContain("RP ID waybill.local pinned): true");
+    expect(out.join("\n")).toContain("RP ID paidmark.local pinned): true");
     expect(out.join("\n")).toContain("rejected with RpIdMismatch");
   });
 });
@@ -204,7 +204,7 @@ describe("checks that need no key", () => {
     expect(await cmdVerifyDeployment(server, d, {}, (l) => out.push(l))).toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "wasm-"));
     try {
-      for (const n of ["fx_guard", "account_factory", "escrow", "passkey_account", "deposit_box"]) writeFileSync(join(dir, `waybill_${n}.wasm`), n === "escrow" ? "other" : "wasm");
+      for (const n of ["fx_guard", "account_factory", "escrow", "passkey_account", "deposit_box"]) writeFileSync(join(dir, `paidmark_${n}.wasm`), n === "escrow" ? "other" : "wasm");
       expect(await cmdVerifyDeployment(server, d, { "wasm-dir": dir }, (l) => out.push(l))).toBe(false);
       expect(out.filter((l) => l.startsWith("MISMATCH"))).toHaveLength(1);
     } finally {

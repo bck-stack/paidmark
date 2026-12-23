@@ -11,8 +11,8 @@ import type {
   ReflectorSnapshot,
   Sep24Transaction,
   WebAuthnSigDataJson,
-} from "@waybill/sdk/browser";
-import { errorMessage } from "@waybill/sdk/browser";
+} from "@paidmark/sdk/browser";
+import { errorMessage } from "@paidmark/sdk/browser";
 
 export type { AuditReport };
 
@@ -415,7 +415,7 @@ export const INVOICE_READ_CONCURRENCY = 4;
  * keyed by invoice id, so only whoever created an invoice here sees its
  * cancel button.
  */
-const CANCEL_CODES_KEY = "waybill.cancelCodes";
+const CANCEL_CODES_KEY = "paidmark.cancelCodes";
 const CANCEL_CODE_RE = /^[0-9a-f]{32}$/;
 
 function readCancelCodes(): Record<string, string> {

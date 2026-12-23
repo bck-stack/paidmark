@@ -1,25 +1,25 @@
 /**
- * Optional Telegram bot for Waybill (read-only, 0 XLM).
+ * Optional Telegram bot for Paidmark (read-only, 0 XLM).
  *
  * `POST /api/telegram/webhook` receives Telegram updates. When
- * `WAYBILL_TELEGRAM_WEBHOOK_SECRET` is set, the request must carry the same
+ * `PAIDMARK_TELEGRAM_WEBHOOK_SECRET` is set, the request must carry the same
  * value in `X-Telegram-Bot-Api-Secret-Token` (compared in constant time).
  * Replies are HTML cards (`parse_mode: "HTML"`) with an inline keyboard.
  * They go out through the Bot API `sendMessage` method only when
- * `WAYBILL_TELEGRAM_BOT_TOKEN` is set; without a token the endpoint answers
+ * `PAIDMARK_TELEGRAM_BOT_TOKEN` is set; without a token the endpoint answers
  * with the card and its buttons so it can be tested locally. Every command is
  * backed by the same live service as the web app.
  *
  * The bot never signs or submits a transaction. Callback buttons map to the
  * same read-only commands; anything that moves funds (paying an invoice,
  * releasing a milestone, deploying or rotating a passkey) is a `web_app`
- * button that opens the Waybill Mini App on the matching view. Telegram only
+ * button that opens the Paidmark Mini App on the matching view. Telegram only
  * accepts `https://` Mini App URLs, so `web_app` buttons are left out of the
  * keyboard when the public origin is not https (local runs and tests); the
  * full button spec is still returned in the webhook JSON.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { WaybillContractError, errorMessage, explorerTx, fromE7, symbolToCurrency } from "@waybill/sdk";
+import { PaidmarkContractError, errorMessage, explorerTx, fromE7, symbolToCurrency } from "@paidmark/sdk";
 import { z } from "zod";
 import { TELEGRAM_BOT_HANDLE } from "./discovery.js";
 import { HttpError, type ApiService } from "./types.js";
@@ -44,7 +44,7 @@ export interface TelegramOptions {
   /** Expected `X-Telegram-Bot-Api-Secret-Token` value; unset disables the check. */
   webhookSecret?: string;
   /**
-   * Public origin for Mini App buttons, e.g. `https://waybill-pay.onrender.com`.
+   * Public origin for Mini App buttons, e.g. `https://paidmark.onrender.com`.
    * When unset, the origin of each webhook request is used.
    */
   publicOrigin?: string;
@@ -67,28 +67,28 @@ export interface TelegramConfig {
 /**
  * Reads the optional env vars. A malformed token disables delivery; a
  * malformed secret is still enforced (fail closed), with a warning. A
- * malformed `WAYBILL_PUBLIC_ORIGIN` is ignored, with a warning.
+ * malformed `PAIDMARK_PUBLIC_ORIGIN` is ignored, with a warning.
  */
 export function telegramConfigFromEnv(env: Record<string, string | undefined>): TelegramConfig {
   const warnings: string[] = [];
-  const token = env.WAYBILL_TELEGRAM_BOT_TOKEN?.trim() || undefined;
-  const secret = env.WAYBILL_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined;
-  const origin = env.WAYBILL_PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || undefined;
+  const token = env.PAIDMARK_TELEGRAM_BOT_TOKEN?.trim() || undefined;
+  const secret = env.PAIDMARK_TELEGRAM_WEBHOOK_SECRET?.trim() || undefined;
+  const origin = env.PAIDMARK_PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || undefined;
   let botToken: string | undefined;
   let publicOrigin: string | undefined;
   if (token) {
     if (TOKEN_RE.test(token)) botToken = token;
-    else warnings.push("WAYBILL_TELEGRAM_BOT_TOKEN does not look like a Bot API token; Telegram replies are disabled");
+    else warnings.push("PAIDMARK_TELEGRAM_BOT_TOKEN does not look like a Bot API token; Telegram replies are disabled");
   }
   if (secret && !SECRET_RE.test(secret)) {
-    warnings.push("WAYBILL_TELEGRAM_WEBHOOK_SECRET should be 1 to 256 characters of A-Z, a-z, 0-9, _ or -; Telegram will reject it in setWebhook");
+    warnings.push("PAIDMARK_TELEGRAM_WEBHOOK_SECRET should be 1 to 256 characters of A-Z, a-z, 0-9, _ or -; Telegram will reject it in setWebhook");
   }
   if (botToken && !secret) {
-    warnings.push("WAYBILL_TELEGRAM_BOT_TOKEN is set without WAYBILL_TELEGRAM_WEBHOOK_SECRET; anyone can post updates to /api/telegram/webhook");
+    warnings.push("PAIDMARK_TELEGRAM_BOT_TOKEN is set without PAIDMARK_TELEGRAM_WEBHOOK_SECRET; anyone can post updates to /api/telegram/webhook");
   }
   if (origin) {
     if (ORIGIN_RE.test(origin)) publicOrigin = origin.toLowerCase();
-    else warnings.push("WAYBILL_PUBLIC_ORIGIN must look like https://host[:port]; Mini App buttons use the request origin instead");
+    else warnings.push("PAIDMARK_PUBLIC_ORIGIN must look like https://host[:port]; Mini App buttons use the request origin instead");
   }
   return { botToken, webhookSecret: secret, publicOrigin, warnings };
 }
@@ -192,7 +192,7 @@ export function inlineKeyboard(rows: ButtonSpec[][], origin: string | null | und
 const webApp = (text: string, path: string): ButtonSpec => ({ text, webApp: path });
 const callback = (text: string, data: string): ButtonSpec => ({ text, callback: data });
 
-const OPEN_APP = webApp("Open Waybill App", "/?tg=1");
+const OPEN_APP = webApp("Open Paidmark App", "/?tg=1");
 const QUICK_ROW: ButtonSpec[] = [
   callback("250 EUR -> XLM", "cb:quote:250:EUR:XLM"),
   callback("250 EUR -> USDC", "cb:quote:250:EUR:USDC"),
@@ -237,16 +237,16 @@ const COMMAND_LINES = [
 ];
 
 export const HELP_TEXT = [
-  "<b>Waybill bot</b>",
+  "<b>Paidmark bot</b>",
   "Stellar Testnet, read-only, 0 XLM spent.",
   "",
   ...COMMAND_LINES,
   "",
-  "Paying, releasing milestones and passkey setup happen in the Waybill App.",
+  "Paying, releasing milestones and passkey setup happen in the Paidmark App.",
 ].join("\n");
 
 export const START_TEXT = [
-  "<b>Waybill</b>",
+  "<b>Paidmark</b>",
   "Bill in euros. Get paid in USDC.",
   "",
   "Send one link. Your client pays without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
@@ -290,7 +290,7 @@ const card = (reply: string, buttons: ButtonSpec[][] = []): Omit<BotCard, "comma
 
 function failure(e: unknown, what: string, log: (line: string) => void): string {
   if (e instanceof HttpError) return `${what} failed: ${escapeHtml(e.message)}`;
-  if (e instanceof WaybillContractError) {
+  if (e instanceof PaidmarkContractError) {
     return e.errorName ? `${what} failed: contract error ${escapeHtml(e.errorName)} (#${e.code})` : `${what} failed: ${escapeHtml(e.message)}`;
   }
   log(`[telegram] ${what} failed: ${errorMessage(e)}`);
@@ -328,7 +328,7 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
       "Payer gas fee: 0 XLM (fee-bump sponsor)",
       `Oracle time ${isoSeconds(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
     ].join("\n"),
-    [[webApp("Create Invoice in Waybill", "/?tg=1&tab=invoice")], [callback(`Switch to ${other}`, `cb:quote:${amount}:${currency}:${other}`)]],
+    [[webApp("Create Invoice in Paidmark", "/?tg=1&tab=invoice")], [callback(`Switch to ${other}`, `cb:quote:${amount}:${currency}:${other}`)]],
   );
 }
 
@@ -377,7 +377,7 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
   const hb = s.heartbeat;
   return card(
     [
-      "<b>Waybill Live Stats</b>",
+      "<b>Paidmark Live Stats</b>",
       `Stellar Testnet, ledger ${escapeHtml(snap.ledger.sequence)}`,
       "",
       `Passkey accounts: ${snap.passkeyAccounts}`,
@@ -400,7 +400,7 @@ async function proofsCard(service: ApiService): Promise<Omit<BotCard, "command">
   const st = await service.state();
   const proofs = st.deployment.proofs;
   const lines = [
-    "<b>Waybill Proof Ledger</b>",
+    "<b>Paidmark Proof Ledger</b>",
     `${proofs.length} recorded Stellar Testnet transaction${proofs.length === 1 ? "" : "s"}, now at ledger ${escapeHtml(st.ledger.sequence)}`,
     "",
   ];

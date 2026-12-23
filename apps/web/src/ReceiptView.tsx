@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { fromE7 } from "@waybill/sdk/browser";
+import { fromE7 } from "@paidmark/sdk/browser";
 import { api, explorerContract, type AppState, type ReceiptInfo } from "./api";
 import { accountNames } from "./accounts";
 import { PageShell } from "./components/Header";
@@ -34,7 +34,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
 
   useEffect(() => {
     void load();
-    document.title = `Verified receipt #${invoiceId} | Waybill`;
+    document.title = `Verified receipt #${invoiceId} | Paidmark`;
   }, [load, invoiceId]);
 
   const verify = async () => {
@@ -102,7 +102,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
               Verify SHA-256 in Browser
             </Button>
             <CopyButton text={receiptLink(r.invoiceId)} label="Copy Receipt Link" testId="copy-receipt-link" />
-            <Button variant="secondary" onClick={() => download(`waybill-receipt-${r.invoiceId}.json`, "application/json", info.canonicalJson)}>
+            <Button variant="secondary" onClick={() => download(`paidmark-receipt-${r.invoiceId}.json`, "application/json", info.canonicalJson)}>
               Download Canonical JSON
             </Button>
           </div>

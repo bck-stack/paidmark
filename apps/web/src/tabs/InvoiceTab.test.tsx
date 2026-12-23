@@ -61,7 +61,7 @@ describe("InvoiceTab defaults", () => {
   it("states the savings calculator's FX scope", () => {
     renderTab(false);
     expect(screen.getByTestId("savings-disclaimer").textContent).toContain("0% protocol FX markup (excludes third-party fiat on/off-ramp fees)");
-    expect(screen.getByTestId("savings-rail-waybill").textContent).toContain("0% protocol markup");
+    expect(screen.getByTestId("savings-rail-paidmark").textContent).toContain("0% protocol markup");
   });
 
   it("without a passkey offers only the zero-setup relayer issue path", () => {
@@ -106,7 +106,7 @@ describe("InvoiceTab passkey seller identity", () => {
     expect((await screen.findByTestId("created-seller")).textContent).toContain("Demo relayer (quick demo)");
     expect(screen.getByTestId("cancel-code").textContent).toContain("d".repeat(32));
     expect(calls.some((c) => c.path === "/api/invoices/prepare-create")).toBe(false);
-    expect(window.localStorage.getItem("waybill.cancelCodes")).toContain("1060");
+    expect(window.localStorage.getItem("paidmark.cancelCodes")).toContain("1060");
   });
 });
 

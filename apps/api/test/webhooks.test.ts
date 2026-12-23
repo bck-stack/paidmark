@@ -96,10 +96,10 @@ describe("WebhookHub", () => {
 
   it("refuses secrets shorter than 32 characters", () => {
     expect(() => new WebhookHub({ secret: "short" })).toThrow(/at least 32/);
-    const fromEnv = webhookHubFromEnv({ WAYBILL_WEBHOOK_SECRET: "short" });
+    const fromEnv = webhookHubFromEnv({ PAIDMARK_WEBHOOK_SECRET: "short" });
     expect(fromEnv.hub.keySource).toBe("ephemeral");
     expect(fromEnv.warnings[0]).toMatch(/shorter than 32/);
-    const ok = webhookHubFromEnv({ WAYBILL_WEBHOOK_SECRET: SECRET });
+    const ok = webhookHubFromEnv({ PAIDMARK_WEBHOOK_SECRET: SECRET });
     expect(ok.hub.keySource).toBe("env");
     expect(ok.warnings).toEqual([]);
     expect(webhookHubFromEnv({}).hub.keySource).toBe("ephemeral");
@@ -171,7 +171,7 @@ describe("webhook routes", () => {
     const text = await r.text();
     expect(text).not.toContain(SECRET);
     const j = JSON.parse(text);
-    expect(j).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Waybill-Signature-256", keySource: "env", keyFingerprint: hub.fingerprint, maxEvents: 50 });
+    expect(j).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Paidmark-Signature-256", keySource: "env", keyFingerprint: hub.fingerprint, maxEvents: 50 });
     expect(j.count).toBe(j.events.length);
     expect(j.events[0].eventType).toBe("invoice.funded");
     expect(j.eventTypes).toHaveLength(10);

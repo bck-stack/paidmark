@@ -1,6 +1,6 @@
 /**
  * Browser-safe entry point: no Node built-ins and no Stellar SDK, so the web
- * app bundle stays small. Chain access goes through the Waybill API.
+ * app bundle stays small. Chain access goes through the Paidmark API.
  */
 export * from "./bytes.js";
 export * from "./webauthn.js";

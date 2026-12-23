@@ -1,7 +1,7 @@
 /**
  * Zero-dependency Telegram Mini App bridge.
  *
- * Waybill does not load `telegram-web-app.js` from telegram.org. This module
+ * Paidmark does not load `telegram-web-app.js` from telegram.org. This module
  * speaks the documented Mini App event protocol directly:
  * - a host-provided `window.Telegram.WebApp` object, when one exists;
  * - `window.TelegramWebviewProxy.postEvent(type, json)` in the iOS, Android
@@ -15,12 +15,12 @@
  * the normal passkey flow of the page.
  */
 
-/** Waybill's paper surface (`--color-paper` in index.css). */
+/** Paidmark's paper surface (`--color-paper` in index.css). */
 export const TELEGRAM_SURFACE = "#f8f7f4";
 /** Origin Telegram Web uses for the frame that hosts a Mini App. */
 export const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
 
-const SESSION_KEY = "waybill.tg";
+const SESSION_KEY = "paidmark.tg";
 
 interface TelegramWebAppObject {
   ready?: () => void;
@@ -91,7 +91,7 @@ export function postTelegramEvent(eventType: TelegramEvent, eventData: Record<st
 /**
  * Prepares the page for Telegram once: marks `<html data-tg="1">`, tells the
  * client the app is ready, expands it to full height and paints the Telegram
- * header and background in Waybill's paper colour. Safe to call repeatedly.
+ * header and background in Paidmark's paper colour. Safe to call repeatedly.
  */
 export function initTelegramMiniApp(): boolean {
   if (initialized) return true;

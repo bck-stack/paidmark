@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Extends the TTL of every ledger entry the Waybill Testnet demo depends on:
+ * Extends the TTL of every ledger entry the Paidmark Testnet demo depends on:
  * - Wasm code of all 5 contracts (fx-guard, passkey-account, account-factory,
  *   escrow, deposit-box),
  * - contract instances of fx-guard, account-factory, escrow and the demo
@@ -9,9 +9,9 @@
  *   account lookups of the demo passkeys.
  *
  * Contracts only bump their own entries by about 8 days when they are used
- * (see waybill_types::ttl), so this script keeps the deployment alive between
+ * (see paidmark_types::ttl), so this script keeps the deployment alive between
  * uses. It reads deployments/testnet.json, signs with the Stellar CLI identity
- * WAYBILL_DEPLOYER_IDENTITY (default waybill-dev, secret read in memory from
+ * PAIDMARK_DEPLOYER_IDENTITY (default paidmark-dev, secret read in memory from
  * `stellar keys show`), tops the deployer up through Friendbot merges when the
  * rent is more than its balance (Testnet only), and records each entry's new
  * liveUntilLedger in deployments/testnet.json under "ttl".
@@ -45,7 +45,7 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEPLOYMENTS = join(ROOT, "deployments", "testnet.json");
-const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
+const IDENTITY = process.env.PAIDMARK_DEPLOYER_IDENTITY ?? "paidmark-dev";
 const STELLAR = process.platform === "win32" ? "stellar.exe" : "stellar";
 /** About 40 days of 5-second ledgers: from late December 2026 through January 2027. */
 const DEFAULT_LEDGERS = 700_000;
@@ -88,14 +88,14 @@ const keyId = (k) => k.toXdr("base64");
 function wantedEntries() {
   const c = d.contracts;
   const list = [
-    { label: "waybill-fx-guard Wasm code", kind: "code", wasmHash: c.fxGuard.wasmHash, key: codeKey(c.fxGuard.wasmHash) },
-    { label: "waybill-passkey-account Wasm code", kind: "code", wasmHash: c.passkeyAccount.wasmHash, key: codeKey(c.passkeyAccount.wasmHash) },
-    { label: "waybill-account-factory Wasm code", kind: "code", wasmHash: c.accountFactory.wasmHash, key: codeKey(c.accountFactory.wasmHash) },
-    { label: "waybill-escrow Wasm code", kind: "code", wasmHash: c.escrow.wasmHash, key: codeKey(c.escrow.wasmHash) },
-    { label: "waybill-deposit-box Wasm code", kind: "code", wasmHash: c.depositBox.wasmHash, key: codeKey(c.depositBox.wasmHash) },
-    { label: "waybill-fx-guard instance", kind: "instance", key: instanceKey(c.fxGuard.contractId) },
-    { label: "waybill-account-factory instance", kind: "instance", key: instanceKey(c.accountFactory.contractId) },
-    { label: "waybill-escrow instance", kind: "instance", key: instanceKey(c.escrow.contractId) },
+    { label: "paidmark-fx-guard Wasm code", kind: "code", wasmHash: c.fxGuard.wasmHash, key: codeKey(c.fxGuard.wasmHash) },
+    { label: "paidmark-passkey-account Wasm code", kind: "code", wasmHash: c.passkeyAccount.wasmHash, key: codeKey(c.passkeyAccount.wasmHash) },
+    { label: "paidmark-account-factory Wasm code", kind: "code", wasmHash: c.accountFactory.wasmHash, key: codeKey(c.accountFactory.wasmHash) },
+    { label: "paidmark-escrow Wasm code", kind: "code", wasmHash: c.escrow.wasmHash, key: codeKey(c.escrow.wasmHash) },
+    { label: "paidmark-deposit-box Wasm code", kind: "code", wasmHash: c.depositBox.wasmHash, key: codeKey(c.depositBox.wasmHash) },
+    { label: "paidmark-fx-guard instance", kind: "instance", key: instanceKey(c.fxGuard.contractId) },
+    { label: "paidmark-account-factory instance", kind: "instance", key: instanceKey(c.accountFactory.contractId) },
+    { label: "paidmark-escrow instance", kind: "instance", key: instanceKey(c.escrow.contractId) },
   ];
   const accounts = new Set([
     d.accounts.demoPayerPasskeyAccount,

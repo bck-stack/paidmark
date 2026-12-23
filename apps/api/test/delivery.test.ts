@@ -18,6 +18,7 @@ import {
   endpointProblem,
   isPublicAddress,
   makeSender,
+  scopedStore,
   type DeliveryStore,
   type LedgerEvent,
   type SendResult,
@@ -235,6 +236,13 @@ describe("webhook delivery", () => {
     const refused = new HttpStore("https://store.example.com/kv", "bad", (async () => new Response(null, { status: 401 })) as unknown as typeof fetch);
     await expect(refused.list("sub:")).rejects.toThrow("HTTP 401");
   });
+});
+
+it("keeps the invoices of two escrow contracts apart", async () => {
+  const store = new MemoryStore();
+  await scopedStore(store, "CA").put("sub:1", { url: "a" });
+  await scopedStore(store, "CB").put("sub:1", { url: "b" });
+  expect(await scopedStore(store, "CA").list("sub:")).toEqual([{ key: "sub:1", value: { url: "a" } }]);
 });
 
 describe("where a webhook may go", () => {

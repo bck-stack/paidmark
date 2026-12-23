@@ -157,7 +157,7 @@ describe("GET /api/state and /api/invoices caching", () => {
 
   const state = async (q = "") => {
     const r = await fetch(`${base}/api/state${q}`);
-    return { status: r.status, cache: r.headers.get("x-waybill-cache"), body: (await r.json()) as StateInfo };
+    return { status: r.status, cache: r.headers.get("x-paidmark-cache"), body: (await r.json()) as StateInfo };
   };
 
   it("first visit is a MISS, repeat visits are HITs from memory in under 30 ms", async () => {
@@ -204,12 +204,12 @@ describe("GET /api/state and /api/invoices caching", () => {
     await state();
     const r = await fetch(`${base}/api/invoices`);
     expect(r.status).toBe(200);
-    expect(r.headers.get("x-waybill-cache")).toBe("HIT");
+    expect(r.headers.get("x-paidmark-cache")).toBe("HIT");
     const j = await r.json();
     expect(j.count).toBe(2);
     expect(j.invoices.map((i: { id: string }) => i.id)).toEqual(["1001", "1003"]);
     expect(typeof j.fetchedAt).toBe("string");
-    expect((await fetch(`${base}/api/invoices?fresh=1`)).headers.get("x-waybill-cache")).toBe("MISS");
+    expect((await fetch(`${base}/api/invoices?fresh=1`)).headers.get("x-paidmark-cache")).toBe("MISS");
   });
 
   const invoice = { reference: "Cache", currency: "EUR", amount: "10", pay: "XLM", milestones: [{ label: "All", bps: 10000 }] };

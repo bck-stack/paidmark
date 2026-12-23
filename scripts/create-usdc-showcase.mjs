@@ -30,7 +30,7 @@ import {
   TESTNET,
   TESTNET_USDC_ISSUER,
   TransactionBuilder,
-  WaybillStellar,
+  PaidmarkStellar,
   explorerTx,
   friendbotFund,
   fromE7,
@@ -119,7 +119,7 @@ async function main() {
     }
 
     // Read-only release simulations (recording mode, nothing is signed or sent).
-    const chain = new WaybillStellar({ rpcUrl: dep.rpcUrl });
+    const chain = new PaidmarkStellar({ rpcUrl: dep.rpcUrl });
     const escrow = dep.contracts.escrow.contractId;
     let simulatedPaid = 0n;
     for (const idx of [0, 1]) {
@@ -162,7 +162,7 @@ async function main() {
     const proofs = after.proofs.filter((p) => p.step !== 16);
     proofs.push({
       step: 16,
-      title: `waybill-escrow.deposit_for_invoice #${id}: live USDC showcase, 5.00 EUR billed and paid in Circle Testnet USDC (SDEX top-up) to CAP-84 ${inv.muxedAddress}, passkey-signed, fee-bumped, left Funded with 2 unreleased milestones (80/15/5 split)`,
+      title: `paidmark-escrow.deposit_for_invoice #${id}: live USDC showcase, 5.00 EUR billed and paid in Circle Testnet USDC (SDEX top-up) to CAP-84 ${inv.muxedAddress}, passkey-signed, fee-bumped, left Funded with 2 unreleased milestones (80/15/5 split)`,
       txHash: funded.txHash,
       ledger: funded.tx.ledger,
       explorerUrl: explorerTx(funded.txHash),
@@ -173,7 +173,7 @@ async function main() {
       feeSource: funded.tx.feeSource,
       innerSource: health.channelPublicKey,
       passkeyAuthEntries: 1,
-      contract: "waybill-escrow",
+      contract: "paidmark-escrow",
       invoiceId: id,
       settlementAsset: "USDC",
       payAssetSac: TESTNET.usdcSac,

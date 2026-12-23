@@ -6,7 +6,7 @@
  */
 import type { xdr } from "@stellar/stellar-sdk";
 import type { Deployment, EscrowStatsJson, FxHealthJson, InvoiceJson } from "./deployment.js";
-import { WaybillContractError } from "./errors.js";
+import { PaidmarkContractError } from "./errors.js";
 import {
   HEARTBEAT_VERSION,
   heartbeatFingerprint,
@@ -19,7 +19,7 @@ import { bytesToHex, randomBytes } from "./bytes.js";
 import { buildWebAuthnSigScVal, scv } from "./stellar.js";
 import { createSoftwarePasskey, rpIdHash, signWithSoftwarePasskey, type SoftwarePasskey } from "./webauthn.js";
 
-/** The two chain calls a heartbeat needs (satisfied by `WaybillStellar`). */
+/** The two chain calls a heartbeat needs (satisfied by `PaidmarkStellar`). */
 export interface HeartbeatChain {
   latestLedger(): Promise<{ sequence: number; protocolVersion: number }>;
   read<T = unknown>(contractId: string, method: string, args?: xdr.ScVal[]): Promise<{ value: T; cpuInstructions: number }>;
@@ -49,7 +49,7 @@ export interface HeartbeatOptions {
 }
 
 const errorName = (e: unknown): string =>
-  e instanceof WaybillContractError ? (e.errorName ?? e.message) : e instanceof Error ? e.message : String(e);
+  e instanceof PaidmarkContractError ? (e.errorName ?? e.message) : e instanceof Error ? e.message : String(e);
 
 const usd = (e7: string): string => `$${(Number(e7) / 1e7).toFixed(4)}`;
 
@@ -69,14 +69,14 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
   const expectations = opts.invoices ?? DEFAULT_HEARTBEAT_INVOICES;
   const escrow = d.contracts.escrow.contractId;
   const factory = d.contracts.accountFactory.contractId;
-  const rpId = d.rpIdPinning?.rpId ?? "waybill.local";
+  const rpId = d.rpIdPinning?.rpId ?? "paidmark.local";
 
   const passkeyCheck = async () => {
     const challenge = randomBytes(32);
     if (opts.passkey) {
       const sig = await signWithSoftwarePasskey(opts.passkey.passkey, challenge);
       const r = await chain.read<boolean>(opts.passkey.account, "verify_assertion_preview", [scv.bytes(challenge), buildWebAuthnSigScVal(sig)]);
-      return { method: "waybill-passkey-account.verify_assertion_preview", contractId: opts.passkey.account, verified: r.value === true, cpuInstructions: r.cpuInstructions, challengeHex: bytesToHex(challenge) };
+      return { method: "paidmark-passkey-account.verify_assertion_preview", contractId: opts.passkey.account, verified: r.value === true, cpuInstructions: r.cpuInstructions, challengeHex: bytesToHex(challenge) };
     }
     // No demo passkey configured: the stateless factory verifier with a fresh pinned key.
     const pk = await createSoftwarePasskey(rpId);
@@ -87,7 +87,7 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
       buildWebAuthnSigScVal(sig),
       scv.bytes(await rpIdHash(rpId)),
     ]);
-    return { method: "waybill-account-factory.verify_assertion", contractId: factory, verified: r.value === true, cpuInstructions: r.cpuInstructions, challengeHex: bytesToHex(challenge) };
+    return { method: "paidmark-account-factory.verify_assertion", contractId: factory, verified: r.value === true, cpuInstructions: r.cpuInstructions, challengeHex: bytesToHex(challenge) };
   };
 
   const [ledger, fx, stats, passkey, ...invoices] = await Promise.all([
@@ -137,12 +137,12 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
     stats.ok
       ? {
           id: "stats",
-          name: "waybill-escrow.get_stats",
+          name: "paidmark-escrow.get_stats",
           pass: Number(stats.value.total_invoices) > 0 && Number(stats.value.completed_invoices) > 0,
           value: `${stats.value.total_invoices} invoices, ${stats.value.funded_invoices} funded, ${stats.value.completed_invoices} completed, next id ${stats.value.next_invoice_id}`,
           ms: stats.ms,
         }
-      : { id: "stats", name: "waybill-escrow.get_stats", pass: false, value: stats.error, ms: stats.ms },
+      : { id: "stats", name: "paidmark-escrow.get_stats", pass: false, value: stats.error, ms: stats.ms },
   );
   const invoiceRows = expectations.map((x, i) => {
     const r = invoices[i]!;

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_SCRIPT_PATH, StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml, waybillButtonScript } from "@waybill/sdk";
+import { EMBED_SCRIPT_PATH, StrKey, PaidmarkContractError, errorMessage, recoveryCspFromHtml, paidmarkButtonScript } from "@paidmark/sdk";
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
@@ -241,7 +241,7 @@ export interface AppOptions {
   /** Error reporting; the live server passes one when `SENTRY_DSN` is set. */
   reporter?: ErrorReporter;
   webDist?: string;
-  /** Path of `recovery/waybill-refund-exit.html`, served at `GET /recovery`. */
+  /** Path of `recovery/paidmark-refund-exit.html`, served at `GET /recovery`. */
   recoveryHtml?: string;
   writeLimitPerMinute?: number;
   /** Optional Telegram bot (`POST /api/telegram/webhook`). */
@@ -265,7 +265,7 @@ const CSP_BASE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'un
 /** API, discovery and error responses: never framed. */
 export const API_CSP = `${CSP_BASE}; frame-ancestors 'none'`;
 /**
- * SPA pages: may be framed by Telegram Web so the Waybill Mini App opens
+ * SPA pages: may be framed by Telegram Web so the Paidmark Mini App opens
  * inside web.telegram.org. Mobile and desktop Telegram clients load the page
  * in their own webview and are not affected by `frame-ancestors`.
  */
@@ -348,7 +348,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/state",
     wrap(async (req, res) => {
       const r = await stateCache.get({ fresh: isFresh(req) });
-      res.setHeader("X-Waybill-Cache", r.status);
+      res.setHeader("X-Paidmark-Cache", r.status);
       res.setHeader("Cache-Control", "no-store");
       return r.value;
     }),
@@ -357,7 +357,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices",
     wrap(async (req, res) => {
       const r = await stateCache.get({ fresh: isFresh(req) });
-      res.setHeader("X-Waybill-Cache", r.status);
+      res.setHeader("X-Paidmark-Cache", r.status);
       res.setHeader("Cache-Control", "no-store");
       return { count: r.value.invoices.length, invoices: r.value.invoices, fetchedAt: r.value.fetchedAt };
     }),
@@ -877,7 +877,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     res.setHeader("Cache-Control", "public, max-age=300");
     res.type("text/plain; charset=utf-8").send(llmsTxt(discovery(req)));
   });
-  app.get("/.well-known/waybill.json", (req, res) => {
+  app.get("/.well-known/paidmark.json", (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cache-Control", "public, max-age=300");
     res.type("application/json").send(JSON.stringify(discovery(req), null, 2));
@@ -902,9 +902,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     res.status(404).json({ error: "not found" });
   });
 
-  // Embeddable "Pay with Waybill" button: a 0-dependency script that any
+  // Embeddable "Pay with Paidmark" button: a 0-dependency script that any
   // site can load; it only renders a link to /?invoice=<id>.
-  const buttonJs = waybillButtonScript();
+  const buttonJs = paidmarkButtonScript();
   app.get(EMBED_SCRIPT_PATH, (_req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
@@ -916,7 +916,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // (hashed inline script and style), sent here as the header as well.
   if (opts.recoveryHtml) {
     const file = opts.recoveryHtml;
-    app.get(["/recovery", "/recovery/waybill-refund-exit.html"], (req, res) => {
+    app.get(["/recovery", "/recovery/paidmark-refund-exit.html"], (req, res) => {
       if (!existsSync(file)) {
         res.status(404).type("text/plain").send("recovery page not built; run pnpm build");
         return;
@@ -924,7 +924,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const html = readFileSync(file, "utf8");
       res.setHeader("Content-Security-Policy", `${recoveryCspFromHtml(html) ?? "default-src 'none'"}; frame-ancestors 'none'`);
       res.setHeader("Cache-Control", "no-cache");
-      if (req.query.download !== undefined || req.path.endsWith(".html")) res.attachment("waybill-refund-exit.html");
+      if (req.query.download !== undefined || req.path.endsWith(".html")) res.attachment("paidmark-refund-exit.html");
       res.type("html").send(html);
     });
   }
@@ -969,7 +969,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       res.status(err.status).json({ error: err.message, code: err.code ?? null });
       return;
     }
-    if (err instanceof WaybillContractError) {
+    if (err instanceof PaidmarkContractError) {
       res.status(422).json({ error: err.message, code: err.errorName, contractErrorCode: err.code });
       return;
     }

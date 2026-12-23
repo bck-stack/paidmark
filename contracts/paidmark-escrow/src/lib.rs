@@ -1,0 +1,1475 @@
+//! `paidmark-escrow`: CAP-84 muxed invoice registry with FX-locked funding,
+//! milestone release, automatic split payouts, a contractor review window
+//! and expiry refunds.
+//!
+//! Every invoice has a unique muxed contract deposit address
+//! `W... = (escrow contract, invoice id)`. Payments to that address carry the
+//! invoice id in the address itself, so no memo is ever needed.
+//!
+//! An invoice can also be paid with a plain token transfer to its deposit
+//! box: an address derived per invoice and payer (`deposit_box`). The address
+//! itself commits to both, so anyone can lock the money into the invoice
+//! (`fund_from_box`) and it can only ever go to that invoice or back to that
+//! payer (`refund_box`). No trusted party is involved.
+//!
+//! Storage rule: the host rejects `MuxedAddress` as a storage key, so the
+//! invoice id is extracted with `MuxedAddress::id()` and every key uses the
+//! plain `u64` id.
+//!
+//! Roles: `admin` registers settlement tokens and rotates the arbiter.
+//! `arbiter` is the trusted reconciler and dispute resolver: it is the only
+//! party that can lock a plain SAC transfer to the shared `W...` address
+//! into an invoice (`reconcile_direct_muxed_deposit`, after checking the
+//! transfer event off chain) and the only party that can settle a disputed milestone
+//! (`resolve_dispute`). It can never send escrow anywhere except to the
+//! invoice's own split recipients or leave it for the payer's refund.
+//! It can also return a deposit that never became part of any invoice
+//! (`refund_unallocated_deposit`), but only up to
+//! `balance - tracked_balance`, so it can never touch a stroop of a funded
+//! invoice.
+//!
+//! A direct `W...` transfer that is slightly below the
+//! live quote because of an FX tick is still reconciled inside the
+//! invoice's `max_slippage_bps`; a transfer that cannot be reconciled
+//! (larger FX move, late or partial payment) or the excess of an overpaying
+//! transfer stays unallocated and the arbiter can refund it to the verified
+//! sender. A creator can refresh a drifted `Draft` quote with
+//! `requote_invoice`.
+#![no_std]
+
+use paidmark_types::{
+    bps_share, checked_add, checked_sub, usd_value_e7, validate_milestones, validate_splits,
+    within_slippage, FxGuardClient, FxQuote, MilestoneSpec, PaidmarkError, SplitRule,
+    MAX_SLIPPAGE_BPS,
+};
+use soroban_sdk::{
+    contract, contractclient, contractevent, contractimpl, contracttype, token, xdr::ToXdr,
+    Address, Bytes, BytesN, ContractExecutable, Env, MuxedAddress, String, Symbol, Vec,
+};
+
+#[cfg(test)]
+mod test;
+
+/// First invoice id. Ids are sequential from here.
+pub const FIRST_INVOICE_ID: u64 = 1001;
+/// Longest allowed invoice lifetime (366 days).
+pub const MAX_INVOICE_LIFETIME_SECS: u64 = 366 * 86_400;
+/// Maximum invoice reference length in bytes.
+pub const MAX_REFERENCE_LEN: u32 = 64;
+/// Maximum page size for `list_invoice_ids`.
+pub const MAX_PAGE: u32 = 50;
+/// Review window after the contractor marks a milestone delivered (7 days).
+/// The payer can dispute inside it; once it passes without a dispute anyone
+/// can release the milestone with `claim_milestone_after_review`.
+pub const REVIEW_WINDOW_SECS: u64 = 7 * 86_400;
+/// Arbiter deadline for a disputed milestone (14 days after the dispute).
+/// Until then a dispute blocks `refund_expired` and `cancel_invoice`; once it
+/// passes without `resolve_dispute`, the dispute lock lapses, so an absent
+/// arbiter can never trap escrow and the payer's refund exit opens again.
+pub const DISPUTE_TIMEOUT_SECS: u64 = 14 * 86_400;
+/// `get_reconciled_tx` value of a `tx_ref` spent by
+/// `refund_unallocated_deposit` (invoice ids start at 1001, so 0 is free).
+pub const REFUNDED_TX_MARKER: u64 = 0;
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InvoiceStatus {
+    Draft,
+    Funded,
+    PartiallyReleased,
+    Completed,
+    Refunded,
+}
+
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum FundingMethod {
+    None,
+    MuxedDeposit,
+    DirectReconcile,
+    DepositBox,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Invoice {
+    pub id: u64,
+    pub creator: Address,
+    pub payer: Option<Address>,
+    pub reference: String,
+    pub invoice_currency: Symbol,
+    pub invoice_amount_e7: i128,
+    pub pay_token: Address,
+    pub pay_symbol: Symbol,
+    pub max_slippage_bps: u32,
+    pub expiry_ts: u64,
+    pub created_at: u64,
+    pub created_ledger: u32,
+    pub milestones: Vec<MilestoneSpec>,
+    pub released: Vec<bool>,
+    pub splits: Vec<SplitRule>,
+    pub status: InvoiceStatus,
+    pub quoted_pay_amount_stroops: i128,
+    pub quoted_fx_rate_e7: i128,
+    pub funded_amount: i128,
+    pub released_amount: i128,
+    pub refunded_amount: i128,
+    pub locked_pay_usd_e7: i128,
+    pub locked_fx_rate_e7: i128,
+    pub funded_at: u64,
+    pub funded_ledger: u32,
+    pub funding_method: FundingMethod,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitPayout {
+    pub recipient: Address,
+    pub bps: u32,
+    pub amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReceipt {
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub label: String,
+    pub payout_amount: i128,
+    pub payout_usd_e7: i128,
+    pub locked_fx_rate_e7: i128,
+    pub payouts: Vec<SplitPayout>,
+    pub released_at: u64,
+    pub released_ledger: u32,
+}
+
+/// Review state of one milestone. `delivered_at == 0` means the contractor
+/// has not marked it delivered; `review_ends_at` is then 0 too.
+/// `disputed_at` and `dispute_timeout_at` are 0 unless the milestone is
+/// disputed; then `dispute_timeout_at == disputed_at + DISPUTE_TIMEOUT_SECS`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReview {
+    pub milestone_index: u32,
+    pub released: bool,
+    pub delivered_at: u64,
+    pub review_ends_at: u64,
+    pub disputed: bool,
+    pub disputed_at: u64,
+    pub dispute_timeout_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowStats {
+    pub total_invoices: u32,
+    pub funded_invoices: u32,
+    pub completed_invoices: u32,
+    pub refunded_invoices: u32,
+    pub milestones_released: u32,
+    pub direct_reconciliations: u32,
+    pub total_funded_usd_e7: i128,
+    pub next_invoice_id: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowConfig {
+    pub admin: Address,
+    pub fx_guard: Address,
+    /// Trusted reconciler and dispute resolver.
+    pub arbiter: Address,
+    /// Wasm of `paidmark-deposit-box`. Fixed at deployment: nobody can change
+    /// what gets deployed at an address that already holds a payer's money.
+    pub deposit_box_wasm: BytesN<32>,
+}
+
+/// The entry point of `paidmark-deposit-box` the escrow calls.
+#[contractclient(name = "DepositBoxClient")]
+pub trait DepositBoxInterface {
+    fn pay(env: Env, token: Address, to: MuxedAddress, amount: i128);
+}
+
+#[contracttype]
+enum DataKey {
+    Config,
+    Stats,
+    PayToken(Symbol),
+    Tracked(Address),
+    Invoice(u64),
+    Receipts(u64),
+    /// Transaction hash of a reconciled direct transfer -> invoice id, or
+    /// `REFUNDED_TX_MARKER` once it was refunded as unallocated.
+    ReconciledTx(BytesN<32>),
+    /// `(invoice id, milestone index)` -> ledger timestamp of delivery.
+    MilestoneDeliveredAt(u64, u32),
+    /// `(invoice id, milestone index)` -> `true` while disputed.
+    MilestoneDisputed(u64, u32),
+    /// `(invoice id, milestone index)` -> ledger timestamp of the dispute.
+    MilestoneDisputedAt(u64, u32),
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceCreated {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub creator: Address,
+    pub invoice_currency: Symbol,
+    pub invoice_amount_e7: i128,
+    pub pay_symbol: Symbol,
+    pub quoted_pay_amount_stroops: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceFunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+}
+
+#[contractevent(topics = ["direct_deposit_reconciled"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceDirectDepositReconciled {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+    pub tx_ref: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositBoxFunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub deposit_box: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositBoxRefunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub token: Address,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneReleased {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub payout_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDelivered {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub delivered_at: u64,
+    pub review_ends_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDisputeOpened {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MilestoneDisputeResolved {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub released_to_contractor: bool,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceRefunded {
+    #[topic]
+    pub invoice_id: u64,
+    pub payer: Option<Address>,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnallocatedDepositRefunded {
+    #[topic]
+    pub token: Address,
+    #[topic]
+    pub recipient: Address,
+    pub amount: i128,
+    pub tx_ref: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceRequoted {
+    #[topic]
+    pub invoice_id: u64,
+    pub previous_pay_amount_stroops: i128,
+    pub quoted_pay_amount_stroops: i128,
+    pub quoted_fx_rate_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayTokenRegistered {
+    #[topic]
+    pub symbol: Symbol,
+    pub token: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArbiterUpdated {
+    #[topic]
+    pub arbiter: Address,
+}
+
+#[contract]
+pub struct Escrow;
+
+fn bump_instance(env: &Env) {
+    paidmark_types::ttl::bump_instance(env);
+}
+
+fn load_config(env: &Env) -> Result<EscrowConfig, PaidmarkError> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Config)
+        .ok_or(PaidmarkError::NotInitialized)
+}
+
+fn load_stats(env: &Env) -> EscrowStats {
+    env.storage()
+        .instance()
+        .get(&DataKey::Stats)
+        .unwrap_or(EscrowStats {
+            total_invoices: 0,
+            funded_invoices: 0,
+            completed_invoices: 0,
+            refunded_invoices: 0,
+            milestones_released: 0,
+            direct_reconciliations: 0,
+            total_funded_usd_e7: 0,
+            next_invoice_id: FIRST_INVOICE_ID,
+        })
+}
+
+fn save_stats(env: &Env, stats: &EscrowStats) {
+    env.storage().instance().set(&DataKey::Stats, stats);
+    bump_instance(env);
+}
+
+fn load_invoice(env: &Env, id: u64) -> Result<Invoice, PaidmarkError> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Invoice(id))
+        .ok_or(PaidmarkError::InvoiceNotFound)
+}
+
+fn save_invoice(env: &Env, invoice: &Invoice) {
+    let key = DataKey::Invoice(invoice.id);
+    env.storage().persistent().set(&key, invoice);
+    paidmark_types::ttl::bump_persistent(env, &key);
+}
+
+fn tracked(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Tracked(token.clone()))
+        .unwrap_or(0)
+}
+
+fn set_tracked(env: &Env, token: &Address, value: i128) {
+    let key = DataKey::Tracked(token.clone());
+    env.storage().persistent().set(&key, &value);
+    paidmark_types::ttl::bump_persistent(env, &key);
+}
+
+fn add_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), PaidmarkError> {
+    let v = checked_add(tracked(env, token), delta)?;
+    set_tracked(env, token, v);
+    Ok(())
+}
+
+fn sub_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), PaidmarkError> {
+    let v = checked_sub(tracked(env, token), delta)?;
+    if v < 0 {
+        return Err(PaidmarkError::MathOverflow);
+    }
+    set_tracked(env, token, v);
+    Ok(())
+}
+
+/// Escrow balance of `token` that no invoice has locked.
+fn unallocated_balance(env: &Env, token: &Address) -> Result<i128, PaidmarkError> {
+    let balance = token::Client::new(env, token).balance(&env.current_contract_address());
+    checked_sub(balance, tracked(env, token))
+}
+
+/// `amount * (10_000 - max_slippage_bps) / 10_000`, floored: the smallest
+/// direct deposit accepted for a quote of `amount`.
+fn slippage_floor(amount: i128, max_slippage_bps: u32) -> Result<i128, PaidmarkError> {
+    let keep = 10_000u32
+        .checked_sub(max_slippage_bps)
+        .ok_or(PaidmarkError::MathOverflow)?;
+    bps_share(amount, keep)
+}
+
+/// How much of a plain transfer of `available` to lock into `invoice`.
+///
+/// A payer who sent exactly the quote they were shown can fall a few stroops
+/// short of the live quote after an FX tick. Such a deposit is still locked
+/// when it is at least the slippage floor of both the live and the creation
+/// quote. A deposit of at least `live` locks up to `max(live, quoted)`; the
+/// rest is not locked and stays refundable.
+fn direct_lock_amount(
+    invoice: &Invoice,
+    live: &FxQuote,
+    available: i128,
+) -> Result<i128, PaidmarkError> {
+    let floor = slippage_floor(live.pay_amount_stroops, invoice.max_slippage_bps)?.max(
+        slippage_floor(invoice.quoted_pay_amount_stroops, invoice.max_slippage_bps)?,
+    );
+    if available <= 0 || available < floor {
+        return Err(PaidmarkError::AmountTooLow);
+    }
+    let target = live
+        .pay_amount_stroops
+        .max(invoice.quoted_pay_amount_stroops);
+    Ok(available.min(target))
+}
+
+/// `sha256(invoice id as 8 big-endian bytes || XDR of the payer ScVal)`.
+fn deposit_box_salt(env: &Env, invoice_id: u64, payer: &Address) -> BytesN<32> {
+    let mut preimage = Bytes::from_array(env, &invoice_id.to_be_bytes());
+    preimage.append(&payer.to_xdr(env));
+    env.crypto().sha256(&preimage).to_bytes()
+}
+
+fn deposit_box_address(env: &Env, invoice_id: u64, payer: &Address) -> Address {
+    env.deployer()
+        .with_current_contract(deposit_box_salt(env, invoice_id, payer))
+        .deployed_address()
+}
+
+/// Client of the deposit box, deploying the box first if this is the first
+/// time its money moves.
+fn open_deposit_box<'a>(
+    env: &Env,
+    invoice_id: u64,
+    payer: &Address,
+) -> Result<DepositBoxClient<'a>, PaidmarkError> {
+    let address = deposit_box_address(env, invoice_id, payer);
+    if !address.exists() {
+        env.deployer()
+            .with_current_contract(deposit_box_salt(env, invoice_id, payer))
+            .deploy_contract(
+                ContractExecutable::Wasm(load_config(env)?.deposit_box_wasm),
+                (env.current_contract_address(),),
+            );
+    }
+    Ok(DepositBoxClient::new(env, &address))
+}
+
+fn delivered_at(env: &Env, invoice_id: u64, index: u32) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDeliveredAt(invoice_id, index))
+}
+
+fn is_disputed(env: &Env, invoice_id: u64, index: u32) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDisputed(invoice_id, index))
+        .unwrap_or(false)
+}
+
+/// Ledger timestamp of the dispute. A dispute without a recorded timestamp
+/// falls back to the delivery time, so the timeout always applies.
+fn disputed_at(env: &Env, invoice_id: u64, index: u32) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDisputedAt(invoice_id, index))
+        .or_else(|| delivered_at(env, invoice_id, index))
+        .unwrap_or(0)
+}
+
+fn clear_review(env: &Env, invoice_id: u64, index: u32) {
+    let store = env.storage().persistent();
+    store.remove(&DataKey::MilestoneDeliveredAt(invoice_id, index));
+    store.remove(&DataKey::MilestoneDisputed(invoice_id, index));
+    store.remove(&DataKey::MilestoneDisputedAt(invoice_id, index));
+}
+
+fn dispute_timeout_at(disputed: u64) -> Result<u64, PaidmarkError> {
+    disputed
+        .checked_add(DISPUTE_TIMEOUT_SECS)
+        .ok_or(PaidmarkError::MathOverflow)
+}
+
+fn review_ends_at(delivered: u64) -> Result<u64, PaidmarkError> {
+    delivered
+        .checked_add(REVIEW_WINDOW_SECS)
+        .ok_or(PaidmarkError::MathOverflow)
+}
+
+/// The invoice is funded and `index` names an unreleased milestone.
+fn check_open_milestone(invoice: &Invoice, index: u32) -> Result<(), PaidmarkError> {
+    match invoice.status {
+        InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
+        _ => return Err(PaidmarkError::InvalidInvoiceState),
+    }
+    if index >= invoice.milestones.len() {
+        return Err(PaidmarkError::InvalidMilestoneIndex);
+    }
+    if invoice.released.get_unchecked(index) {
+        return Err(PaidmarkError::MilestoneAlreadyReleased);
+    }
+    Ok(())
+}
+
+/// Refunds may never take funds of a milestone the contractor has marked
+/// delivered: during review (`MilestonePendingReview`) or while disputed
+/// (`MilestoneDisputed`), the arbiter or the review window decides first.
+/// A dispute blocks only until `disputed_at + DISPUTE_TIMEOUT_SECS`: if the
+/// arbiter has not resolved it by then, the lock lapses and the payer can
+/// take the refund exit, so an absent arbiter can never trap escrow.
+fn check_no_pending_review(env: &Env, invoice: &Invoice) -> Result<(), PaidmarkError> {
+    let now = env.ledger().timestamp();
+    for i in 0..invoice.milestones.len() {
+        if invoice.released.get_unchecked(i) {
+            continue;
+        }
+        if is_disputed(env, invoice.id, i) {
+            if now < dispute_timeout_at(disputed_at(env, invoice.id, i))? {
+                return Err(PaidmarkError::MilestoneDisputed);
+            }
+            continue;
+        }
+        if delivered_at(env, invoice.id, i).is_some() {
+            return Err(PaidmarkError::MilestonePendingReview);
+        }
+    }
+    Ok(())
+}
+
+/// Live quote from `paidmark-fx-guard`, with the guard's own error codes
+/// propagated (for example `StaleOraclePrice`).
+fn live_quote(env: &Env, invoice: &Invoice) -> Result<FxQuote, PaidmarkError> {
+    let cfg = load_config(env)?;
+    quote(
+        env,
+        &cfg.fx_guard,
+        &invoice.invoice_currency,
+        invoice.invoice_amount_e7,
+        &invoice.pay_symbol,
+    )
+}
+
+fn quote(
+    env: &Env,
+    fx_guard: &Address,
+    invoice_currency: &Symbol,
+    amount_e7: i128,
+    pay_symbol: &Symbol,
+) -> Result<FxQuote, PaidmarkError> {
+    match FxGuardClient::new(env, fx_guard).try_quote_settlement(
+        invoice_currency,
+        &amount_e7,
+        pay_symbol,
+    ) {
+        Ok(Ok(q)) => Ok(q),
+        Err(Ok(e)) => Err(e),
+        _ => Err(PaidmarkError::OracleUnavailable),
+    }
+}
+
+/// Shared checks before an invoice may be funded: `Draft`, not expired,
+/// payer binding, live slippage guard.
+fn prepare_funding(
+    env: &Env,
+    invoice: &mut Invoice,
+    payer: &Address,
+) -> Result<FxQuote, PaidmarkError> {
+    if invoice.status != InvoiceStatus::Draft {
+        return Err(PaidmarkError::InvalidInvoiceState);
+    }
+    if env.ledger().timestamp() > invoice.expiry_ts {
+        return Err(PaidmarkError::InvalidInvoiceState);
+    }
+    match &invoice.payer {
+        Some(bound) if bound != payer => return Err(PaidmarkError::Unauthorized),
+        Some(_) => {}
+        None => invoice.payer = Some(payer.clone()),
+    }
+    let live = live_quote(env, invoice)?;
+    if !within_slippage(
+        invoice.quoted_pay_amount_stroops,
+        live.pay_amount_stroops,
+        invoice.max_slippage_bps,
+    )? {
+        return Err(PaidmarkError::SlippageExceeded);
+    }
+    Ok(live)
+}
+
+fn lock_funding(
+    env: &Env,
+    invoice: &mut Invoice,
+    amount: i128,
+    live: &FxQuote,
+    method: FundingMethod,
+) -> Result<(), PaidmarkError> {
+    invoice.status = InvoiceStatus::Funded;
+    invoice.funded_amount = amount;
+    invoice.locked_pay_usd_e7 = usd_value_e7(amount, live.pay_usd_e7)?;
+    invoice.locked_fx_rate_e7 = live.fx_rate_e7;
+    invoice.funded_at = env.ledger().timestamp();
+    invoice.funded_ledger = env.ledger().sequence();
+    invoice.funding_method = method;
+    add_tracked(env, &invoice.pay_token, amount)?;
+    save_invoice(env, invoice);
+    let mut stats = load_stats(env);
+    stats.funded_invoices = stats.funded_invoices.saturating_add(1);
+    stats.total_funded_usd_e7 = checked_add(stats.total_funded_usd_e7, invoice.locked_pay_usd_e7)?;
+    if method == FundingMethod::DirectReconcile {
+        stats.direct_reconciliations = stats.direct_reconciliations.saturating_add(1);
+    }
+    save_stats(env, &stats);
+    Ok(())
+}
+
+/// Releases one milestone, split atomically across all recipients. The last
+/// unreleased milestone takes the exact remaining balance and the last
+/// recipient takes the rounding remainder, so no stroop is ever stranded.
+/// Callers do the authorization.
+fn release_inner(
+    env: &Env,
+    invoice: &mut Invoice,
+    milestone_index: u32,
+) -> Result<MilestoneReceipt, PaidmarkError> {
+    check_open_milestone(invoice, milestone_index)?;
+    let invoice_id = invoice.id;
+    let unreleased = invoice.released.iter().filter(|r| !*r).count();
+    let milestone = invoice.milestones.get_unchecked(milestone_index);
+    let payout = if unreleased == 1 {
+        checked_sub(invoice.funded_amount, invoice.released_amount)?
+    } else {
+        bps_share(invoice.funded_amount, milestone.bps)?
+    };
+
+    let token_client = token::Client::new(env, &invoice.pay_token);
+    let contract = env.current_contract_address();
+    let mut payouts = Vec::new(env);
+    let mut distributed: i128 = 0;
+    let n = invoice.splits.len();
+    for i in 0..n {
+        let split = invoice.splits.get_unchecked(i);
+        let share = if i + 1 == n {
+            checked_sub(payout, distributed)?
+        } else {
+            bps_share(payout, split.bps)?
+        };
+        distributed = checked_add(distributed, share)?;
+        if share > 0 {
+            token_client.transfer(&contract, MuxedAddress::from(&split.recipient), &share);
+        }
+        payouts.push_back(SplitPayout {
+            recipient: split.recipient.clone(),
+            bps: split.bps,
+            amount: share,
+        });
+    }
+
+    invoice.released.set(milestone_index, true);
+    invoice.released_amount = checked_add(invoice.released_amount, payout)?;
+    sub_tracked(env, &invoice.pay_token, payout)?;
+    let all_released = invoice.released.iter().all(|r| r);
+    invoice.status = if all_released {
+        InvoiceStatus::Completed
+    } else {
+        InvoiceStatus::PartiallyReleased
+    };
+    save_invoice(env, invoice);
+    clear_review(env, invoice_id, milestone_index);
+
+    let payout_usd_e7 = if invoice.funded_amount > 0 {
+        paidmark_types::checked_div(
+            paidmark_types::checked_mul(invoice.locked_pay_usd_e7, payout)?,
+            invoice.funded_amount,
+        )?
+    } else {
+        0
+    };
+    let receipt = MilestoneReceipt {
+        invoice_id,
+        milestone_index,
+        label: milestone.label.clone(),
+        payout_amount: payout,
+        payout_usd_e7,
+        locked_fx_rate_e7: invoice.locked_fx_rate_e7,
+        payouts,
+        released_at: env.ledger().timestamp(),
+        released_ledger: env.ledger().sequence(),
+    };
+    let rkey = DataKey::Receipts(invoice_id);
+    let mut receipts: Vec<MilestoneReceipt> = env
+        .storage()
+        .persistent()
+        .get(&rkey)
+        .unwrap_or(Vec::new(env));
+    receipts.push_back(receipt.clone());
+    env.storage().persistent().set(&rkey, &receipts);
+    paidmark_types::ttl::bump_persistent(env, &rkey);
+
+    let mut stats = load_stats(env);
+    stats.milestones_released = stats.milestones_released.saturating_add(1);
+    if all_released {
+        stats.completed_invoices = stats.completed_invoices.saturating_add(1);
+    }
+    save_stats(env, &stats);
+
+    MilestoneReleased {
+        invoice_id,
+        milestone_index,
+        payout_amount: payout,
+    }
+    .publish(env);
+    Ok(receipt)
+}
+
+fn refund_remaining(env: &Env, invoice: &mut Invoice) -> Result<i128, PaidmarkError> {
+    match invoice.status {
+        InvoiceStatus::Draft | InvoiceStatus::Funded | InvoiceStatus::PartiallyReleased => {}
+        _ => return Err(PaidmarkError::InvalidInvoiceState),
+    }
+    check_no_pending_review(env, invoice)?;
+    let remaining = checked_sub(invoice.funded_amount, invoice.released_amount)?;
+    if remaining > 0 {
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(PaidmarkError::InvalidInvoiceState)?;
+        token::Client::new(env, &invoice.pay_token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(payer),
+            &remaining,
+        );
+        sub_tracked(env, &invoice.pay_token, remaining)?;
+    }
+    invoice.refunded_amount = remaining;
+    invoice.status = InvoiceStatus::Refunded;
+    save_invoice(env, invoice);
+    let mut stats = load_stats(env);
+    stats.refunded_invoices = stats.refunded_invoices.saturating_add(1);
+    save_stats(env, &stats);
+    InvoiceRefunded {
+        invoice_id: invoice.id,
+        payer: invoice.payer.clone(),
+        amount: remaining,
+    }
+    .publish(env);
+    Ok(remaining)
+}
+
+#[contractimpl]
+impl Escrow {
+    pub fn __constructor(
+        env: Env,
+        admin: Address,
+        fx_guard: Address,
+        arbiter: Address,
+        deposit_box_wasm: BytesN<32>,
+    ) -> Result<(), PaidmarkError> {
+        if env.storage().instance().has(&DataKey::Config) {
+            return Err(PaidmarkError::AlreadyInitialized);
+        }
+        env.storage().instance().set(
+            &DataKey::Config,
+            &EscrowConfig {
+                admin,
+                fx_guard,
+                arbiter,
+                deposit_box_wasm,
+            },
+        );
+        save_stats(&env, &load_stats(&env));
+        Ok(())
+    }
+
+    /// Admin-only: registers the token contract accepted for `symbol`, so an
+    /// invoice can never pair the `XLM` price with an unrelated token.
+    pub fn set_pay_token(env: Env, symbol: Symbol, token: Address) -> Result<(), PaidmarkError> {
+        let cfg = load_config(&env)?;
+        cfg.admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PayToken(symbol.clone()), &token);
+        bump_instance(&env);
+        PayTokenRegistered { symbol, token }.publish(&env);
+        Ok(())
+    }
+
+    /// Admin-only: replaces the arbiter (reconciler and dispute resolver),
+    /// for example when its key is rotated.
+    pub fn set_arbiter(env: Env, arbiter: Address) -> Result<(), PaidmarkError> {
+        let mut cfg = load_config(&env)?;
+        cfg.admin.require_auth();
+        cfg.arbiter = arbiter.clone();
+        env.storage().instance().set(&DataKey::Config, &cfg);
+        bump_instance(&env);
+        ArbiterUpdated { arbiter }.publish(&env);
+        Ok(())
+    }
+
+    pub fn get_pay_token(env: Env, symbol: Symbol) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PayToken(symbol))
+    }
+
+    pub fn get_config(env: Env) -> Result<EscrowConfig, PaidmarkError> {
+        load_config(&env)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_invoice(
+        env: Env,
+        creator: Address,
+        payer: Option<Address>,
+        reference: String,
+        invoice_currency: Symbol,
+        invoice_amount_e7: i128,
+        pay_token: Address,
+        pay_symbol: Symbol,
+        max_slippage_bps: u32,
+        expiry_ts: u64,
+        milestones: Vec<MilestoneSpec>,
+        splits: Vec<SplitRule>,
+    ) -> Result<u64, PaidmarkError> {
+        creator.require_auth();
+        let cfg = load_config(&env)?;
+        if invoice_amount_e7 <= 0 {
+            return Err(PaidmarkError::AmountTooLow);
+        }
+        if max_slippage_bps > MAX_SLIPPAGE_BPS {
+            return Err(PaidmarkError::SlippageExceeded);
+        }
+        let now = env.ledger().timestamp();
+        if expiry_ts <= now || expiry_ts - now > MAX_INVOICE_LIFETIME_SECS {
+            return Err(PaidmarkError::InvalidExpiry);
+        }
+        let ref_len = reference.len();
+        if ref_len == 0 || ref_len > MAX_REFERENCE_LEN {
+            return Err(PaidmarkError::InvalidInvoiceState);
+        }
+        let registered: Option<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::PayToken(pay_symbol.clone()));
+        if registered != Some(pay_token.clone()) {
+            return Err(PaidmarkError::WrongContractAddress);
+        }
+        validate_milestones(&milestones)?;
+        validate_splits(&splits)?;
+
+        let q = quote(
+            &env,
+            &cfg.fx_guard,
+            &invoice_currency,
+            invoice_amount_e7,
+            &pay_symbol,
+        )?;
+
+        let mut stats = load_stats(&env);
+        let id = stats.next_invoice_id;
+        stats.next_invoice_id = id.checked_add(1).ok_or(PaidmarkError::MathOverflow)?;
+        stats.total_invoices = stats.total_invoices.saturating_add(1);
+
+        let mut released = Vec::new(&env);
+        for _ in 0..milestones.len() {
+            released.push_back(false);
+        }
+        let invoice = Invoice {
+            id,
+            creator: creator.clone(),
+            payer,
+            reference,
+            invoice_currency: invoice_currency.clone(),
+            invoice_amount_e7,
+            pay_token,
+            pay_symbol: pay_symbol.clone(),
+            max_slippage_bps,
+            expiry_ts,
+            created_at: now,
+            created_ledger: env.ledger().sequence(),
+            milestones,
+            released,
+            splits,
+            status: InvoiceStatus::Draft,
+            quoted_pay_amount_stroops: q.pay_amount_stroops,
+            quoted_fx_rate_e7: q.fx_rate_e7,
+            funded_amount: 0,
+            released_amount: 0,
+            refunded_amount: 0,
+            locked_pay_usd_e7: 0,
+            locked_fx_rate_e7: 0,
+            funded_at: 0,
+            funded_ledger: 0,
+            funding_method: FundingMethod::None,
+        };
+        save_invoice(&env, &invoice);
+        save_stats(&env, &stats);
+
+        InvoiceCreated {
+            invoice_id: id,
+            creator,
+            invoice_currency,
+            invoice_amount_e7,
+            pay_symbol,
+            quoted_pay_amount_stroops: q.pay_amount_stroops,
+        }
+        .publish(&env);
+        Ok(id)
+    }
+
+    /// Funds an invoice by paying its CAP-84 muxed address `W...`. The
+    /// invoice id comes from the address itself, so no memo is needed.
+    pub fn deposit_for_invoice(
+        env: Env,
+        payer: Address,
+        to_muxed: MuxedAddress,
+        amount: i128,
+    ) -> Result<Invoice, PaidmarkError> {
+        payer.require_auth();
+        if to_muxed.address() != env.current_contract_address() {
+            return Err(PaidmarkError::WrongContractAddress);
+        }
+        let invoice_id = to_muxed.id().ok_or(PaidmarkError::MissingInvoiceId)?;
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        if amount < live.pay_amount_stroops {
+            return Err(PaidmarkError::AmountTooLow);
+        }
+        token::Client::new(&env, &invoice.pay_token).transfer(&payer, &to_muxed, &amount);
+        lock_funding(
+            &env,
+            &mut invoice,
+            amount,
+            &live,
+            FundingMethod::MuxedDeposit,
+        )?;
+        InvoiceFunded {
+            invoice_id,
+            payer,
+            amount,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// Locks a plain token transfer that was sent straight to the invoice's
+    /// `W...` address (for example from an exchange or an external wallet)
+    /// into the invoice.
+    ///
+    /// Arbiter-only. A contract cannot read the muxed id or the sender of a
+    /// past SAC transfer; it only sees the pooled escrow balance. Any
+    /// permissionless path therefore lets someone point another invoice
+    /// (for example one bound to themselves) at a victim's deposit and then
+    /// cancel it to receive the "refund". The arbiter checks the CAP-67
+    /// `transfer` event off chain (`from == payer`, `to == escrow`,
+    /// `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that
+    /// transaction's 32-byte hash as `tx_ref`. Each `tx_ref` can be
+    /// reconciled once (`TxAlreadyReconciled`).
+    ///
+    /// The locked amount follows `direct_lock_amount`; any excess stays
+    /// unallocated for `refund_unallocated_deposit`. `fund_from_box` does the
+    /// same job without a trusted party.
+    pub fn reconcile_direct_muxed_deposit(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+        tx_ref: BytesN<32>,
+    ) -> Result<Invoice, PaidmarkError> {
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        let tx_key = DataKey::ReconciledTx(tx_ref.clone());
+        if env.storage().persistent().has(&tx_key) {
+            return Err(PaidmarkError::TxAlreadyReconciled);
+        }
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        let unallocated = unallocated_balance(&env, &invoice.pay_token)?;
+        let lock = direct_lock_amount(&invoice, &live, unallocated)?;
+        lock_funding(
+            &env,
+            &mut invoice,
+            lock,
+            &live,
+            FundingMethod::DirectReconcile,
+        )?;
+        env.storage().persistent().set(&tx_key, &invoice_id);
+        paidmark_types::ttl::bump_persistent(&env, &tx_key);
+        InvoiceDirectDepositReconciled {
+            invoice_id,
+            payer,
+            amount: lock,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+            tx_ref,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// The deposit address of `invoice_id` for `payer`. A plain transfer of
+    /// the settlement token to it, from any wallet, pays this invoice on
+    /// behalf of `payer`: the address is derived from both, so no memo, no
+    /// muxed id and no trusted reconciler is needed. The address can receive
+    /// tokens before anything is deployed there.
+    ///
+    /// Fails for an unknown invoice and for a payer the invoice is not bound
+    /// to, so nobody is shown an address that could not fund it.
+    pub fn deposit_box(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Result<Address, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        match &invoice.payer {
+            Some(bound) if *bound != payer => Err(PaidmarkError::Unauthorized),
+            _ => Ok(deposit_box_address(&env, invoice_id, &payer)),
+        }
+    }
+
+    /// Permissionless: locks what `payer`'s deposit box for this invoice
+    /// holds into the invoice, with the same state, expiry, payer binding,
+    /// oracle and slippage checks as every other payment.
+    ///
+    /// Nobody can redirect the money by calling this: the box is derived
+    /// from the invoice and the payer, so its balance can only fund that
+    /// invoice, and every refund of the invoice goes to that payer. The
+    /// amount follows `direct_lock_amount`; any excess stays in the box and
+    /// `refund_box` returns it.
+    pub fn fund_from_box(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Result<Invoice, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        let deposit_box = deposit_box_address(&env, invoice_id, &payer);
+        let held = token::Client::new(&env, &invoice.pay_token).balance(&deposit_box);
+        let lock = direct_lock_amount(&invoice, &live, held)?;
+        open_deposit_box(&env, invoice_id, &payer)?.pay(
+            &invoice.pay_token,
+            MuxedAddress::from(env.current_contract_address()),
+            &lock,
+        );
+        lock_funding(&env, &mut invoice, lock, &live, FundingMethod::DepositBox)?;
+        DepositBoxFunded {
+            invoice_id,
+            payer,
+            deposit_box,
+            amount: lock,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// Returns everything `payer`'s deposit box holds of `token` to `payer`.
+    ///
+    /// Permissionless when the money cannot fund the invoice any more: the
+    /// invoice is no longer a payable `Draft`, or `token` is not its
+    /// settlement token. While the invoice is still payable only `payer` can
+    /// take the money back, so nobody can stop a payment that is under way.
+    pub fn refund_box(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+        token: Address,
+    ) -> Result<i128, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let payable = invoice.status == InvoiceStatus::Draft
+            && env.ledger().timestamp() <= invoice.expiry_ts
+            && token == invoice.pay_token;
+        if payable {
+            payer.require_auth();
+        }
+        let deposit_box = deposit_box_address(&env, invoice_id, &payer);
+        let amount = token::Client::new(&env, &token).balance(&deposit_box);
+        if amount <= 0 {
+            return Err(PaidmarkError::AmountTooLow);
+        }
+        open_deposit_box(&env, invoice_id, &payer)?.pay(
+            &token,
+            MuxedAddress::from(&payer),
+            &amount,
+        );
+        DepositBoxRefunded {
+            invoice_id,
+            payer,
+            token,
+            amount,
+        }
+        .publish(&env);
+        Ok(amount)
+    }
+
+    /// Arbiter-only: returns a deposit that is not part of any invoice to the
+    /// sender the arbiter verified off chain (for example a direct `W...`
+    /// transfer that could not be reconciled after a large FX move or after
+    /// expiry, or the excess of an overpayment).
+    ///
+    /// `amount` must be positive and at most the unallocated balance
+    /// `balance(token) - tracked_balance(token)`, so funded invoices are
+    /// never touched (`InsufficientUnallocated`). `tx_ref` is the 32-byte
+    /// hash of the transfer being refunded; it is single use and shares the
+    /// `ReconciledTx` registry with `reconcile_direct_muxed_deposit`, so a
+    /// refunded transfer can never fund an invoice and the other way round
+    /// (`TxAlreadyReconciled`).
+    pub fn refund_unallocated_deposit(
+        env: Env,
+        token: Address,
+        recipient: Address,
+        amount: i128,
+        tx_ref: BytesN<32>,
+    ) -> Result<i128, PaidmarkError> {
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        if amount <= 0 {
+            return Err(PaidmarkError::AmountTooLow);
+        }
+        let tx_key = DataKey::ReconciledTx(tx_ref.clone());
+        if env.storage().persistent().has(&tx_key) {
+            return Err(PaidmarkError::TxAlreadyReconciled);
+        }
+        if amount > unallocated_balance(&env, &token)? {
+            return Err(PaidmarkError::InsufficientUnallocated);
+        }
+        env.storage().persistent().set(&tx_key, &REFUNDED_TX_MARKER);
+        paidmark_types::ttl::bump_persistent(&env, &tx_key);
+        token::Client::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(&recipient),
+            &amount,
+        );
+        UnallocatedDepositRefunded {
+            token,
+            recipient,
+            amount,
+            tx_ref,
+        }
+        .publish(&env);
+        Ok(amount)
+    }
+
+    /// Creator-only, for a `Draft` invoice that has not expired: replaces
+    /// the creation quote with the live quote, so a long-lived invoice stays
+    /// payable after the settlement asset moved beyond `max_slippage_bps`.
+    pub fn requote_invoice(env: Env, invoice_id: u64) -> Result<FxQuote, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        invoice.creator.require_auth();
+        if invoice.status != InvoiceStatus::Draft {
+            return Err(PaidmarkError::InvalidInvoiceState);
+        }
+        if env.ledger().timestamp() > invoice.expiry_ts {
+            return Err(PaidmarkError::InvalidInvoiceState);
+        }
+        let live = live_quote(&env, &invoice)?;
+        let previous = invoice.quoted_pay_amount_stroops;
+        invoice.quoted_pay_amount_stroops = live.pay_amount_stroops;
+        invoice.quoted_fx_rate_e7 = live.fx_rate_e7;
+        save_invoice(&env, &invoice);
+        InvoiceRequoted {
+            invoice_id,
+            previous_pay_amount_stroops: previous,
+            quoted_pay_amount_stroops: live.pay_amount_stroops,
+            quoted_fx_rate_e7: live.fx_rate_e7,
+        }
+        .publish(&env);
+        Ok(live)
+    }
+
+    /// Escrow balance of `token` that belongs to no invoice
+    /// (`balance - tracked_balance`).
+    pub fn unallocated_balance(env: Env, token: Address) -> Result<i128, PaidmarkError> {
+        unallocated_balance(&env, &token)
+    }
+
+    /// The invoice a direct-transfer `tx_ref` was reconciled into, if any.
+    /// `Some(REFUNDED_TX_MARKER)` (0) marks a transfer refunded by
+    /// `refund_unallocated_deposit`.
+    pub fn get_reconciled_tx(env: Env, tx_ref: BytesN<32>) -> Option<u64> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ReconciledTx(tx_ref))
+    }
+
+    /// Payer-approved release of one milestone, split atomically across all
+    /// recipients with 0 stroops of dust.
+    pub fn release_milestone(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<MilestoneReceipt, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(PaidmarkError::InvalidInvoiceState)?;
+        payer.require_auth();
+        release_inner(&env, &mut invoice, milestone_index)
+    }
+
+    /// Lead contractor (first split recipient): marks a milestone delivered
+    /// and starts its `REVIEW_WINDOW_SECS` review window. From now on
+    /// `refund_expired` and `cancel_invoice` cannot take this milestone's
+    /// funds. Only before expiry, so a contractor cannot block a refund that
+    /// is already due.
+    pub fn mark_milestone_delivered(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<u64, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let lead = invoice
+            .splits
+            .get(0)
+            .ok_or(PaidmarkError::InvalidInvoiceState)?;
+        lead.recipient.require_auth();
+        check_open_milestone(&invoice, milestone_index)?;
+        let now = env.ledger().timestamp();
+        if now > invoice.expiry_ts {
+            return Err(PaidmarkError::InvalidInvoiceState);
+        }
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(PaidmarkError::MilestoneDisputed);
+        }
+        if delivered_at(&env, invoice_id, milestone_index).is_some() {
+            return Err(PaidmarkError::MilestonePendingReview);
+        }
+        let key = DataKey::MilestoneDeliveredAt(invoice_id, milestone_index);
+        env.storage().persistent().set(&key, &now);
+        paidmark_types::ttl::bump_persistent(&env, &key);
+        let ends = review_ends_at(now)?;
+        MilestoneDelivered {
+            invoice_id,
+            milestone_index,
+            delivered_at: now,
+            review_ends_at: ends,
+        }
+        .publish(&env);
+        Ok(ends)
+    }
+
+    /// Payer-only, inside the review window of a delivered milestone: stops
+    /// the automatic claim until the arbiter calls `resolve_dispute`. The
+    /// dispute blocks refunds for at most `DISPUTE_TIMEOUT_SECS`; the
+    /// automatic claim stays blocked until the arbiter resolves it.
+    pub fn dispute_milestone(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<(), PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let payer = invoice
+            .payer
+            .clone()
+            .ok_or(PaidmarkError::InvalidInvoiceState)?;
+        payer.require_auth();
+        check_open_milestone(&invoice, milestone_index)?;
+        let delivered = delivered_at(&env, invoice_id, milestone_index)
+            .ok_or(PaidmarkError::MilestoneNotDelivered)?;
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(PaidmarkError::MilestoneDisputed);
+        }
+        if env.ledger().timestamp() >= review_ends_at(delivered)? {
+            return Err(PaidmarkError::ReviewWindowClosed);
+        }
+        let key = DataKey::MilestoneDisputed(invoice_id, milestone_index);
+        env.storage().persistent().set(&key, &true);
+        paidmark_types::ttl::bump_persistent(&env, &key);
+        let at_key = DataKey::MilestoneDisputedAt(invoice_id, milestone_index);
+        env.storage()
+            .persistent()
+            .set(&at_key, &env.ledger().timestamp());
+        paidmark_types::ttl::bump_persistent(&env, &at_key);
+        MilestoneDisputeOpened {
+            invoice_id,
+            milestone_index,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permissionless once a delivered milestone's review window has passed
+    /// without a dispute: releases it with the same 0-dust split as
+    /// `release_milestone`.
+    pub fn claim_milestone_after_review(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+    ) -> Result<MilestoneReceipt, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        let delivered = delivered_at(&env, invoice_id, milestone_index)
+            .ok_or(PaidmarkError::MilestoneNotDelivered)?;
+        if is_disputed(&env, invoice_id, milestone_index) {
+            return Err(PaidmarkError::MilestoneDisputed);
+        }
+        if env.ledger().timestamp() < review_ends_at(delivered)? {
+            return Err(PaidmarkError::MilestonePendingReview);
+        }
+        release_inner(&env, &mut invoice, milestone_index)
+    }
+
+    /// Arbiter-only, for a disputed milestone. `release_to_contractor`
+    /// releases it to the splits; otherwise the delivery and dispute flags
+    /// are cleared, so the payer can again cancel or wait for expiry.
+    pub fn resolve_dispute(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+        release_to_contractor: bool,
+    ) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        if !is_disputed(&env, invoice_id, milestone_index) {
+            return Err(PaidmarkError::InvalidInvoiceState);
+        }
+        let receipt = if release_to_contractor {
+            Some(release_inner(&env, &mut invoice, milestone_index)?)
+        } else {
+            clear_review(&env, invoice_id, milestone_index);
+            None
+        };
+        MilestoneDisputeResolved {
+            invoice_id,
+            milestone_index,
+            released_to_contractor: release_to_contractor,
+        }
+        .publish(&env);
+        Ok(receipt)
+    }
+
+    /// Review state of every milestone of an invoice.
+    pub fn get_milestone_review(
+        env: Env,
+        invoice_id: u64,
+    ) -> Result<Vec<MilestoneReview>, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let mut out = Vec::new(&env);
+        for i in 0..invoice.milestones.len() {
+            let delivered = delivered_at(&env, invoice_id, i).unwrap_or(0);
+            let disputed = is_disputed(&env, invoice_id, i);
+            let (disputed_ts, timeout_ts) = if disputed {
+                let at = disputed_at(&env, invoice_id, i);
+                (at, dispute_timeout_at(at)?)
+            } else {
+                (0, 0)
+            };
+            out.push_back(MilestoneReview {
+                milestone_index: i,
+                released: invoice.released.get_unchecked(i),
+                delivered_at: delivered,
+                review_ends_at: if delivered == 0 {
+                    0
+                } else {
+                    review_ends_at(delivered)?
+                },
+                disputed,
+                disputed_at: disputed_ts,
+                dispute_timeout_at: timeout_ts,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Permissionless after expiry: returns all unreleased escrow to the
+    /// payer and marks the invoice `Refunded`. Fails with
+    /// `MilestonePendingReview` or `MilestoneDisputed` while a delivered
+    /// milestone is unreleased, except that a dispute the arbiter has not
+    /// resolved within `DISPUTE_TIMEOUT_SECS` no longer blocks it.
+    pub fn refund_expired(env: Env, invoice_id: u64) -> Result<i128, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        if env.ledger().timestamp() <= invoice.expiry_ts {
+            return Err(PaidmarkError::InvoiceNotExpired);
+        }
+        refund_remaining(&env, &mut invoice)
+    }
+
+    /// Creator-authorized voluntary cancellation at any time before
+    /// completion. Unreleased escrow goes back to the payer. Blocked the same
+    /// way as `refund_expired` while a delivered milestone is unreleased.
+    pub fn cancel_invoice(env: Env, invoice_id: u64) -> Result<i128, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        invoice.creator.require_auth();
+        refund_remaining(&env, &mut invoice)
+    }
+
+    pub fn get_invoice(env: Env, invoice_id: u64) -> Result<Invoice, PaidmarkError> {
+        load_invoice(&env, invoice_id)
+    }
+
+    /// Live settlement quote for an existing invoice.
+    pub fn quote_invoice(env: Env, invoice_id: u64) -> Result<FxQuote, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        live_quote(&env, &invoice)
+    }
+
+    /// Invoice ids `FIRST_INVOICE_ID + start ..`, at most `limit` (capped at 50).
+    pub fn list_invoice_ids(env: Env, start: u32, limit: u32) -> Vec<u64> {
+        let next = load_stats(&env).next_invoice_id;
+        let mut out = Vec::new(&env);
+        let mut id = FIRST_INVOICE_ID.saturating_add(start as u64);
+        let cap = limit.min(MAX_PAGE);
+        while id < next && out.len() < cap {
+            out.push_back(id);
+            id += 1;
+        }
+        out
+    }
+
+    pub fn get_receipts(env: Env, invoice_id: u64) -> Vec<MilestoneReceipt> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Receipts(invoice_id))
+            .unwrap_or(Vec::new(&env))
+    }
+
+    pub fn get_stats(env: Env) -> EscrowStats {
+        load_stats(&env)
+    }
+
+    /// Escrowed amount of `token` currently allocated to invoices.
+    pub fn tracked_balance(env: Env, token: Address) -> i128 {
+        tracked(&env, &token)
+    }
+}
