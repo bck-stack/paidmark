@@ -121,8 +121,9 @@ export function ClientCheckout({
   const active = inv.status === "Funded" || inv.status === "PartiallyReleased";
   const settled = inv.status === "Completed" || inv.status === "PartiallyReleased";
   const canDemoPay = isDraft && (!inv.payer || inv.payer === demoAccount);
-  const canCreatePasskey = isDraft && !wallet && !inv.payer && biometric !== null;
-  const canWalletPay = isDraft && !!wallet && (!inv.payer || inv.payer === wallet.meta.accountAddress);
+  // While a first payment runs, its account already exists; the same button and its step text stay in place.
+  const canCreatePasskey = isDraft && (step !== null || (!wallet && !inv.payer && biometric !== null));
+  const canWalletPay = isDraft && !!wallet && step === null && (!inv.payer || inv.payer === wallet.meta.accountAddress);
   const releaseSigner = releaseSignerOf(inv.payer, wallet, demoAccount, externalAccount);
   const paidByExternalDemo = !!externalAccount && inv.payer === externalAccount;
   const demoPayable = withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7);
@@ -312,14 +313,14 @@ export function ClientCheckout({
                       </p>
                     </div>
                   )}
-                  {canDemoPay && (
-                    <Button variant={canCreatePasskey && demoPayable ? "secondary" : "forest"} onClick={payDemo} busy={busy === "Paid" && step === null} disabled={busy !== null || !withinGuard || !demoPayable} testId="checkout-pay-demo">
-                      Pay Gaslessly on Testnet (Demo Payer)
+                  {canWalletPay && (
+                    <Button variant="cobalt" className="w-full rounded-xl py-3.5 text-[16px]" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-wallet">
+                      Pay with my Passkey (Gasless)
                     </Button>
                   )}
-                  {canWalletPay && (
-                    <Button variant="cobalt" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-wallet">
-                      Pay with my Passkey (Gasless)
+                  {canDemoPay && (
+                    <Button variant={canWalletPay || (canCreatePasskey && demoPayable) ? "secondary" : "forest"} onClick={payDemo} busy={busy === "Paid" && step === null} disabled={busy !== null || !withinGuard || !demoPayable} testId="checkout-pay-demo">
+                      Pay Gaslessly on Testnet (Demo Payer)
                     </Button>
                   )}
                   {canDemoPay && !demoPayable && (
@@ -416,8 +417,8 @@ export function ClientCheckout({
                 <TxLink hash={lastTx.txHash} label="View on Stellar Expert" />
               </div>
               <div className="mt-2 divide-y divide-forest/15">
-                {lastTx.checkAuthCpuInstructions > 0 && <KV k="Passkey __check_auth CPU" v={cpu(lastTx.checkAuthCpuInstructions)} />}
-                <KV k="Fee paid by you" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
+                {mode !== "plain" && lastTx.checkAuthCpuInstructions > 0 && <KV k="Passkey __check_auth CPU" v={cpu(lastTx.checkAuthCpuInstructions)} />}
+                <KV k="Fee paid by you" v={<span className="font-semibold text-forest">{mode === "plain" ? "None" : "0 XLM (fee bump)"}</span>} />
               </div>
             </div>
           )}

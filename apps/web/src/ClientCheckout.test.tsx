@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { deriveDepositBoxAddress } from "@waybill/sdk/browser";
@@ -7,7 +8,7 @@ import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
 import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
 import { createPasskeyAccount } from "./passkeyAccount";
-import type { WalletRecord } from "./wallet";
+import { signChallenge, type WalletRecord } from "./wallet";
 
 const device = vi.hoisted(() => ({ biometric: false }));
 const onWallet = vi.fn();
@@ -217,9 +218,14 @@ describe("ClientCheckout: first-time client", () => {
       [`POST /api/invoices/${inv.id}/fund/prepare`]: () => ({ requestId: "r1", challengeHex32: "33".repeat(32), signer: MY_PASSKEY, action: "x", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/fund/submit`]: submit,
     });
+    // As in the app: a new account becomes the page's wallet at once.
+    const Page = () => {
+      const [wallet, setWallet] = useState<WalletRecord | null>(null);
+      return <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={wallet} onWallet={(w) => (onWallet(w), setWallet(w))} />;
+    };
     render(
       <ModeProvider>
-        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} onWallet={onWallet} />
+        <Page />
       </ModeProvider>,
     );
     return calls;
@@ -231,12 +237,21 @@ describe("ClientCheckout: first-time client", () => {
     const calls = open(draft());
     const button = await screen.findByTestId("checkout-pay-new-passkey");
     expect(button.textContent).toBe("Pay with Face ID or Fingerprint");
+    // The app stores the new account while the payment still runs: the button and its step text must stay.
+    let noteAfterAccount: string | null = null;
+    vi.mocked(signChallenge).mockImplementationOnce(async () => {
+      await waitFor(() => expect(screen.getByTestId("new-passkey-note").textContent).toContain("ready"));
+      noteAfterAccount = screen.getByTestId("new-passkey-note").textContent;
+      expect(screen.queryByTestId("checkout-pay-wallet")).toBeNull();
+      return fakeSig();
+    });
     fireEvent.click(button);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
     expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", true);
     expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress });
     expect(onWallet).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
+    expect(noteAfterAccount).toBe("Your account is ready. Confirm the payment with your device.");
   });
 
   it("keeps the new account when the payment fails, and says what went wrong", async () => {
