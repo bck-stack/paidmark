@@ -103,7 +103,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 export const HELP = `waybill: live Stellar Testnet (Protocol 30) tools for Waybill
 
 Commands:
-  status                                  Ledger, Reflector fiat EUR/USD, USDC, XLM and RedStone prices, escrow stats
+  status                                  Ledger, Reflector fiat EUR/USD, USDC, XLM, Chainlink and RedStone prices, escrow stats
   quote --currency EUR --amount 250 --pay XLM
                                           Live waybill-fx-guard.quote_settlement simulation
   address <invoiceId>                     Derive and verify the CAP-84 W... deposit address
@@ -125,6 +125,7 @@ export async function cmdStatus(chain: Chain, d: Deployment, print: Print, json 
   print(`Stellar Testnet  protocol ${ledger.protocolVersion}  ledger ${ledger.sequence}`);
   print(`Reflector        EUR/USD ${formatUsdE7(health.eur_usd_e7)}  USDC ${formatUsdE7(health.usdc_usd_e7)}  XLM ${formatUsdE7(health.xlm_usd_e7)}`);
   if (health.secondary_xlm_usd_e7 !== undefined) {
+    print(`Chainlink        EUR/USD ${formatUsdE7(health.secondary_eur_usd_e7)}  (${health.eur_deviation_bps} bps apart${health.secondary_eur_fresh ? "" : ", not fresh: skipped"})`);
     print(`RedStone         XLM ${formatUsdE7(health.secondary_xlm_usd_e7)}  USDC ${formatUsdE7(health.secondary_usdc_usd_e7)}  (${health.diverged ? "DIVERGED" : `within ${health.max_deviation_bps} bps`})`);
   }
   print(`Oracle guard     ${health.stale ? "STALE" : "fresh"}  USDC peg ${health.usdc_depeg_healthy ? "healthy" : "DEPEGGED"}`);

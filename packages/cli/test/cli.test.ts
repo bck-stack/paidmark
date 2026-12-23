@@ -27,7 +27,7 @@ function stubChain(calls: string[] = []): Chain {
       let value: unknown;
       switch (method) {
         case "health":
-          value = { xlm_usd_e7: "1105854", usdc_usd_e7: "9999025", eur_usd_e7: "10694372", usdc_depeg_healthy: true, stale: false, secondary_xlm_usd_e7: "1105000", secondary_usdc_usd_e7: "9998000", diverged: false, max_deviation_bps: 200 };
+          value = { xlm_usd_e7: "1105854", usdc_usd_e7: "9999025", eur_usd_e7: "10694372", usdc_depeg_healthy: true, stale: false, secondary_eur_usd_e7: "10682000", secondary_eur_fresh: true, eur_deviation_bps: 11, secondary_xlm_usd_e7: "1105000", secondary_usdc_usd_e7: "9998000", diverged: false, max_deviation_bps: 200 };
           break;
         case "get_stats":
           value = { total_invoices: 3, funded_invoices: 3, completed_invoices: 1, direct_reconciliations: 1, next_invoice_id: "1004" };
@@ -112,8 +112,9 @@ describe("commands", () => {
     await cmdStatus(stubChain(calls), deployment, (l) => out.push(l));
     expect(out[0]).toContain("protocol 30");
     expect(out[1]).toContain("EUR/USD $1.0694");
+    expect(out[2]).toBe("Chainlink        EUR/USD $1.0682  (11 bps apart)");
     expect(out.join("\n")).toContain("RedStone         XLM $0.1105");
-    expect(out[4]).toContain("3 invoices");
+    expect(out[5]).toContain("3 invoices");
     expect(calls).toEqual([`${FX}.health`, `${ESCROW}.get_stats`]);
   });
 
