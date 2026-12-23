@@ -44,6 +44,11 @@ pub const MAX_PAGE: u32 = 50;
 /// The payer can dispute inside it; once it passes without a dispute anyone
 /// can release the milestone with `claim_milestone_after_review`.
 pub const REVIEW_WINDOW_SECS: u64 = 7 * 86_400;
+/// Arbiter deadline for a disputed milestone (14 days after the dispute).
+/// Until then a dispute blocks `refund_expired` and `cancel_invoice`; once it
+/// passes without `resolve_dispute`, the dispute lock lapses, so an absent
+/// arbiter can never trap escrow and the payer's refund exit opens again.
+pub const DISPUTE_TIMEOUT_SECS: u64 = 14 * 86_400;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -118,6 +123,8 @@ pub struct MilestoneReceipt {
 
 /// Review state of one milestone. `delivered_at == 0` means the contractor
 /// has not marked it delivered; `review_ends_at` is then 0 too.
+/// `disputed_at` and `dispute_timeout_at` are 0 unless the milestone is
+/// disputed; then `dispute_timeout_at == disputed_at + DISPUTE_TIMEOUT_SECS`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MilestoneReview {
@@ -126,6 +133,8 @@ pub struct MilestoneReview {
     pub delivered_at: u64,
     pub review_ends_at: u64,
     pub disputed: bool,
+    pub disputed_at: u64,
+    pub dispute_timeout_at: u64,
 }
 
 #[contracttype]
@@ -164,6 +173,8 @@ enum DataKey {
     MilestoneDeliveredAt(u64, u32),
     /// `(invoice id, milestone index)` -> `true` while disputed.
     MilestoneDisputed(u64, u32),
+    /// `(invoice id, milestone index)` -> ledger timestamp of the dispute.
+    MilestoneDisputedAt(u64, u32),
 }
 
 #[contractevent]
@@ -351,10 +362,27 @@ fn is_disputed(env: &Env, invoice_id: u64, index: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// Ledger timestamp of the dispute. A dispute without a recorded timestamp
+/// falls back to the delivery time, so the timeout always applies.
+fn disputed_at(env: &Env, invoice_id: u64, index: u32) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MilestoneDisputedAt(invoice_id, index))
+        .or_else(|| delivered_at(env, invoice_id, index))
+        .unwrap_or(0)
+}
+
 fn clear_review(env: &Env, invoice_id: u64, index: u32) {
     let store = env.storage().persistent();
     store.remove(&DataKey::MilestoneDeliveredAt(invoice_id, index));
     store.remove(&DataKey::MilestoneDisputed(invoice_id, index));
+    store.remove(&DataKey::MilestoneDisputedAt(invoice_id, index));
+}
+
+fn dispute_timeout_at(disputed: u64) -> Result<u64, WaybillError> {
+    disputed
+        .checked_add(DISPUTE_TIMEOUT_SECS)
+        .ok_or(WaybillError::MathOverflow)
 }
 
 fn review_ends_at(delivered: u64) -> Result<u64, WaybillError> {
@@ -381,13 +409,20 @@ fn check_open_milestone(invoice: &Invoice, index: u32) -> Result<(), WaybillErro
 /// Refunds may never take funds of a milestone the contractor has marked
 /// delivered: during review (`MilestonePendingReview`) or while disputed
 /// (`MilestoneDisputed`), the arbiter or the review window decides first.
+/// A dispute blocks only until `disputed_at + DISPUTE_TIMEOUT_SECS`: if the
+/// arbiter has not resolved it by then, the lock lapses and the payer can
+/// take the refund exit, so an absent arbiter can never trap escrow.
 fn check_no_pending_review(env: &Env, invoice: &Invoice) -> Result<(), WaybillError> {
+    let now = env.ledger().timestamp();
     for i in 0..invoice.milestones.len() {
         if invoice.released.get_unchecked(i) {
             continue;
         }
         if is_disputed(env, invoice.id, i) {
-            return Err(WaybillError::MilestoneDisputed);
+            if now < dispute_timeout_at(disputed_at(env, invoice.id, i))? {
+                return Err(WaybillError::MilestoneDisputed);
+            }
+            continue;
         }
         if delivered_at(env, invoice.id, i).is_some() {
             return Err(WaybillError::MilestonePendingReview);
@@ -930,7 +965,9 @@ impl Escrow {
     }
 
     /// Payer-only, inside the review window of a delivered milestone: stops
-    /// the automatic claim until the arbiter calls `resolve_dispute`.
+    /// the automatic claim until the arbiter calls `resolve_dispute`. The
+    /// dispute blocks refunds for at most `DISPUTE_TIMEOUT_SECS`; the
+    /// automatic claim stays blocked until the arbiter resolves it.
     pub fn dispute_milestone(
         env: Env,
         invoice_id: u64,
@@ -954,6 +991,11 @@ impl Escrow {
         let key = DataKey::MilestoneDisputed(invoice_id, milestone_index);
         env.storage().persistent().set(&key, &true);
         waybill_types::ttl::bump_persistent(&env, &key);
+        let at_key = DataKey::MilestoneDisputedAt(invoice_id, milestone_index);
+        env.storage()
+            .persistent()
+            .set(&at_key, &env.ledger().timestamp());
+        waybill_types::ttl::bump_persistent(&env, &at_key);
         MilestoneDisputeOpened {
             invoice_id,
             milestone_index,
@@ -1023,6 +1065,13 @@ impl Escrow {
         let mut out = Vec::new(&env);
         for i in 0..invoice.milestones.len() {
             let delivered = delivered_at(&env, invoice_id, i).unwrap_or(0);
+            let disputed = is_disputed(&env, invoice_id, i);
+            let (disputed_ts, timeout_ts) = if disputed {
+                let at = disputed_at(&env, invoice_id, i);
+                (at, dispute_timeout_at(at)?)
+            } else {
+                (0, 0)
+            };
             out.push_back(MilestoneReview {
                 milestone_index: i,
                 released: invoice.released.get_unchecked(i),
@@ -1032,7 +1081,9 @@ impl Escrow {
                 } else {
                     review_ends_at(delivered)?
                 },
-                disputed: is_disputed(&env, invoice_id, i),
+                disputed,
+                disputed_at: disputed_ts,
+                dispute_timeout_at: timeout_ts,
             });
         }
         Ok(out)
@@ -1041,7 +1092,8 @@ impl Escrow {
     /// Permissionless after expiry: returns all unreleased escrow to the
     /// payer and marks the invoice `Refunded`. Fails with
     /// `MilestonePendingReview` or `MilestoneDisputed` while a delivered
-    /// milestone is unreleased.
+    /// milestone is unreleased, except that a dispute the arbiter has not
+    /// resolved within `DISPUTE_TIMEOUT_SECS` no longer blocks it.
     pub fn refund_expired(env: Env, invoice_id: u64) -> Result<i128, WaybillError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         if env.ledger().timestamp() <= invoice.expiry_ts {

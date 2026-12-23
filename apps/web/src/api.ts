@@ -71,6 +71,10 @@ export interface MilestoneReview {
   delivered_at: string;
   review_ends_at: string;
   disputed: boolean;
+  /** Dispute time; "0" when not disputed. */
+  disputed_at?: string;
+  /** `disputed_at + 14 days`: after it an unresolved dispute no longer blocks `refund_expired`. "0" when not disputed. */
+  dispute_timeout_at?: string;
 }
 
 export interface PrepareInfo {
@@ -244,6 +248,47 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 /** In-flight limit for batch invoice reads. */
 export const INVOICE_READ_CONCURRENCY = 4;
 
+/**
+ * Per-invoice cancel codes (`POST /api/invoices/create` returns one, and
+ * `POST /api/invoices/:id/cancel` requires it). Kept in this browser only,
+ * keyed by invoice id, so only whoever created an invoice here sees its
+ * cancel button.
+ */
+const CANCEL_CODES_KEY = "waybill.cancelCodes";
+const CANCEL_CODE_RE = /^[0-9a-f]{32}$/;
+
+function readCancelCodes(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(CANCEL_CODES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Normalizes a pasted code; null unless it is 32 hex characters. */
+export function normalizeCancelCode(code: string): string | null {
+  const c = code.trim().toLowerCase();
+  return CANCEL_CODE_RE.test(c) ? c : null;
+}
+
+export function saveCancelCode(invoiceId: number | string, code: string): boolean {
+  const c = normalizeCancelCode(code);
+  if (!c) return false;
+  try {
+    window.localStorage.setItem(CANCEL_CODES_KEY, JSON.stringify({ ...readCancelCodes(), [String(invoiceId)]: c }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getCancelCode(invoiceId: number | string): string | null {
+  const c = readCancelCodes()[String(invoiceId)];
+  return typeof c === "string" && CANCEL_CODE_RE.test(c) ? c : null;
+}
+
 export const api = {
   state: () => call<AppState>("GET", "/api/state"),
   quote: (currency: string, amount: string, pay: string) =>
@@ -272,8 +317,16 @@ export const api = {
     call<RotatePasskeyResult>("POST", "/api/passkey/rotate", body),
   verifyPasskey: (body: { accountAddress: string; challengeHex32: string } & WebAuthnSigDataJson) =>
     call<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>("POST", "/api/passkey/verify", body),
-  createInvoice: (body: unknown) =>
-    call<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson }>("POST", "/api/invoices/create", body),
+  createInvoice: async (body: unknown) => {
+    const r = await call<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode?: string }>(
+      "POST",
+      "/api/invoices/create",
+      body,
+    );
+    // The API returns the per-invoice cancel code only here, so keep it in this browser.
+    if (r.cancelCode) saveCancelCode(r.invoiceId, r.cancelCode);
+    return r;
+  },
   fundDemo: (id: number) =>
     call<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>(
       "POST",
@@ -300,8 +353,10 @@ export const api = {
       `/api/invoices/${id}/refund`,
       { execute },
     ),
-  cancel: (id: number) =>
-    call<{ invoiceId: number; txHash: string; tx: TxInfo; refundedStroops: string; payer: string | null; status: "Refunded" }>("POST", `/api/invoices/${id}/cancel`),
+  cancel: (id: number, cancelCode: string) =>
+    call<{ invoiceId: number; txHash: string; tx: TxInfo; refundedStroops: string; payer: string | null; status: "Refunded" }>("POST", `/api/invoices/${id}/cancel`, {
+      cancelCode,
+    }),
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),

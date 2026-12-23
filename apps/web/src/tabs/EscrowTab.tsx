@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson } from "@waybill/sdk/browser";
-import { INVOICE_READ_CONCURRENCY, api, mapLimit, type AppState, type InvoiceDetail, type TxInfo } from "../api";
+import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type InvoiceDetail, type TxInfo } from "../api";
 import { PrintableReceipt } from "../components/PrintableReceipt";
-import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink } from "../components/ui";
+import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase } from "../components/ui";
 import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { cpu, currencyLabel, pct, usd } from "../format";
@@ -66,6 +66,9 @@ export function EscrowTab({
   const [refundNote, setRefundNote] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState<{ txHash: string; refundedStroops: string; payer: string | null } | null>(null);
+  const [pastedCode, setPastedCode] = useState("");
+  // Bumped when a pasted cancel code is saved, so the cancel button appears.
+  const [, setCodeTick] = useState(0);
 
   const load = useCallback(async (id: number) => {
     try {
@@ -185,16 +188,31 @@ export function EscrowTab({
   };
 
   // cancel_invoice needs the creator's signature; the API can only sign for
-  // invoices it created (its relayer channel is their creator).
-  const cancellable =
+  // invoices it created (its relayer channel is their creator), and only
+  // with the invoice's cancel code, which only the browser that created the
+  // invoice holds (or someone who pastes it below).
+  const openForCancel =
     !!inv && !!state?.apiCreator && inv.creator === state.apiCreator && (inv.status === "Draft" || inv.status === "Funded" || inv.status === "PartiallyReleased");
+  const cancelCode = inv && openForCancel ? getCancelCode(inv.id) : null;
+  const cancellable = openForCancel && !!cancelCode;
+
+  const applyPastedCode = () => {
+    if (!inv) return;
+    if (saveCancelCode(inv.id, pastedCode)) {
+      setPastedCode("");
+      setCodeTick((t) => t + 1);
+      setError(null);
+    } else {
+      setError("A cancel code is 32 hex characters (0-9, a-f).");
+    }
+  };
 
   const cancelInvoice = async () => {
-    if (!inv) return;
+    if (!inv || !cancelCode) return;
     setBusy("cancel");
     setError(null);
     try {
-      const r = await api.cancel(Number(inv.id));
+      const r = await api.cancel(Number(inv.id), cancelCode);
       setCancelled({ txHash: r.txHash, refundedStroops: r.refundedStroops, payer: r.payer });
       setConfirmCancel(false);
       await load(Number(inv.id));
@@ -356,6 +374,25 @@ export function EscrowTab({
                   const review = detail?.milestoneReview?.[idx];
                   const delivered = !!review && review.delivered_at !== "0" && !released;
                   const disputed = delivered && review.disputed;
+                  // Older escrows do not report the arbiter timeout ("0" or missing).
+                  const timeoutAt = Number(review?.dispute_timeout_at ?? 0);
+                  const disputeTimedOut = disputed && timeoutAt > 0 && nowSecs >= timeoutAt;
+                  const disputedOn = day(review?.disputed_at ?? "0");
+                  const timeoutOn = day(String(timeoutAt));
+                  let disputeText = "";
+                  if (disputed && !timeoutAt) {
+                    disputeText = plain
+                      ? "The client disputed this milestone. The escrow arbiter decides who gets it; refunds wait until then."
+                      : "dispute_milestone: claim and refund blocked (MilestoneDisputed #30) until the arbiter calls resolve_dispute.";
+                  } else if (disputeTimedOut) {
+                    disputeText = plain
+                      ? `The client disputed this milestone and the escrow arbiter did not decide by ${timeoutOn}. The dispute no longer blocks a refund: after the invoice expires, anyone can return the unpaid money to the client.`
+                      : `dispute_milestone at ${disputedOn}; arbiter timeout passed ${timeoutOn} (DISPUTE_TIMEOUT_SECS, 14 days). refund_expired is unblocked after expiry_ts; claim_milestone_after_review stays blocked until resolve_dispute.`;
+                  } else if (disputed) {
+                    disputeText = plain
+                      ? `The client disputed this milestone. The escrow arbiter decides who gets it by ${timeoutOn}. Refunds wait until then; if the arbiter has not decided by that date, the client can get the unpaid money back after the invoice expires.`
+                      : `dispute_milestone at ${disputedOn}: claim and refund blocked (MilestoneDisputed #30) until resolve_dispute, at most until ${timeoutOn} (14-day arbiter timeout). After that refund_expired is unblocked once expiry_ts has passed.`;
+                  }
                   const reviewOpen = delivered && !disputed && nowSecs < Number(review.review_ends_at);
                   const claimable = delivered && !disputed && nowSecs >= Number(review.review_ends_at);
                   const canDeliver = canRelease && !delivered && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
@@ -383,9 +420,7 @@ export function EscrowTab({
                         {delivered && (
                           <span className={`block text-[12px] ${disputed ? "text-brick" : "text-ink-soft"}`} data-testid={`review-${idx}`}>
                             {disputed
-                              ? plain
-                                ? "The client disputed this milestone. The escrow arbiter decides who gets it; refunds wait until then."
-                                : "dispute_milestone: claim and refund blocked (MilestoneDisputed #30) until the arbiter calls resolve_dispute."
+                              ? disputeText
                               : reviewOpen
                                 ? plain
                                   ? `Marked delivered by the contractor. The client can dispute until ${day(review.review_ends_at)}; after that it pays out to the contractor.`
@@ -519,6 +554,26 @@ export function EscrowTab({
                   </div>
                 )}
               </div>
+            )}
+            {openForCancel && !cancellable && !cancelled && (
+              <details className="border-t border-line px-5 py-3 text-[12px] text-ink-soft" data-testid="cancel-code-entry">
+                <summary className="cursor-pointer select-none">
+                  {plain ? "Created this invoice on another device? Enter its cancel code" : "Paste this invoice's cancelCode (from POST /api/invoices/create)"}
+                </summary>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <input
+                    className={`${inputBase} min-w-0 flex-1 font-mono`}
+                    value={pastedCode}
+                    maxLength={64}
+                    placeholder="32 hex characters"
+                    aria-label="Cancel code"
+                    onChange={(e) => setPastedCode(e.target.value)}
+                  />
+                  <Button variant="secondary" onClick={applyPastedCode} disabled={busy !== null || !pastedCode.trim()} testId="cancel-code-save">
+                    Use code
+                  </Button>
+                </div>
+              </details>
             )}
           </Card>
         )}

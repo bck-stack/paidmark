@@ -56,7 +56,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/:id/release/submit", description: "Submit the signed milestone release" },
   { method: "POST", path: "/api/invoices/:id/release", description: "Demo milestone release" },
   { method: "POST", path: "/api/invoices/:id/refund", description: "Simulate or execute refund_expired" },
-  { method: "POST", path: "/api/invoices/:id/cancel", description: "Creator-authorized cancel_invoice: refunds unreleased escrow to the payer" },
+  { method: "POST", path: "/api/invoices/:id/cancel", description: "Creator-authorized cancel_invoice: refunds unreleased escrow to the payer; needs the invoice's cancelCode from /api/invoices/create (403 InvalidCancelCode otherwise)" },
   { method: "POST", path: "/api/invoices/:id/reconcile", description: "Arbiter-signed reconcile of a plain SAC transfer to the invoice W... address, after its transfer event is verified (tx hash passed as tx_ref, usable once)" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/deliver/prepare", description: "Challenge for the lead contractor passkey: mark_milestone_delivered starts a 7-day review window" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/dispute/prepare", description: "Challenge for the payer passkey: dispute_milestone inside the review window" },

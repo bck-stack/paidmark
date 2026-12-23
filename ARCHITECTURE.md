@@ -112,11 +112,12 @@ Delivered --dispute_milestone (payer, inside window)--> Disputed
 Delivered --claim_milestone_after_review (anyone, after window)--> Released (0-dust split)
 Disputed --resolve_dispute(true) (arbiter)--> Released
 Disputed --resolve_dispute(false) (arbiter)--> Funded (flags cleared)
+Disputed --14 days without resolve_dispute (DISPUTE_TIMEOUT_SECS)--> refund_expired unblocked after expiry (claim stays blocked)
 any unreleased --release_milestone (payer)--> Released
 ```
 
-- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64` and `MilestoneDisputed(invoice_id, index) -> bool`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed }` per milestone.
-- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32).
+- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64`, `MilestoneDisputed(invoice_id, index) -> bool` and `MilestoneDisputedAt(invoice_id, index) -> u64`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed, disputed_at, dispute_timeout_at }` per milestone (`dispute_timeout_at = disputed_at + 14 days`, both 0 unless disputed).
+- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed and its 14-day arbiter timeout has not passed. After the timeout the dispute no longer blocks them, so an absent arbiter can never trap escrow. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32).
 - `claim_milestone_after_review` and `resolve_dispute(.., true)` share `release_inner` with `release_milestone`, so the 0-dust rules above hold for every release path. Any release clears the milestone's review keys.
 - API: `GET /api/invoices/:id` includes `milestoneReview`; `POST /api/invoices/:id/milestones/:idx/deliver/prepare` and `.../dispute/prepare` return a passkey challenge for the lead contractor or the payer, `POST /api/invoices/:id/milestones/submit` submits it, and `POST /api/invoices/:id/milestones/:idx/claim` relays the permissionless claim.
 
@@ -126,9 +127,14 @@ any unreleased --release_milestone (payer)--> Released
 2. For every invoice: `released_amount + refunded_amount <= funded_amount`, and after completion `released_amount == funded_amount`.
 3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token.
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
-5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review or disputed.
+5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or disputed less than 14 days ago.
 6. A direct-transfer `tx_ref` funds at most one invoice.
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
+8. No escrow is locked forever: without the API or the arbiter, every unreleased milestone can leave escrow through the permissionless `claim_milestone_after_review` (delivered, undisputed, after the 7-day window) or `refund_expired` (after expiry, and for a disputed milestone once its 14-day arbiter timeout has passed).
+
+## Cancel codes
+
+`cancel_invoice` is creator-authorized, and for invoices made through the API the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) relays `cancel_invoice` only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
 
 ## Storage and TTL
 

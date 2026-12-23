@@ -91,7 +91,8 @@ export const schemas = {
   milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
   submit: z.object({ requestId: z.string().uuid(), ...sigShape }),
-  refund: z.object({ execute: z.boolean().default(false) }),
+  refund: z.object({ execute: z.boolean().default(false), cancelCode: z.string().max(128).optional() }),
+  cancel: z.object({ cancelCode: z.string().max(128).optional() }),
   reconcile: z.object({
     mode: z.enum(["simulate-external", "already-sent"]),
     payer: address.optional(),
@@ -102,6 +103,17 @@ export const schemas = {
   }),
   webhookTest: z.object({ invoiceId: z.number().int().min(1).max(2 ** 32).default(1003) }),
 };
+
+/**
+ * Cheap pre-check before anything touches the chain: a cancel (or an
+ * executed refund) without a well-formed cancel code is rejected with 403
+ * `InvalidCancelCode`. The service then checks the HMAC itself.
+ */
+function requireCancelCodeShape(id: number, cancelCode: string | undefined): void {
+  if (!cancelCode || !/^[0-9a-fA-F]{32}$/.test(cancelCode.trim())) {
+    throw new HttpError(403, `cancel code missing or invalid for invoice ${id}`, "InvalidCancelCode");
+  }
+}
 
 /** Stale-while-revalidate cache for the live `GET /api/state` snapshot (15 s TTL). */
 export function createStateCache(service: Pick<ApiService, "state">): SwrCache<StateInfo> {
@@ -429,10 +441,11 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
-      const { execute } = schemas.refund.parse(req.body ?? {});
+      const { execute, cancelCode } = schemas.refund.parse(req.body ?? {});
       if (!execute) return service.refund(id, false);
+      requireCancelCodeShape(id, cancelCode);
       return mutate(
-        () => service.refund(id, true),
+        () => service.refund(id, true, cancelCode),
         (r) => {
           if (!r.executed) return;
           emit({
@@ -450,8 +463,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
+      const { cancelCode } = schemas.cancel.parse(req.body ?? {});
+      requireCancelCodeShape(id, cancelCode);
       return mutate(
-        () => service.cancel(id),
+        () => service.cancel(id, cancelCode),
         (r) =>
           emit({
             eventType: "invoice.refunded",

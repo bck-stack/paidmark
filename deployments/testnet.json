@@ -5,39 +5,39 @@
   "networkPassphrase": "Test SDF Network ; September 2015",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "horizonUrl": "https://horizon-testnet.stellar.org",
-  "deployedAt": "2026-12-22T23:16:06.162Z",
-  "deployedAtLedger": 6391506,
+  "deployedAt": "2026-12-23T00:15:11.873Z",
+  "deployedAtLedger": 6392219,
   "deployer": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
   "contracts": {
     "fxGuard": {
-      "contractId": "CAGBQJ4PVYASLLYALF4REVOEPXLORILVPPBRBU6LK3DMRLPMLFPYOI4D",
+      "contractId": "CDDRUCXMVFNF7MLNQOWSFT54JZNQUI4PVHWEMCBXP76DOHWT43SIEYVP",
       "wasmHash": "2cb96f2b62d62cd72e9880997d0c7ab71adc22983ffd08b1b158d0a2fe85e40b",
       "wasmBytes": 12658,
-      "uploadTx": "324829ef1852a5c5b68b9b2caaed69d304e49907176c781d88677674369f50ca",
-      "deployTx": "b4d0776333a05dccd075afea301a99c82390f5b24001cc1149e2d97f04889f1e",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CAGBQJ4PVYASLLYALF4REVOEPXLORILVPPBRBU6LK3DMRLPMLFPYOI4D"
+      "uploadTx": null,
+      "deployTx": "4259b064e8bdab9a4c928e379bd0eb5315bdbd6fc34cbc9d52e31aa4f72b8482",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDDRUCXMVFNF7MLNQOWSFT54JZNQUI4PVHWEMCBXP76DOHWT43SIEYVP"
     },
     "passkeyAccount": {
       "wasmHash": "428d41bedf13e79751a66bf338b05912026594a7afa490ee230b65b9162f1a9c",
       "wasmBytes": 13772,
-      "uploadTx": "9a6b36f97e61c05a5aac7b70e5455a0aab0fc1a812d4f5c649655e085cc5c92f",
+      "uploadTx": null,
       "note": "Deployed per user by waybill-account-factory"
     },
     "accountFactory": {
-      "contractId": "CDRJVQJXLOY7GXXNHPMIORNEOK3BOCWAOL4DQDVR55JQ3CH2F7CCS7BI",
+      "contractId": "CC7DAPMMEDT63IXJ22QFB5RTDOPM5RRIMUQWDXM3PJJHU5JSR254RVE3",
       "wasmHash": "a60ccf002cd9a5ab9b18b876fb358d3333dd7480ba5554677c57552411c5dbf2",
       "wasmBytes": 10215,
-      "uploadTx": "4ef0e245ede972298ff911e5565c28076199c406b8977478df73ffc8cf61bd85",
-      "deployTx": "43c554df5da8f9182be9462496a6e65cba894343fb0b7e4af4feda867769fe88",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDRJVQJXLOY7GXXNHPMIORNEOK3BOCWAOL4DQDVR55JQ3CH2F7CCS7BI"
+      "uploadTx": null,
+      "deployTx": "93e4630bd746d1d2cb8e8654bc584a26d100941b95081c016d569b6bb2be8174",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CC7DAPMMEDT63IXJ22QFB5RTDOPM5RRIMUQWDXM3PJJHU5JSR254RVE3"
     },
     "escrow": {
-      "contractId": "CDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY3DPS",
-      "wasmHash": "32ac8cc91b374a20b5578790d5434191adcfe6a1496efe2b6e86d90a7dd8eb81",
-      "wasmBytes": 36397,
-      "uploadTx": "8fa8728537b69edc65b0617b8c63299755ba83b1e25b39841b5f915d0c0ab54a",
-      "deployTx": "b0614a33c2c1197dea7846715b3f1493db51e8e5f6f8fbf4742184db0487ba5c",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY3DPS"
+      "contractId": "CCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHONEK",
+      "wasmHash": "0a04dc7fb2deb45ffa3c901e6477e3e5ba1c5cdb0ff5e96e808849d25e041852",
+      "wasmBytes": 37229,
+      "uploadTx": "ce1e73ff8ddd4c9a8af6e025b04cbd1bfb46af12c001e3f64b6b9a9b98bef9f8",
+      "deployTx": "1a60191d1d45424a2051a55ca500534978684cb5442b6bd7e7f47075a137db5d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHONEK"
     }
   },
   "references": {
@@ -53,38 +53,38 @@
   },
   "accounts": {
     "deployerAndFeeSponsor": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-    "relayer": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
-    "apiSponsor": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
-    "escrowArbiter": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
-    "demoPayerPasskeyAccount": "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
-    "contractorPasskeyAccount": "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG",
-    "taxVault": "GBUURBBKLX6NV5PJDBZNRE5FQ6QCAY2BHRQ7L6DLTGNI66BLHUTDBIIY",
-    "studioOps": "GDZSWFSLOTISCFTHNMY2U5OWEAL3FSUCXLOPZ6AXUFQNA5VV26GWNXFP",
-    "externalPayer": "GCFF22PELKOB7UGQKM4U73NBV3HZEPBSI53QCPYCWFFGK7CRGL33TIEO",
-    "recoveryDemoPasskeyAccount": "CBPKHTUHAXIHXNO4PZPCWD6JFN3PN5FPC5B23MDOYGVWLNAF42VRHCTQ"
+    "relayer": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+    "apiSponsor": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+    "escrowArbiter": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+    "demoPayerPasskeyAccount": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
+    "contractorPasskeyAccount": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD",
+    "taxVault": "GDAH7GG2DKEGLNWMJK2C3B6EWBYDKYDTCBZ6GK3EVHQFWBAPBACZJLJI",
+    "studioOps": "GBK6P4DIMCJWBFPINKK2L7LVIDOLZXGBHNTAETTOUTL5QZQXBPTBEZ5N",
+    "externalPayer": "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE",
+    "recoveryDemoPasskeyAccount": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P"
   },
   "invoices": [
     {
       "invoiceId": 1001,
       "reference": "Q4 Design Retainer",
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5ERS6",
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5FGVQ",
       "expectedStatus": "Completed"
     },
     {
       "invoiceId": 1002,
       "reference": "Brand Sprint (external wallet)",
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5JAB6",
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5IXGQ",
       "expectedStatus": "Funded"
     },
     {
       "invoiceId": 1003,
       "reference": "Website Rebuild Phase 2",
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5NQQ6",
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5MHXQ",
       "expectedStatus": "Funded"
     }
   ],
   "passkeyPreview": {
-    "account": "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
+    "account": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
     "verified": true,
     "cpuInstructions": 3754611
   },
@@ -92,24 +92,24 @@
     "rpId": "waybill.local",
     "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8",
     "pinnedAccounts": [
-      "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
-      "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG"
+      "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
+      "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD"
     ],
     "proofStep": 11,
-    "proofTx": "51186474003a42571c6758c5d2092dd8aab9bafa54785c5cc01145778a5490aa",
+    "proofTx": "b4b0f262814d3c5a4db2690416103587c3eb2d884b4b89aacb54d76d68609dcf",
     "wrongOriginRpId": "waybill-login.evil",
     "wrongOriginRejection": "RpIdMismatch",
     "accountSalt": "sha256(len(credential_id) || credential_id || public_key || rp_id_hash option || guardian option)"
   },
   "guardianRecovery": {
-    "account": "CBPKHTUHAXIHXNO4PZPCWD6JFN3PN5FPC5B23MDOYGVWLNAF42VRHCTQ",
-    "guardian": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
+    "account": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P",
+    "guardian": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
     "guardianRole": "API sponsor (WAYBILL_SPONSOR_SECRET)",
     "scope": "rotate_passkey only (contexts_are_recovery_only)",
     "proofStep": 14,
-    "proofTx": "dc69f1647fae7efd2e0e6a513135af7e5006a7caf92b78b6109c826fbecba6f0",
-    "oldCredentialIdHex": "fe687355f2afe085c1223e73e2372766",
-    "newCredentialIdHex": "f14af4bddbe1b6ce845652e00ab2c1df",
+    "proofTx": "617001ac46111095e18de6e5ab25ecdc27897f7d5958495b9a2107b17b0409b3",
+    "oldCredentialIdHex": "eff9db2eaca7ea6dcc8a7a4c482ca50b",
+    "newCredentialIdHex": "06ad70750d56a87ff283d94093073be2",
     "rotationCount": 1,
     "guardianPaymentRejection": "HostError: Error(Auth, InvalidAction)"
   },
@@ -120,287 +120,287 @@
     "milestones_released": 2,
     "next_invoice_id": "1004",
     "refunded_invoices": 0,
-    "total_funded_usd_e7": "802876850",
+    "total_funded_usd_e7": "802854300",
     "total_invoices": 3
   },
   "fxHealthAtDeploy": {
     "depeg_tolerance_bps": 200,
-    "eurc_usd_e7": "10711492",
-    "ledger_sequence": 6391541,
-    "ledger_timestamp": "1797981362",
+    "eurc_usd_e7": "10704724",
+    "ledger_sequence": 6392250,
+    "ledger_timestamp": "1797984907",
     "max_staleness_secs": "900",
-    "oldest_timestamp": "1797981300",
+    "oldest_timestamp": "1797984600",
     "stale": false,
     "usdc_depeg_healthy": true,
-    "usdc_usd_e7": "9997885",
-    "xlm_usd_e7": "1160221"
+    "usdc_usd_e7": "9997501",
+    "xlm_usd_e7": "1152103"
   },
   "proofs": [
     {
       "step": 1,
       "title": "waybill-fx-guard.quote_settlement: 25 EUR to XLM from live Reflector EURC and XLM prices",
-      "txHash": "797511be0d8012c9f6e4a7f919a54dac73ff7048feeb85de525a1c34f6c143cc",
-      "ledger": 6391524,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/797511be0d8012c9f6e4a7f919a54dac73ff7048feeb85de525a1c34f6c143cc",
-      "cpuInstructions": 3066608,
+      "txHash": "61aa6bce53a1cd9c32f42d2f31e16d5906f1d03fdddd8bbfc2084d09456e93ed",
+      "ledger": 6392233,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/61aa6bce53a1cd9c32f42d2f31e16d5906f1d03fdddd8bbfc2084d09456e93ed",
+      "cpuInstructions": 3067544,
       "checkAuthCpuInstructions": 0,
-      "resourceFeeStroops": 8522,
-      "feeChargedStroops": 3668,
+      "resourceFeeStroops": 8523,
+      "feeChargedStroops": 3669,
       "feeBumped": false,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
       "innerSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
       "passkeyAuthEntries": 0,
       "contract": "waybill-fx-guard",
       "quote": {
-        "fx_rate_e7": "91919490",
+        "fx_rate_e7": "92914643",
         "invoice_amount_e7": "250000000",
         "invoice_currency": "EURC",
-        "invoice_price_e7": "10701791",
-        "invoice_usd_e7": "267544775",
-        "ledger_sequence": 6391524,
-        "oracle_timestamp": "1797981000",
-        "pay_amount_stroops": "2297987258",
+        "invoice_price_e7": "10704724",
+        "invoice_usd_e7": "267618100",
+        "ledger_sequence": 6392233,
+        "oracle_timestamp": "1797984600",
+        "pay_amount_stroops": "2322866098",
         "pay_symbol": "XLM",
-        "pay_usd_e7": "1164257"
+        "pay_usd_e7": "1152103"
       },
-      "summary": "25 EUR = 229.7987258 XLM (EURC $1.0701, XLM $0.1164)"
+      "summary": "25 EUR = 232.2866098 XLM (EURC $1.0704, XLM $0.1152)"
     },
     {
       "step": 2,
       "title": "waybill-account-factory.deploy_passkey_account: demo payer passkey smart account pinned to RP ID waybill.local (sponsored fee bump)",
-      "txHash": "a5bc5cda2a22e4b0cded592dee0e2f5c25fc58ba7338403da22fe11133a6acbb",
-      "ledger": 6391525,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a5bc5cda2a22e4b0cded592dee0e2f5c25fc58ba7338403da22fe11133a6acbb",
+      "txHash": "151dbd1ed9b939994c747d281c58d0d6247f11c9312ba88258cda75e03286d1f",
+      "ledger": 6392234,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/151dbd1ed9b939994c747d281c58d0d6247f11c9312ba88258cda75e03286d1f",
       "cpuInstructions": 1623411,
       "checkAuthCpuInstructions": 0,
       "resourceFeeStroops": 86507,
       "feeChargedStroops": 72130,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 0,
       "contract": "waybill-account-factory",
-      "account": "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
-      "credentialIdHex": "213fda7dcd4e3dd4d900d294ba3b8ec4",
-      "publicKeyHex": "04581039d1164442a50d3ca7996b715f1c0735b964e12df3ceaa33b44b0417ca9ef820bc765e88cc838c6a8f0f92a5dbbe0e05bffe839cc5d81b34d3f277a7cc88",
+      "account": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
+      "credentialIdHex": "9541e099dc3f93f9fbd65b106bfe7dd2",
+      "publicKeyHex": "043be63df4cb4ed0e1e6c245b10c17a7513cad95a91412745488060cc3c56fb8bdd2fbdb495b1c26e600feeb8a1f4a4c23e5566c352f31ce109da3116ab5ae20b2",
       "rpId": "waybill.local",
       "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8"
     },
     {
       "step": 3,
       "title": "waybill-account-factory.deploy_passkey_account: contractor passkey smart account pinned to RP ID waybill.local (sponsored fee bump)",
-      "txHash": "2eae922934bb9a0759e19b71f9e6281209fe055452fd936043acf28a0d61667d",
-      "ledger": 6391526,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2eae922934bb9a0759e19b71f9e6281209fe055452fd936043acf28a0d61667d",
-      "cpuInstructions": 1623411,
+      "txHash": "99fd60fc21ff8af9ea761d512b13bf05426c777e9c7371e1681a3fe085ebe451",
+      "ledger": 6392235,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/99fd60fc21ff8af9ea761d512b13bf05426c777e9c7371e1681a3fe085ebe451",
+      "cpuInstructions": 1620759,
       "checkAuthCpuInstructions": 0,
-      "resourceFeeStroops": 86507,
-      "feeChargedStroops": 72130,
+      "resourceFeeStroops": 86506,
+      "feeChargedStroops": 72129,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 0,
       "contract": "waybill-account-factory",
-      "account": "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG",
-      "credentialIdHex": "1ba0befde79b528533bea48add02050d",
-      "publicKeyHex": "042c0f9a8c57c1e4effe031846b8de01603885ef9eb74c4766306fcefcf7cbb5bd3dd15dcadc4691daf45ce2db984b5f91986e8601ab1ecfcd7eb7174660238ff3",
+      "account": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD",
+      "credentialIdHex": "715c4296d72fb9aecb6de79ce7078a0b",
+      "publicKeyHex": "0451522f7c96b2e993dd7031a5209ab099f065253b1d85f598b7809793dc3ce48b12a26a7f834c4d19c0062d6026cc802e22bad89e8df412d925c32b50fc062d9b",
       "rpId": "waybill.local",
       "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8"
     },
     {
       "step": 4,
       "title": "waybill-escrow.create_invoice #1001: 25 EUR, milestones 50/50, split 80/15/5",
-      "txHash": "8736b4f1ffd8450a91c3bffa9e46cb31eedfc9a2d41617f7cb18bb32424b65ac",
-      "ledger": 6391528,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8736b4f1ffd8450a91c3bffa9e46cb31eedfc9a2d41617f7cb18bb32424b65ac",
-      "cpuInstructions": 4221435,
+      "txHash": "b69d3b534dc1cb2d214d898427d72afa5e43e4fc1969fad18313cdff3362ead0",
+      "ledger": 6392237,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b69d3b534dc1cb2d214d898427d72afa5e43e4fc1969fad18313cdff3362ead0",
+      "cpuInstructions": 4224500,
       "checkAuthCpuInstructions": 0,
-      "resourceFeeStroops": 192040,
-      "feeChargedStroops": 164159,
+      "resourceFeeStroops": 192041,
+      "feeChargedStroops": 164160,
       "feeBumped": false,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
       "innerSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
       "passkeyAuthEntries": 0,
       "contract": "waybill-escrow",
       "invoiceId": 1001,
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5ERS6"
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5FGVQ"
     },
     {
       "step": 5,
-      "title": "waybill-escrow.deposit_for_invoice #1001: XLM paid to CAP-84 address WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5ERS6 with no memo, passkey-signed, fee-bumped",
-      "txHash": "df7d0d8ce53a2be12780be94a4b662c81df9a6f0ffe09dc537c333b8ba880472",
-      "ledger": 6391529,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/df7d0d8ce53a2be12780be94a4b662c81df9a6f0ffe09dc537c333b8ba880472",
-      "cpuInstructions": 8683575,
-      "checkAuthCpuInstructions": 3287721,
-      "resourceFeeStroops": 160941,
-      "feeChargedStroops": 138294,
+      "title": "waybill-escrow.deposit_for_invoice #1001: XLM paid to CAP-84 address WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5FGVQ with no memo, passkey-signed, fee-bumped",
+      "txHash": "60172e2f09b3a66fea3810dc61981fc20650bb3688a0b5f1bf1c02c532918b35",
+      "ledger": 6392238,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/60172e2f09b3a66fea3810dc61981fc20650bb3688a0b5f1bf1c02c532918b35",
+      "cpuInstructions": 8678817,
+      "checkAuthCpuInstructions": 3284517,
+      "resourceFeeStroops": 160939,
+      "feeChargedStroops": 138292,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1001,
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5ERS6",
-      "amountStroops": "2297987258"
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5FGVQ",
+      "amountStroops": "2322866098"
     },
     {
       "step": 6,
       "title": "waybill-escrow.release_milestone #1001 milestone 0: WebAuthn secp256r1 __check_auth by passkey account, gasless FeeBumpTransaction",
-      "txHash": "d2d6275b355128cbcb5b1bb9da65ed0a7353e19ebd474e11d54f9b77990aea1b",
-      "ledger": 6391530,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d2d6275b355128cbcb5b1bb9da65ed0a7353e19ebd474e11d54f9b77990aea1b",
-      "cpuInstructions": 6066528,
-      "checkAuthCpuInstructions": 3249692,
-      "resourceFeeStroops": 240553,
-      "feeChargedStroops": 208470,
+      "txHash": "d26183aed45e1a23d73ee7c5bc261aff4648010d142d01e3be6add4b0790b1f7",
+      "ledger": 6392239,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d26183aed45e1a23d73ee7c5bc261aff4648010d142d01e3be6add4b0790b1f7",
+      "cpuInstructions": 6101383,
+      "checkAuthCpuInstructions": 3241750,
+      "resourceFeeStroops": 242040,
+      "feeChargedStroops": 209957,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1001,
-      "passkeyAccount": "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
+      "passkeyAccount": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
       "passkeyXlmSpentStroops": "0",
       "receipt": {
         "invoice_id": "1001",
         "label": "Delivery",
-        "locked_fx_rate_e7": "91919490",
+        "locked_fx_rate_e7": "92914643",
         "milestone_index": 0,
-        "payout_amount": "1148993629",
-        "payout_usd_e7": "133772387",
+        "payout_amount": "1161433049",
+        "payout_usd_e7": "133809050",
         "payouts": [
           {
-            "amount": "919194903",
+            "amount": "929146439",
             "bps": 8000,
-            "recipient": "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG"
+            "recipient": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD"
           },
           {
-            "amount": "172349044",
+            "amount": "174214957",
             "bps": 1500,
-            "recipient": "GBUURBBKLX6NV5PJDBZNRE5FQ6QCAY2BHRQ7L6DLTGNI66BLHUTDBIIY"
+            "recipient": "GDAH7GG2DKEGLNWMJK2C3B6EWBYDKYDTCBZ6GK3EVHQFWBAPBACZJLJI"
           },
           {
-            "amount": "57449682",
+            "amount": "58071653",
             "bps": 500,
-            "recipient": "GDZSWFSLOTISCFTHNMY2U5OWEAL3FSUCXLOPZ6AXUFQNA5VV26GWNXFP"
+            "recipient": "GBK6P4DIMCJWBFPINKK2L7LVIDOLZXGBHNTAETTOUTL5QZQXBPTBEZ5N"
           }
         ],
-        "released_at": "1797981307",
-        "released_ledger": 6391530
+        "released_at": "1797984852",
+        "released_ledger": 6392239
       }
     },
     {
       "step": 7,
       "title": "waybill-escrow.release_milestone #1001 milestone 1: invoice Completed, 3-way split with 0 stroop dust",
-      "txHash": "063db2e764cee76244a08b25d89a77218be9211271920cec83a6612d1acf2a3b",
-      "ledger": 6391531,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/063db2e764cee76244a08b25d89a77218be9211271920cec83a6612d1acf2a3b",
-      "cpuInstructions": 6204609,
-      "checkAuthCpuInstructions": 3249621,
-      "resourceFeeStroops": 117229,
-      "feeChargedStroops": 101277,
+      "txHash": "e8563b582a5c55ba1a1b1d2e26bac02527614970696af0ddd798c09d011845bc",
+      "ledger": 6392240,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e8563b582a5c55ba1a1b1d2e26bac02527614970696af0ddd798c09d011845bc",
+      "cpuInstructions": 6239783,
+      "checkAuthCpuInstructions": 3238930,
+      "resourceFeeStroops": 118715,
+      "feeChargedStroops": 102763,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1001,
       "status": "Completed",
-      "fundedStroops": "2297987258",
-      "paidOutStroops": "2297987258",
+      "fundedStroops": "2322866098",
+      "paidOutStroops": "2322866098",
       "receipt": {
         "invoice_id": "1001",
         "label": "Sign-off",
-        "locked_fx_rate_e7": "91919490",
+        "locked_fx_rate_e7": "92914643",
         "milestone_index": 1,
-        "payout_amount": "1148993629",
-        "payout_usd_e7": "133772387",
+        "payout_amount": "1161433049",
+        "payout_usd_e7": "133809050",
         "payouts": [
           {
-            "amount": "919194903",
+            "amount": "929146439",
             "bps": 8000,
-            "recipient": "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG"
+            "recipient": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD"
           },
           {
-            "amount": "172349044",
+            "amount": "174214957",
             "bps": 1500,
-            "recipient": "GBUURBBKLX6NV5PJDBZNRE5FQ6QCAY2BHRQ7L6DLTGNI66BLHUTDBIIY"
+            "recipient": "GDAH7GG2DKEGLNWMJK2C3B6EWBYDKYDTCBZ6GK3EVHQFWBAPBACZJLJI"
           },
           {
-            "amount": "57449682",
+            "amount": "58071653",
             "bps": 500,
-            "recipient": "GDZSWFSLOTISCFTHNMY2U5OWEAL3FSUCXLOPZ6AXUFQNA5VV26GWNXFP"
+            "recipient": "GBK6P4DIMCJWBFPINKK2L7LVIDOLZXGBHNTAETTOUTL5QZQXBPTBEZ5N"
           }
         ],
-        "released_at": "1797981312",
-        "released_ledger": 6391531
+        "released_at": "1797984857",
+        "released_ledger": 6392240
       }
     },
     {
       "step": 8,
-      "title": "Plain SAC token.transfer from an external wallet straight to WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5JAB6 (invoice #1002), no memo",
-      "txHash": "2bc85184159d8b80eb3b0f54284b5ccc496bcbccc2ac1d36f849c425ee9e6f11",
-      "ledger": 6391533,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/2bc85184159d8b80eb3b0f54284b5ccc496bcbccc2ac1d36f849c425ee9e6f11",
+      "title": "Plain SAC token.transfer from an external wallet straight to WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5IXGQ (invoice #1002), no memo",
+      "txHash": "fedcabfc77000693ef3b0618dd1ea945a7ef531802c4e37793ba5d8bb10071ef",
+      "ledger": 6392242,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fedcabfc77000693ef3b0618dd1ea945a7ef531802c4e37793ba5d8bb10071ef",
       "cpuInstructions": 274328,
       "checkAuthCpuInstructions": 0,
       "resourceFeeStroops": 11292,
       "feeChargedStroops": 6496,
       "feeBumped": false,
-      "feeSource": "GCFF22PELKOB7UGQKM4U73NBV3HZEPBSI53QCPYCWFFGK7CRGL33TIEO",
-      "innerSource": "GCFF22PELKOB7UGQKM4U73NBV3HZEPBSI53QCPYCWFFGK7CRGL33TIEO",
+      "feeSource": "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE",
+      "innerSource": "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE",
       "passkeyAuthEntries": 0,
       "contract": "native XLM SAC",
       "invoiceId": 1002,
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5JAB6",
-      "amountStroops": "2297987258"
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5IXGQ",
+      "amountStroops": "2322866098"
     },
     {
       "step": 9,
       "title": "waybill-escrow.reconcile_direct_muxed_deposit #1002: arbiter-signed memo-less reconciliation, tx_ref = Proof #8 tx hash (single use)",
-      "txHash": "b43b07105c09e542852c223ef120cbf7fc37e29d88626b2cdce605b904e2d70e",
-      "ledger": 6391534,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b43b07105c09e542852c223ef120cbf7fc37e29d88626b2cdce605b904e2d70e",
-      "cpuInstructions": 5681953,
+      "txHash": "4a00f0338f811f430b0716f03078beb9a1de394c80c316cf08c970507e0144ca",
+      "ledger": 6392243,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4a00f0338f811f430b0716f03078beb9a1de394c80c316cf08c970507e0144ca",
+      "cpuInstructions": 5686763,
       "checkAuthCpuInstructions": 0,
-      "resourceFeeStroops": 43978,
-      "feeChargedStroops": 36002,
+      "resourceFeeStroops": 43980,
+      "feeChargedStroops": 36004,
       "feeBumped": false,
-      "feeSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "feeSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 0,
       "contract": "waybill-escrow",
       "invoiceId": 1002,
       "fundingMethod": "DirectReconcile",
-      "arbiter": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
-      "txRef": "2bc85184159d8b80eb3b0f54284b5ccc496bcbccc2ac1d36f849c425ee9e6f11"
+      "arbiter": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "txRef": "fedcabfc77000693ef3b0618dd1ea945a7ef531802c4e37793ba5d8bb10071ef"
     },
     {
       "step": 10,
       "title": "waybill-escrow.deposit_for_invoice #1003: funded and left open for live release testing",
-      "txHash": "0c186f3982d9848d193b88f3a4a18456bf1f502b7f3a122acaf942dfbed3d7b2",
-      "ledger": 6391536,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0c186f3982d9848d193b88f3a4a18456bf1f502b7f3a122acaf942dfbed3d7b2",
-      "cpuInstructions": 8725747,
-      "checkAuthCpuInstructions": 3287566,
-      "resourceFeeStroops": 34609,
-      "feeChargedStroops": 28442,
+      "txHash": "dfd88475c330b8e884c154d863b698258ffa84c07acd793262de1b7699ecd6fd",
+      "ledger": 6392245,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/dfd88475c330b8e884c154d863b698258ffa84c07acd793262de1b7699ecd6fd",
+      "cpuInstructions": 8717568,
+      "checkAuthCpuInstructions": 3284363,
+      "resourceFeeStroops": 34607,
+      "feeChargedStroops": 28440,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1003,
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5NQQ6",
-      "amountStroops": "2308071480"
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5MHXQ",
+      "amountStroops": "2322866098"
     },
     {
       "step": 11,
       "title": "waybill-passkey-account.verify_assertion_preview on the RP-ID-pinned demo payer: assertion for waybill.local verified on-chain; the same key signing for waybill-login.evil is rejected with RpIdMismatch (#26)",
-      "txHash": "51186474003a42571c6758c5d2092dd8aab9bafa54785c5cc01145778a5490aa",
-      "ledger": 6391537,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/51186474003a42571c6758c5d2092dd8aab9bafa54785c5cc01145778a5490aa",
+      "txHash": "b4b0f262814d3c5a4db2690416103587c3eb2d884b4b89aacb54d76d68609dcf",
+      "ledger": 6392246,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b4b0f262814d3c5a4db2690416103587c3eb2d884b4b89aacb54d76d68609dcf",
       "cpuInstructions": 3754611,
       "checkAuthCpuInstructions": 0,
       "resourceFeeStroops": 8180,
@@ -410,7 +410,7 @@
       "innerSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
       "passkeyAuthEntries": 0,
       "contract": "waybill-passkey-account",
-      "account": "CB6RWXQPFUS67ZDQECWDJPGFNMZMUPOEW43PWOJCIINLM4F2CJTN7ARI",
+      "account": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
       "rpId": "waybill.local",
       "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8",
       "wrongOriginRpId": "waybill-login.evil",
@@ -418,271 +418,271 @@
     },
     {
       "step": 14,
-      "title": "waybill-passkey-account.rotate_passkey on CBPKHTUHAXIHXNO4PZPCWD6JFN3PN5FPC5B23MDOYGVWLNAF42VRHCTQ: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected",
-      "txHash": "dc69f1647fae7efd2e0e6a513135af7e5006a7caf92b78b6109c826fbecba6f0",
-      "ledger": 6391541,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/dc69f1647fae7efd2e0e6a513135af7e5006a7caf92b78b6109c826fbecba6f0",
+      "title": "waybill-passkey-account.rotate_passkey on CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected",
+      "txHash": "617001ac46111095e18de6e5ab25ecdc27897f7d5958495b9a2107b17b0409b3",
+      "ledger": 6392250,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/617001ac46111095e18de6e5ab25ecdc27897f7d5958495b9a2107b17b0409b3",
       "cpuInstructions": 2013696,
       "checkAuthCpuInstructions": 0,
       "resourceFeeStroops": 14973,
       "feeChargedStroops": 9946,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 0,
       "contract": "waybill-passkey-account",
-      "account": "CBPKHTUHAXIHXNO4PZPCWD6JFN3PN5FPC5B23MDOYGVWLNAF42VRHCTQ",
-      "guardian": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
+      "account": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P",
+      "guardian": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
       "credentialType": "addressWithDelegates",
-      "oldCredentialIdHex": "fe687355f2afe085c1223e73e2372766",
-      "newCredentialIdHex": "f14af4bddbe1b6ce845652e00ab2c1df",
-      "newPublicKeyHex": "0447765c0f55ef444d3c7f1b6f1084a3cc90211aa2bede0563f009280dd435092493a127001f1c657b1e3fe337b2bb8fb9197891c71b7cda3155487498e27441af",
+      "oldCredentialIdHex": "eff9db2eaca7ea6dcc8a7a4c482ca50b",
+      "newCredentialIdHex": "06ad70750d56a87ff283d94093073be2",
+      "newPublicKeyHex": "0411441cfdb4b86a328e18ef340b3b206cb0c23132924d11f1336fda05d4116f3c0100ee280b127622129f3efdc3b0e473f6048e407a530e201254a77875ac4665",
       "rotationCount": 1,
       "replacementVerifyCpuInstructions": 3757061,
       "guardianPaymentRejection": "HostError: Error(Auth, InvalidAction)"
     },
     {
       "step": 12,
-      "title": "waybill-escrow.deposit_for_invoice #1004: live Testnet USDC stablecoin (CBIEL...DAMA) paid for 2.50 EUR invoice to CAP-84 WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5SDH6, passkey-signed, fee-bumped",
-      "txHash": "f7341d30b64fa19af42876e1bd86dcbffee5d3cb435c9d9e1976ed4929938aa1",
-      "ledger": 6391546,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f7341d30b64fa19af42876e1bd86dcbffee5d3cb435c9d9e1976ed4929938aa1",
-      "cpuInstructions": 8705907,
-      "checkAuthCpuInstructions": 3288661,
+      "title": "waybill-escrow.deposit_for_invoice #1004: live Testnet USDC stablecoin (CBIEL...DAMA) paid for 2.50 EUR invoice to CAP-84 WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5TUAQ, passkey-signed, fee-bumped",
+      "txHash": "f9a3353003a0e557129c254605314c74e77b2e22a821998adb985be823cc1179",
+      "ledger": 6392255,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/f9a3353003a0e557129c254605314c74e77b2e22a821998adb985be823cc1179",
+      "cpuInstructions": 8712914,
+      "checkAuthCpuInstructions": 3288339,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1004,
       "settlementAsset": "USDC",
       "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-      "muxedAddress": "WDTPZMI4NASE6DBKMLO7ZUK2DJ3U4XQKKAONOMXUA5TGEGZ5SAEY2AAAAAAAAAAD5SDH6",
-      "amountStroops": "26784395"
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5TUAQ",
+      "amountStroops": "26761008"
     },
     {
       "step": 13,
       "title": "waybill-escrow.release_milestone #1004 final milestone: live USDC stablecoin invoice Completed, 80/20 split to passkey contractor + studio with 0 stroop dust",
-      "txHash": "805d7a7ed6c1374a3ee962af09f9ee82adc9ba7c467e81b52778f3c186e8ad35",
-      "ledger": 6391548,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/805d7a7ed6c1374a3ee962af09f9ee82adc9ba7c467e81b52778f3c186e8ad35",
-      "cpuInstructions": 6058669,
-      "checkAuthCpuInstructions": 3254617,
+      "txHash": "dc5ca1aa536627ea995181237dd9701c70685d8b757c85d06943e39a84feb111",
+      "ledger": 6392257,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/dc5ca1aa536627ea995181237dd9701c70685d8b757c85d06943e39a84feb111",
+      "cpuInstructions": 6114356,
+      "checkAuthCpuInstructions": 3258950,
       "feeBumped": true,
       "feeSource": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
-      "innerSource": "GBE6TB6W5NKFVCXUVVVTUTE4A27JVPEZUHY2M5YL65MRYBTQP5RQB6FA",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
       "passkeyAuthEntries": 1,
       "contract": "waybill-escrow",
       "invoiceId": 1004,
       "settlementAsset": "USDC",
       "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
       "status": "Completed",
-      "fundedStroops": "26784395",
-      "paidOutStroops": "26784395",
+      "fundedStroops": "26761008",
+      "paidOutStroops": "26761008",
       "receipt": {
         "invoice_id": "1004",
         "label": "Sign-off",
-        "locked_fx_rate_e7": "10713757",
+        "locked_fx_rate_e7": "10704403",
         "milestone_index": 1,
-        "payout_amount": "13392198",
-        "payout_usd_e7": "13389365",
+        "payout_amount": "13380504",
+        "payout_usd_e7": "13378506",
         "payouts": [
           {
-            "amount": "10713758",
+            "amount": "10704403",
             "bps": 8000,
-            "recipient": "CDCX76DOQCMLBQX5VOBAVIMPDGTGULGYHPNXWQVZBMAVY5N4P6OC23WG"
+            "recipient": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD"
           },
           {
-            "amount": "2678440",
+            "amount": "2676101",
             "bps": 2000,
             "recipient": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M"
           }
         ],
-        "released_at": "1797981397",
-        "released_ledger": 6391548
+        "released_at": "1797984942",
+        "released_ledger": 6392257
       }
     }
   ],
   "setupTransactions": [
     {
       "title": "Register XLM native SAC as escrow settlement token",
-      "txHash": "100dd0af91f0b5cf8b7cca9f6e1a470c0e3f8e93ddcbe2f74c4722f383291d7b",
-      "ledger": 6391522,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/100dd0af91f0b5cf8b7cca9f6e1a470c0e3f8e93ddcbe2f74c4722f383291d7b"
+      "txHash": "3ec50e0bc89ca69aa512ecaed62059da2e149d903cdf17f3d618e0afc07f8c18",
+      "ledger": 6392231,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/3ec50e0bc89ca69aa512ecaed62059da2e149d903cdf17f3d618e0afc07f8c18"
     },
     {
       "title": "Register Testnet USDC SAC as escrow settlement token",
-      "txHash": "7a0dda39b2424a8c6b0ef8dd56a080dc52f54b6948a929520238166788e3dbde",
-      "ledger": 6391523,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7a0dda39b2424a8c6b0ef8dd56a080dc52f54b6948a929520238166788e3dbde"
+      "txHash": "6af707f7265fa173906e529718e5eb4916fe8a6d396e964c8234383748bcf7bc",
+      "ledger": 6392232,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6af707f7265fa173906e529718e5eb4916fe8a6d396e964c8234383748bcf7bc"
     },
     {
       "title": "Fund demo payer passkey account with 700 Testnet XLM (settlement funds, not fees)",
-      "txHash": "6046319b2f93c6e757c5de71c1312944c34193bb109a89f365dc5cf21df42de2",
-      "ledger": 6391527,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/6046319b2f93c6e757c5de71c1312944c34193bb109a89f365dc5cf21df42de2"
+      "txHash": "a988e09ed3d57441f69ff9648cdd9cea49c3a58994fe8f31dc0b4b1a2b52da3b",
+      "ledger": 6392236,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a988e09ed3d57441f69ff9648cdd9cea49c3a58994fe8f31dc0b4b1a2b52da3b"
     },
     {
       "title": "waybill-escrow.create_invoice #1002 bound to external payer",
-      "txHash": "ff615ad48812ee3c6012f254b1e3bd4eab9ec85ab4454690e12ca9a0e6fe396d",
-      "ledger": 6391532,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ff615ad48812ee3c6012f254b1e3bd4eab9ec85ab4454690e12ca9a0e6fe396d",
+      "txHash": "468f423739f9d0220cc89b47c9bcc22370622e7bfad9a473a4902be2fbc5a6e7",
+      "ledger": 6392241,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/468f423739f9d0220cc89b47c9bcc22370622e7bfad9a473a4902be2fbc5a6e7",
       "invoiceId": 1002
     },
     {
       "title": "waybill-escrow.create_invoice #1003",
-      "txHash": "eadba58b10b48ed7b428b3dc28caf11061aadae4ebf951fdabfaf4287e8557fb",
-      "ledger": 6391535,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/eadba58b10b48ed7b428b3dc28caf11061aadae4ebf951fdabfaf4287e8557fb",
+      "txHash": "7121b772409364a9d33d95d17e08dd4108623d2387ffd9c3c47553b8f3cba133",
+      "ledger": 6392244,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/7121b772409364a9d33d95d17e08dd4108623d2387ffd9c3c47553b8f3cba133",
       "invoiceId": 1003
     },
     {
-      "title": "waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ",
-      "txHash": "61f6af15f9a73cc7826cc6cf9166db58943a3d98398004c96b9db89cb94d3aae",
-      "ledger": 6391538,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/61f6af15f9a73cc7826cc6cf9166db58943a3d98398004c96b9db89cb94d3aae",
-      "account": "CBPKHTUHAXIHXNO4PZPCWD6JFN3PN5FPC5B23MDOYGVWLNAF42VRHCTQ",
-      "guardian": "GDEOU26BWYBZGYEVMHOC23N7VEELM23VPBFWLIC7CXQVX5F4QWCAWWGJ"
+      "title": "waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "txHash": "4467cd493630564e6c8d1cceed76c602af6adc80b8d7fc8662e1f10452191e93",
+      "ledger": 6392247,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/4467cd493630564e6c8d1cceed76c602af6adc80b8d7fc8662e1f10452191e93",
+      "account": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P",
+      "guardian": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R"
     },
     {
       "title": "Fund the recovery demo account with 5 Testnet XLM",
-      "txHash": "28445b36fd56c5648bc989eae2a1d448af13d6d55200b1ddc20855478d58914a",
-      "ledger": 6391539,
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/28445b36fd56c5648bc989eae2a1d448af13d6d55200b1ddc20855478d58914a"
+      "txHash": "1bd7a1cf3f332145a7ebe8fb5a7ddc879d39db774f3fac7b5da0aa966176f623",
+      "ledger": 6392248,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1bd7a1cf3f332145a7ebe8fb5a7ddc879d39db774f3fac7b5da0aa966176f623"
     }
   ],
   "ttl": {
-    "extendedAt": "2026-12-22T23:17:12.781Z",
-    "ledger": 6391554,
+    "extendedAt": "2026-12-23T00:16:16.066Z",
+    "ledger": 6392263,
     "extendToLedgers": 700000,
     "secondsPerLedger": 5,
-    "rentPaidXlm": 26.6792966,
+    "rentPaidXlm": 13.3680339,
     "entries": [
       {
         "label": "waybill-fx-guard Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7091550,
-        "estimatedExpiry": "2027-02-01T11:30:12.778Z",
-        "txHash": "f8fe98a97b0c2c2b27d3ea9702484d0bbd8602c54370f2fc4fedbd2a163640dc"
+        "liveUntilLedger": 7092259,
+        "estimatedExpiry": "2027-02-01T12:29:16.063Z",
+        "txHash": "b595350c788a6143a3dd505c37520184221a275ab114fb2eaa6d7a0ad232bfcc"
       },
       {
         "label": "waybill-passkey-account Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7091551,
-        "estimatedExpiry": "2027-02-01T11:30:17.779Z",
-        "txHash": "0891681ed017b12580e1a1a72427d3e50bfb82c2f896464c7ecd27f7af4cd367"
+        "liveUntilLedger": 7092260,
+        "estimatedExpiry": "2027-02-01T12:29:21.064Z",
+        "txHash": "d8685669b701bbaa3a7c772429ca7bfaa2f7bfefa7261c6d3e6156b0eb31ee92"
       },
       {
         "label": "waybill-account-factory Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7091552,
-        "estimatedExpiry": "2027-02-01T11:30:22.779Z",
-        "txHash": "664aeeacb335c64d228fdf5d9f7f7b90481b570f70388a256f37349ff61dd033"
+        "liveUntilLedger": 7092261,
+        "estimatedExpiry": "2027-02-01T12:29:26.064Z",
+        "txHash": "65201a14c183088bc49c62aa2894c0dcc9812c1783eae8b6e6659fddefc549fc"
       },
       {
         "label": "waybill-escrow Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7091553,
-        "estimatedExpiry": "2027-02-01T11:30:27.779Z",
-        "txHash": "4c68f399c7552bb8a849095754f75c6d11848371e52bffe9baa2a1ea4ee653fe"
+        "liveUntilLedger": 7092262,
+        "estimatedExpiry": "2027-02-01T12:29:31.064Z",
+        "txHash": "184d66c287ffbe5145c08ac5dc5a06ca9159a7df2aacc7791ba2652e17101625"
       },
       {
         "label": "waybill-fx-guard instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "waybill-account-factory instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "waybill-escrow instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
-        "label": "passkey account CB6RWX...7ARI instance",
+        "label": "passkey account CCGWFF...5JRF instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
-        "label": "passkey account CDCX76...23WG instance",
+        "label": "passkey account CDFJT3...4JUD instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
-        "label": "passkey account CBPKHT...HCTQ instance",
+        "label": "passkey account CAJSB3...3F6P instance",
         "kind": "instance",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Invoice(1001)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Receipts(1001)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Invoice(1002)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Invoice(1003)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Invoice(1004)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Receipts(1004)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Tracked(XLM SAC)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       },
       {
         "label": "escrow Tracked(USDC SAC)",
         "kind": "data",
-        "liveUntilLedger": 7091554,
-        "estimatedExpiry": "2027-02-01T11:30:32.779Z",
-        "txHash": "10cb9ce6cea5d3d416d4dda4a41bb6f11c8f473311f1f9b7b362560831102336"
+        "liveUntilLedger": 7092263,
+        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
+        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
       }
     ]
   }

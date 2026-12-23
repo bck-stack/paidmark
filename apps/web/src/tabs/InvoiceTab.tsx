@@ -24,6 +24,8 @@ interface Created {
   invoiceId: number;
   muxedAddress: string;
   txHash: string;
+  /** Per-invoice cancel code, also saved in this browser (`waybill.cancelCodes`). */
+  cancelCode?: string;
   quote: FxQuoteJson;
   pay: string;
   currency: string;
@@ -374,6 +376,17 @@ function SingleInvoice({
                     <KV k="Amount due" v={`${fromE7(created.quote.pay_amount_stroops, 4)} ${created.pay}`} />
                     <KV k="Invoice" v={`${created.amount} ${created.currency}`} />
                     <KV k="Created in tx" v={<TxLink hash={created.txHash} />} />
+                    {created.cancelCode && (
+                      <KV
+                        k={plain ? "Cancel code (saved in this browser)" : "cancelCode (localStorage)"}
+                        v={
+                          <span className="inline-flex flex-wrap items-center gap-2" data-testid="cancel-code">
+                            <span className="num break-all font-mono text-[12px]">{created.cancelCode}</span>
+                            <CopyButton text={created.cancelCode} />
+                          </span>
+                        }
+                      />
+                    )}
                   </div>
                 </div>
               </div>

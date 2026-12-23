@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, scValToNative, scv, type Deployment, type xdr } from "@waybill/sdk";
-import { RECOVERY_CODE_HEX_LEN, recoveryCodeFor, verifyRecoveryCode } from "../src/guardian.js";
+import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
 import { LiveService } from "../src/service.js";
 import { parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
 import { HttpError } from "../src/types.js";
@@ -46,6 +46,34 @@ describe("guardian recovery codes", () => {
     expect(verifyRecoveryCode(seed, ACCOUNT, code.slice(0, -1))).toBe(false);
     expect(verifyRecoveryCode(seed, ACCOUNT, "")).toBe(false);
     expect(verifyRecoveryCode(seed, ACCOUNT, "0".repeat(32))).toBe(false);
+  });
+});
+
+describe("invoice cancel codes", () => {
+  const seed = Keypair.random().rawSecretKey();
+
+  it("are 32 hex characters of HMAC-SHA256(seed, domain || invoice id), unique per invoice and seed", async () => {
+    const { createHmac } = await import("node:crypto");
+    const a = deriveCancelCode(seed, 1010);
+    expect(a).toMatch(new RegExp(`^[0-9a-f]{${CANCEL_CODE_HEX_LEN}}$`));
+    expect(a).toBe(createHmac("sha256", seed).update("waybill-invoice-cancel-v1|1010").digest("hex").slice(0, 32));
+    expect(deriveCancelCode(seed, "1010")).toBe(a);
+    expect(deriveCancelCode(seed, 1011)).not.toBe(a);
+    expect(deriveCancelCode(Keypair.random().rawSecretKey(), 1010)).not.toBe(a);
+    // Domain-separated from guardian recovery codes.
+    expect(recoveryCodeFor(seed, "1010")).not.toBe(a);
+  });
+
+  it("verify accepts the right code (any case, trimmed) and rejects missing, short, foreign and other-invoice codes", () => {
+    const code = deriveCancelCode(seed, 1010);
+    expect(verifyCancelCode(seed, 1010, code)).toBe(true);
+    expect(verifyCancelCode(seed, 1010, ` ${code.toUpperCase()} `)).toBe(true);
+    expect(verifyCancelCode(seed, 1011, code)).toBe(false);
+    expect(verifyCancelCode(seed, 1010, code.slice(0, -1))).toBe(false);
+    expect(verifyCancelCode(seed, 1010, "")).toBe(false);
+    expect(verifyCancelCode(seed, 1010, undefined)).toBe(false);
+    expect(verifyCancelCode(seed, 1010, null)).toBe(false);
+    expect(verifyCancelCode(seed, 1010, "0".repeat(32))).toBe(false);
   });
 });
 
@@ -370,13 +398,63 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
 
   it("cancel_invoice only for open invoices this API created", async () => {
     const h = harness({ guardian: null });
+    const code = deriveCancelCode(h.channel.rawSecretKey(), 1010);
     h.s.readInvoice = async () => invoice({ creator: h.channel.publicKey(), status: "Funded", payer: ACCOUNT });
-    expect(await h.svc.cancel(1010)).toMatchObject({ invoiceId: 1010, status: "Refunded", refundedStroops: "891833334", payer: ACCOUNT });
+    expect(await h.svc.cancel(1010, code)).toMatchObject({ invoiceId: 1010, status: "Refunded", refundedStroops: "891833334", payer: ACCOUNT });
     expect(h.relayed.at(-1)?.method).toBe("cancel_invoice");
     h.s.readInvoice = async () => invoice({ creator: h.channel.publicKey(), status: "Completed" });
-    expect(await codeOf(h.svc.cancel(1010))).toBe("InvalidInvoiceState");
+    expect(await codeOf(h.svc.cancel(1010, code))).toBe("InvalidInvoiceState");
     h.s.readInvoice = async () => invoice({ creator: Keypair.random().publicKey(), status: "Funded" });
-    expect(await codeOf(h.svc.cancel(1010))).toBe("Unauthorized");
+    expect(await codeOf(h.svc.cancel(1010, code))).toBe("Unauthorized");
+  });
+
+  it("cancel_invoice needs the per-invoice HMAC cancel code: missing or wrong is 403 InvalidCancelCode, nothing relayed", async () => {
+    const h = harness({ guardian: null });
+    let reads = 0;
+    h.s.readInvoice = async () => {
+      reads++;
+      return invoice({ creator: h.channel.publicKey(), status: "Funded", payer: ACCOUNT });
+    };
+    const other = Keypair.random().rawSecretKey();
+    for (const bad of [undefined, "", "0".repeat(32), deriveCancelCode(h.channel.rawSecretKey(), 1011), deriveCancelCode(other, 1010), deriveCancelCode(h.sponsor.rawSecretKey(), 1010)]) {
+      expect(await codeOf(h.svc.cancel(1010, bad))).toBe("InvalidCancelCode");
+      expect(await codeOf(h.svc.refund(1010, true, bad))).toBe("InvalidCancelCode");
+    }
+    expect(reads).toBe(0);
+    expect(h.relayed).toHaveLength(0);
+    const r = await h.svc.refund(1010, true, deriveCancelCode(h.channel.rawSecretKey(), 1010).toUpperCase());
+    expect(r.executed).toMatchObject({ refundedStroops: "891833334" });
+    expect(h.relayed.map((x) => x.method)).toEqual(["cancel_invoice"]);
+  });
+
+  it("refund simulation (execute: false) needs no cancel code and relays nothing", async () => {
+    const h = harness({ guardian: null });
+    h.s.readInvoice = async () => invoice({ creator: h.channel.publicKey(), status: "Funded" });
+    const r = await h.svc.refund(1010, false);
+    expect(r.executed).toBeNull();
+    expect(h.relayed).toHaveLength(0);
+  });
+
+  it("showcase #1003 (created by the deployer) cannot be cancelled: no code is 403, and even a valid HMAC is 403 Unauthorized", async () => {
+    const h = harness({ guardian: null });
+    h.s.readInvoice = async () => invoice({ id: "1003", creator: Keypair.random().publicKey(), status: "Funded", payer: ACCOUNT });
+    expect(await codeOf(h.svc.cancel(1003, undefined))).toBe("InvalidCancelCode");
+    expect(await codeOf(h.svc.cancel(1003, deriveCancelCode(h.channel.rawSecretKey(), 1003)))).toBe("Unauthorized");
+    expect(h.relayed).toHaveLength(0);
+  });
+
+  it("createInvoice returns the invoice's cancel code (HMAC of the channel seed, distinct from recovery codes)", async () => {
+    const h = harness({ guardian: null });
+    const s = h.s;
+    const prevRelay = s.relay as (...a: unknown[]) => Promise<Record<string, unknown>>;
+    s.relay = async (...a: unknown[]) => ({ ...(await prevRelay(...a)), returnValue: 1012n });
+    s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
+    const c = await h.svc.createInvoice({ reference: "R", currency: "EUR", amount: "25", pay: "XLM", slippageBps: 150, expiryDays: 30, milestones: [{ label: "All", bps: 10_000 }], splits: [{ recipient: ACCOUNT, bps: 10_000 }] });
+    expect(c.invoiceId).toBe(1012);
+    expect(c.cancelCode).toBe(deriveCancelCode(h.channel.rawSecretKey(), 1012));
+    expect(c.cancelCode).toMatch(/^[0-9a-f]{32}$/);
+    expect(c.cancelCode).not.toBe(recoveryCodeFor(h.channel.rawSecretKey(), "1012"));
+    expect(c.cancelCode).not.toBe(deriveCancelCode(h.sponsor.rawSecretKey(), 1012));
   });
 });
 

@@ -90,13 +90,20 @@ export interface InvoiceDetail {
   milestoneReview: MilestoneReviewJson[] | null;
 }
 
-/** `waybill-escrow.get_milestone_review` entry. Timestamps are Unix seconds; 0 means not delivered. */
+/**
+ * `waybill-escrow.get_milestone_review` entry. Timestamps are Unix seconds;
+ * 0 means not delivered (`delivered_at`) or not disputed (`disputed_at`,
+ * `dispute_timeout_at`). After `dispute_timeout_at` an unresolved dispute no
+ * longer blocks `refund_expired`.
+ */
 export interface MilestoneReviewJson {
   milestone_index: number;
   released: boolean;
   delivered_at: string;
   review_ends_at: string;
   disputed: boolean;
+  disputed_at: string;
+  dispute_timeout_at: string;
 }
 
 /** Contractor (`deliver`) or payer (`dispute`) action that needs a passkey signature. */
@@ -340,14 +347,16 @@ export interface ApiService {
     rpId?: string;
     challengeHex32: string;
   } & WebAuthnSigDataJson): Promise<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>;
-  createInvoice(input: CreateInvoiceInput): Promise<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson }>;
+  createInvoice(input: CreateInvoiceInput): Promise<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode: string }>;
   fundDemo(id: number): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
   fundPrepare(id: number, payer: string): Promise<PrepareInfo>;
   releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo>;
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson): Promise<{ action: string; txHash: string; tx: TxInfo; result: unknown }>;
   releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
-  refund(id: number, execute: boolean): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
-  cancel(id: number): Promise<CancelResult>;
+  /** `execute: true` cancels via `cancel_invoice` and needs the invoice's `cancelCode`. */
+  refund(id: number, execute: boolean, cancelCode?: string): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
+  /** Needs the per-invoice `cancelCode` returned by `createInvoice` (403 `InvalidCancelCode` otherwise). */
+  cancel(id: number, cancelCode: string | undefined): Promise<CancelResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;

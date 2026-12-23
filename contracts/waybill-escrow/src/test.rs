@@ -17,7 +17,9 @@ use waybill_passkey_account::{PasskeyAccount, PasskeyAccountClient};
 use waybill_types::test_support::{price14, MockReflector, MockReflectorClient, SoftPasskey};
 use waybill_types::{MilestoneSpec, SplitRule, WaybillError};
 
-use crate::{Escrow, EscrowClient, FundingMethod, InvoiceStatus, REVIEW_WINDOW_SECS};
+use crate::{
+    Escrow, EscrowClient, FundingMethod, InvoiceStatus, DISPUTE_TIMEOUT_SECS, REVIEW_WINDOW_SECS,
+};
 
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
@@ -1071,6 +1073,99 @@ fn arbiter_rejecting_dispute_lets_payer_refund_after_expiry() {
     t.escrow.refund_expired(&id);
     assert_eq!(t.bal(&t.payer), start);
     assert_eq!(t.bal(&t.contractor), 0);
+}
+
+#[test]
+fn dispute_blocks_refund_before_arbiter_timeout_and_unlocks_after_14_days() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let funded = t.fund(id);
+
+    // Day 1: delivered. Day 2: the payer disputes. The arbiter then vanishes.
+    t.env.ledger().set_timestamp(NOW + DAY);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    let disputed_at = NOW + 2 * DAY;
+    t.env.ledger().set_timestamp(disputed_at);
+    t.escrow.dispute_milestone(&id, &0);
+    let timeout = disputed_at + DISPUTE_TIMEOUT_SECS;
+    assert_eq!(DISPUTE_TIMEOUT_SECS, 14 * DAY);
+
+    // Expiry (day 7) has passed, but the arbiter still has time to decide.
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(WaybillError::MilestoneDisputed))
+    );
+    t.env.ledger().set_timestamp(timeout - 1);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(WaybillError::MilestoneDisputed))
+    );
+    assert_eq!(
+        t.escrow.try_cancel_invoice(&id),
+        Err(Ok(WaybillError::MilestoneDisputed))
+    );
+
+    // 14 days after the dispute the lock lapses. The automatic claim stays
+    // blocked (only the arbiter can rule for the contractor) ...
+    t.env.ledger().set_timestamp(timeout);
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0),
+        Err(Ok(WaybillError::MilestoneDisputed))
+    );
+    // ... and anyone can trigger the payer's refund, with no auth at all.
+    t.env.set_auths(&[]);
+    let refunded = t.escrow.refund_expired(&id);
+    assert!(t.env.auths().is_empty());
+    assert_eq!(refunded, funded);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), 0);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Refunded);
+    assert_eq!(inv.refunded_amount, funded);
+}
+
+#[test]
+fn milestone_review_reports_dispute_timestamp_and_arbiter_timeout() {
+    let t = T::new();
+    let id = t.create(None);
+    t.fund(id);
+    let fresh = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!((fresh.disputed_at, fresh.dispute_timeout_at), (0, 0));
+
+    t.env.ledger().set_timestamp(NOW + DAY);
+    t.escrow.mark_milestone_delivered(&id, &0);
+    let delivered = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(delivered.delivered_at, NOW + DAY);
+    assert!(!delivered.disputed);
+    assert_eq!(
+        (delivered.disputed_at, delivered.dispute_timeout_at),
+        (0, 0)
+    );
+
+    t.env.ledger().set_timestamp(NOW + 3 * DAY);
+    t.escrow.dispute_milestone(&id, &0);
+    let review = t.escrow.get_milestone_review(&id);
+    let r0 = review.get_unchecked(0);
+    assert!(r0.disputed);
+    assert_eq!(r0.delivered_at, NOW + DAY);
+    assert_eq!(r0.review_ends_at, NOW + DAY + REVIEW_WINDOW_SECS);
+    assert_eq!(r0.disputed_at, NOW + 3 * DAY);
+    assert_eq!(r0.dispute_timeout_at, NOW + 3 * DAY + DISPUTE_TIMEOUT_SECS);
+    // The other milestone is untouched.
+    let r1 = review.get_unchecked(1);
+    assert!(!r1.disputed);
+    assert_eq!((r1.disputed_at, r1.dispute_timeout_at), (0, 0));
+
+    // Resolving clears the dispute timestamps with the other review flags.
+    t.escrow.resolve_dispute(&id, &0, &false);
+    let cleared = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(!cleared.disputed);
+    assert_eq!(cleared.delivered_at, 0);
+    assert_eq!((cleared.disputed_at, cleared.dispute_timeout_at), (0, 0));
 }
 
 #[test]

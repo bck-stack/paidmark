@@ -221,7 +221,7 @@ describe("GET /api/state and /api/invoices caching", () => {
     ["fund submit", "/api/invoices/1003/fund/submit", { requestId, ...sig }],
     ["release submit", "/api/invoices/1003/release/submit", { requestId, ...sig }],
     ["release", "/api/invoices/1003/release", { milestoneIndex: 0 }],
-    ["refund", "/api/invoices/1003/refund", { execute: true }],
+    ["refund", "/api/invoices/1003/refund", { execute: true, cancelCode: "c0".repeat(16) }],
     ["reconcile", "/api/invoices/1003/reconcile", { mode: "already-sent" }],
     ["passkey deploy", "/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64) }],
   ])("POST %s invalidates the cache", async (_name, path, body) => {

@@ -64,7 +64,7 @@ import {
   type WebAuthnSigDataJson,
   type xdr,
 } from "@waybill/sdk";
-import { recoveryCodeFor, verifyRecoveryCode } from "./guardian.js";
+import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { findInvoiceTransfers } from "./transfers.js";
 import { amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
@@ -602,6 +602,8 @@ export class LiveService implements ApiService {
             delivered_at: String(r.delivered_at),
             review_ends_at: String(r.review_ends_at),
             disputed: Boolean(r.disputed),
+            disputed_at: String(r.disputed_at ?? "0"),
+            dispute_timeout_at: String(r.dispute_timeout_at ?? "0"),
           }))
         : null;
     } catch {
@@ -819,6 +821,8 @@ export class LiveService implements ApiService {
       txHash: r.hash,
       tx: txInfo(r),
       quote: await this.liveQuote(invoiceId),
+      // Only ever returned here, to the caller that created the invoice.
+      cancelCode: deriveCancelCode(this.channel.rawSecretKey(), invoiceId),
     };
   }
 
@@ -1123,7 +1127,8 @@ export class LiveService implements ApiService {
       lockedRate: after.locked_fx_rate_e7,
     };
   }
-  async refund(id: number, execute: boolean) {
+  async refund(id: number, execute: boolean, cancelCode?: string) {
+    if (execute) this.requireCancelCode(id, cancelCode);
     await this.readInvoice(id);
     let simulated: { ok: boolean; result: string };
     try {
@@ -1133,16 +1138,25 @@ export class LiveService implements ApiService {
       simulated = { ok: false, result: `refund_expired rejected: ${contractErrorName(e)}` };
     }
     if (!execute) return { simulated, executed: null };
-    const c = await this.cancel(id);
+    const c = await this.cancel(id, cancelCode);
     return { simulated, executed: { txHash: c.txHash, tx: c.tx, refundedStroops: c.refundedStroops } };
+  }
+
+  /** 403 `InvalidCancelCode` unless `cancelCode` is this invoice's HMAC cancel code. */
+  private requireCancelCode(id: number, cancelCode: string | undefined): void {
+    if (!verifyCancelCode(this.channel.rawSecretKey(), id, cancelCode)) {
+      throw new HttpError(403, `cancel code missing or invalid for invoice ${id}`, "InvalidCancelCode");
+    }
   }
 
   /**
    * Creator-authorized `cancel_invoice`: any Draft, Funded or
-   * PartiallyReleased invoice created through this API. Unreleased escrow
-   * goes back to the bound payer and the invoice becomes Refunded.
+   * PartiallyReleased invoice created through this API, and only with the
+   * invoice's cancel code (returned once by `createInvoice`). Unreleased
+   * escrow goes back to the bound payer and the invoice becomes Refunded.
    */
-  async cancel(id: number): Promise<CancelResult> {
+  async cancel(id: number, cancelCode: string | undefined): Promise<CancelResult> {
+    this.requireCancelCode(id, cancelCode);
     const inv = await this.readInvoice(id);
     if (inv.status === "Completed" || inv.status === "Refunded") {
       throw new HttpError(409, `invoice ${id} is ${inv.status}; only open invoices can be cancelled`, "InvalidInvoiceState");

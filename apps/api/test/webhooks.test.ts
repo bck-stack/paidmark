@@ -232,7 +232,7 @@ describe("webhook routes", () => {
     const before = (await events()).count;
     await postJson(base, "/api/invoices/1003/refund", { execute: false });
     expect((await events()).count).toBe(before);
-    await postJson(base, "/api/invoices/1003/refund", { execute: true });
+    await postJson(base, "/api/invoices/1003/refund", { execute: true, cancelCode: "c0".repeat(16) });
     const e = await latest();
     expect(e).toMatchObject({ eventType: "invoice.refunded", invoiceId: 1003 });
     expect(JSON.parse(e.payloadJson).data.refundedAmount).toBe("10");

@@ -41,6 +41,8 @@ const sig = {
 };
 
 const calls: { name: string; args: unknown[] }[] = [];
+/** The cancel code the stub service accepts (the real one is an HMAC of the channel seed). */
+const CANCEL_OK = "c0".repeat(16);
 
 const receiptFixture = canonicalReceipt(
   {
@@ -131,7 +133,7 @@ const stub: ApiService = {
     }
     return { verified: true, cpuInstructions: 3_700_000, method: "m", contractId: C };
   }),
-  createInvoice: rec("createInvoice", { invoiceId: 1006, muxedAddress: "W", txHash: tx.txHash, tx, quote: {} as never }),
+  createInvoice: rec("createInvoice", { invoiceId: 1006, muxedAddress: "W", txHash: tx.txHash, tx, quote: {} as never, cancelCode: CANCEL_OK }),
   fundDemo: rec("fundDemo", (id) => {
     // Shapes the Stellar RPC and Horizon clients throw as plain objects.
     if (id === 1501) throw { code: -32603, message: "rpc internal error" };
@@ -147,11 +149,13 @@ const stub: ApiService = {
     throw new WaybillContractError("HostError: Error(Contract, #19)");
   }),
   refund: rec("refund", { simulated: { ok: false, result: "InvoiceNotExpired" }, executed: null }),
-  cancel: rec("cancel", (id) => {
+  cancel: rec("cancel", (id, cancelCode) => {
+    if (cancelCode !== CANCEL_OK) throw new HttpError(403, `cancel code missing or invalid for invoice ${id}`, "InvalidCancelCode");
     if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed; only open invoices can be cancelled", "InvalidInvoiceState");
     if (id === 1002) throw new HttpError(403, "invoice 1002 was created by G...; only its creator can cancel it", "Unauthorized");
     return { invoiceId: id as number, txHash: tx.txHash, tx, refundedStroops: "891833334", payer: C, status: "Refunded" as const };
-  }),  reconcile: rec("reconcile", (id, input) => {
+  }),
+  reconcile: rec("reconcile", (id, input) => {
     if (id === 1001) throw new HttpError(409, "invoice 1001 is Completed, not Draft", "InvalidInvoiceState");
     if (id === 1004) throw new WaybillContractError("HostError: Error(Contract, #22)");
     if (id === 1005) throw new HttpError(409, "the escrow arbiter is not this API's sponsor", "ArbiterNotManaged");
@@ -407,21 +411,49 @@ describe("CAP-71 guardian recovery endpoints", () => {
 });
 
 describe("cancel endpoint", () => {
-  it("POST /api/invoices/:id/cancel calls cancel_invoice through the service", async () => {
-    const r = await post("/api/invoices/1003/cancel");
+  it("POST /api/invoices/:id/cancel calls cancel_invoice through the service with the cancel code", async () => {
+    const r = await post("/api/invoices/1003/cancel", { cancelCode: CANCEL_OK });
     expect(r.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "cancel", args: [1003] });
+    expect(calls.at(-1)).toEqual({ name: "cancel", args: [1003, CANCEL_OK] });
     expect(await r.json()).toMatchObject({ invoiceId: 1003, status: "Refunded", refundedStroops: "891833334" });
   });
 
+  it("POST /api/invoices/:id/cancel without a cancel code is 403 InvalidCancelCode and never reaches the service", async () => {
+    for (const body of [undefined, {}, { cancelCode: "" }, { cancelCode: "short" }, { cancelCode: "zz".repeat(16) }]) {
+      const before = calls.length;
+      const r = await post("/api/invoices/1003/cancel", body);
+      expect(r.status).toBe(403);
+      expect((await r.json()).code).toBe("InvalidCancelCode");
+      expect(calls.slice(before).some((c) => c.name === "cancel")).toBe(false);
+    }
+  });
+
+  it("POST /api/invoices/:id/cancel with a wrong cancel code is 403 InvalidCancelCode (showcase #1003)", async () => {
+    const r = await post("/api/invoices/1003/cancel", { cancelCode: "ab".repeat(16) });
+    expect(r.status).toBe(403);
+    expect((await r.json()).code).toBe("InvalidCancelCode");
+  });
+
   it("POST /api/invoices/:id/cancel maps closed invoices (409), foreign creators (403) and bad ids (400)", async () => {
-    const done = await post("/api/invoices/1001/cancel");
+    const done = await post("/api/invoices/1001/cancel", { cancelCode: CANCEL_OK });
     expect(done.status).toBe(409);
     expect((await done.json()).code).toBe("InvalidInvoiceState");
-    const foreign = await post("/api/invoices/1002/cancel");
+    const foreign = await post("/api/invoices/1002/cancel", { cancelCode: CANCEL_OK });
     expect(foreign.status).toBe(403);
     expect((await foreign.json()).code).toBe("Unauthorized");
-    expect((await post("/api/invoices/abc/cancel")).status).toBe(400);
+    expect((await post("/api/invoices/abc/cancel", { cancelCode: CANCEL_OK })).status).toBe(400);
+  });
+
+  it("POST /api/invoices/:id/refund needs the cancel code only with execute: true", async () => {
+    expect((await post("/api/invoices/1003/refund", { execute: false })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "refund", args: [1003, false] });
+    const before = calls.length;
+    const r = await post("/api/invoices/1003/refund", { execute: true });
+    expect(r.status).toBe(403);
+    expect((await r.json()).code).toBe("InvalidCancelCode");
+    expect(calls.length).toBe(before);
+    expect((await post("/api/invoices/1003/refund", { execute: true, cancelCode: CANCEL_OK })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "refund", args: [1003, true, CANCEL_OK] });
   });
 });
 describe("invoice endpoints", () => {
@@ -436,10 +468,11 @@ describe("invoice endpoints", () => {
     ],
   };
 
-  it("POST /api/invoices/create applies defaults", async () => {
+  it("POST /api/invoices/create applies defaults and returns the cancel code once", async () => {
     const r = await post("/api/invoices/create", invoice);
     expect(r.status).toBe(200);
     expect(calls.at(-1)?.args[0]).toMatchObject({ slippageBps: 150, expiryDays: 30 });
+    expect((await r.json()).cancelCode).toBe(CANCEL_OK);
   });
 
   it("POST /api/invoices/create validates slippage, currency, addresses and sizes", async () => {
