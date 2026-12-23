@@ -30,6 +30,7 @@ import {
   xdr,
   type AnchorToml,
   type Sep24Info,
+  type Sep24Transaction,
   type WebAuthnSigData,
 } from "@waybill/sdk";
 import { HttpError } from "./types.js";
@@ -299,6 +300,17 @@ export class TestAnchor {
     }
     const token = res.status === 200 && typeof json.token === "string" ? json.token : null;
     return { account, status: res.status, accepted: token !== null, token, anchorError: token ? null : (json.error ?? text.slice(0, 400)) };
+  }
+
+  /** Current state of one SEP-24 transaction of the signed-in account. */
+  async transaction(token: string, id: string): Promise<Sep24Transaction> {
+    const toml = await this.toml();
+    if (!toml.transferServerSep24) throw new HttpError(502, `${this.domain} has no TRANSFER_SERVER_SEP0024`, "AnchorNoSep24");
+    const r = await this.get(`${toml.transferServerSep24}/transaction?id=${encodeURIComponent(id)}`, { authorization: `Bearer ${token}` });
+    if (r.status !== 200) throw new HttpError(r.status === 404 ? 404 : 502, `${this.domain} answered HTTP ${r.status}: ${r.body.slice(0, 300)}`, "AnchorTransactionFailed");
+    const tx = (JSON.parse(r.body) as { transaction?: Sep24Transaction }).transaction;
+    if (!tx?.id || !tx.status) throw new HttpError(502, `${this.domain} returned no transaction`, "AnchorTransactionFailed");
+    return tx;
   }
 
   /** Starts a SEP-24 interactive deposit or withdrawal with a SEP-45 JWT. */

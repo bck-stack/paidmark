@@ -58,6 +58,7 @@ import {
   signWithSoftwarePasskey,
   toE7,
   validateBps,
+  withdrawalTransfer,
   type Deployment,
   type EscrowStatsJson,
   type FxHealthJson,
@@ -70,7 +71,9 @@ import {
   type PasskeyAuthSigner,
   type PendingInvocation,
   type SoftwarePasskey,
+  type Sep24Transaction,
   type WebAuthnSigDataJson,
+  type WithdrawalTransfer,
   type xdr,
 } from "@waybill/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
@@ -154,7 +157,7 @@ interface InvoiceTxs {
 type Log = (msg: string) => void;
 
 interface Pending {
-  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote";
+  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote" | "cashout";
   invoiceId: number;
   /** Address whose passkey must sign the payload. */
   signer: string;
@@ -1095,7 +1098,7 @@ export class LiveService implements ApiService {
    * Takes a pending seller action out of the map. A request id prepared for
    * another action or invoice is refused (409) and stays usable.
    */
-  private takePending(prepareId: string, action: "create" | "cancel" | "requote", invoiceId?: number): Pending {
+  private takePending(prepareId: string, action: "create" | "cancel" | "requote" | "cashout", invoiceId?: number): Pending {
     this.purgePending();
     const p = this.pending.get(prepareId);
     if (!p) throw new HttpError(404, "unknown or expired prepare id", "RequestExpired");
@@ -1243,12 +1246,13 @@ export class LiveService implements ApiService {
     args: xdr.ScVal[],
     amount?: bigint,
     label?: string,
+    contractId: string = this.escrowId(),
   ): Promise<PrepareInfo> {
     this.purgePending();
     let invocation: PendingInvocation;
     try {
       invocation = await this.chain.prepareInvoke(
-        { source: this.channel, feeBump: this.sponsor, contractId: this.escrowId(), method, args },
+        { source: this.channel, feeBump: this.sponsor, contractId, method, args },
         signer,
       );
     } catch (e) {
@@ -1559,6 +1563,39 @@ export class LiveService implements ApiService {
 
   anchorInteractive(input: { kind: "deposit" | "withdraw"; token: string; account: string; assetCode: string; amount?: string }) {
     return this.anchor.interactive(input.kind, input.token, input.account, input.assetCode, input.amount);
+  }
+
+  anchorTransaction(token: string, id: string): Promise<Sep24Transaction> {
+    return this.anchor.transaction(token, id);
+  }
+
+  /**
+   * Cash out, step 1: the USDC transfer the anchor waits for, for the passkey
+   * to sign. Destination, amount and memo id come from the anchor's own answer
+   * to the signed-in account, never from the request.
+   */
+  async anchorCashoutPrepare(input: { token: string; id: string; account: string }): Promise<PrepareInfo & WithdrawalTransfer> {
+    const tx = await this.anchor.transaction(input.token, input.id);
+    let t: WithdrawalTransfer;
+    try {
+      t = withdrawalTransfer(tx, input.account, `USDC:${TESTNET_USDC_ISSUER}`);
+    } catch (e) {
+      throw new HttpError(409, errorMessage(e), "WithdrawalNotReady");
+    }
+    const amount = BigInt(t.amountStroops);
+    if ((await this.chain.tokenBalance(this.d.references.usdcSac, input.account)) < amount) {
+      throw new HttpError(409, `this account holds less than the ${tx.amount_in} USDC the anchor asks for`, "InsufficientFunds");
+    }
+    const args = [scv.address(input.account), scv.muxedAccount(t.anchorAccount, t.memoId), scv.i128(amount)];
+    const p = await this.prepare("cashout", 0, input.account, "transfer", args, amount, `USDC transfer to ${this.anchor.domain}`, this.d.references.usdcSac);
+    return { ...p, ...t };
+  }
+
+  /** Cash out, step 2: submits the passkey-signed transfer, fee-bumped. */
+  async anchorCashoutSubmit(requestId: string, sigJson: WebAuthnSigDataJson): Promise<{ txHash: string; tx: TxInfo }> {
+    const p = this.takePending(requestId, "cashout");
+    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    return { txHash: r.hash, tx: txInfo(r) };
   }
 
   /* ---------------- Circle CCTP (domain 27) ---------------- */

@@ -104,4 +104,29 @@ describe("SDF Test Anchor card", () => {
     expect(token).toMatchObject({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32) });
     expect(typeof token.signatureHex64).toBe("string");
   });
+
+  it("sends the USDC the anchor waits for with one passkey tap and follows it to the end", async () => {
+    let status = "pending_user_transfer_start";
+    const calls = mockFetch({
+      "GET /api/anchor/info": () => ({ domain: "testanchor.stellar.org", toml: {}, sep24: null, sep24Error: null }),
+      "POST /api/anchor/sep45/challenge": () => ({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32), serverSignatureValid: true }),
+      "POST /api/anchor/sep45/token": () => ({ account: MY_PASSKEY, status: 200, accepted: true, token: "x.e30.y", anchorError: null }),
+      "POST /api/anchor/sep24/interactive": () => ({ kind: "withdraw", status: 200, url: "https://testanchor.stellar.org/form", id: "7", anchorError: null }),
+      "POST /api/anchor/sep24/transaction": () => ({ id: "7", kind: "withdrawal", status, amount_in: "1", amount_out: "0.9", amount_out_asset: "iso4217:USD" }),
+      "POST /api/anchor/cashout/prepare": () => ({ requestId: "r1", challengeHex32: "22".repeat(32), amountStroops: "10000000" }),
+      "POST /api/anchor/cashout/submit": () => {
+        status = "completed";
+        return { txHash: "cd".repeat(32), tx: {} };
+      },
+    });
+    wrap(<AnchorCard wallet={makeWallet()} />);
+    fireEvent.click(await screen.findByTestId("anchor-signin"));
+    fireEvent.click(await screen.findByTestId("anchor-withdraw"));
+    expect((await screen.findByTestId("anchor-transfer")).textContent).toContain("1 USDC out, 0.9 USD to the bank account");
+    fireEvent.click(screen.getByTestId("anchor-send"));
+    await waitFor(() => expect(screen.queryByTestId("anchor-send")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("anchor-status").textContent).toContain("completed"), { timeout: 6000 });
+    expect(calls.find((c) => c.path === "/api/anchor/cashout/prepare")!.body).toEqual({ token: "x.e30.y", id: "7", account: MY_PASSKEY });
+    expect(calls.find((c) => c.path === "/api/anchor/cashout/submit")!.body).toMatchObject({ requestId: "r1" });
+  }, 10_000);
 });

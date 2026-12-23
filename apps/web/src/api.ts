@@ -8,6 +8,7 @@ import type {
   InvoiceJson,
   MilestoneReceiptJson,
   ReflectorSnapshot,
+  Sep24Transaction,
   WebAuthnSigDataJson,
 } from "@waybill/sdk/browser";
 import { errorMessage } from "@waybill/sdk/browser";
@@ -482,6 +483,10 @@ export const api = {
   anchorChallenge: (account: string) => call<Sep45Challenge>("POST", "/api/anchor/sep45/challenge", { account }),
   anchorToken: (body: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32: string } & WebAuthnSigDataJson) =>
     call<{ account: string; status: number; accepted: boolean; token: string | null; anchorError: string | null }>("POST", "/api/anchor/sep45/token", body),
+  anchorTransaction: (token: string, id: string) => call<Sep24Transaction>("POST", "/api/anchor/sep24/transaction", { token, id }),
+  anchorCashoutPrepare: (body: { token: string; id: string; account: string }) =>
+    call<{ requestId: string; challengeHex32: string; amountStroops: string }>("POST", "/api/anchor/cashout/prepare", body),
+  anchorCashoutSubmit: (body: { requestId: string } & WebAuthnSigDataJson) => call<{ txHash: string; tx: TxInfo }>("POST", "/api/anchor/cashout/submit", body),
   anchorInteractive: (body: { kind: "deposit" | "withdraw"; token: string; account: string; amount?: string }) =>
     call<{ kind: string; status: number; url: string | null; id: string | null; anchorError: string | null }>("POST", "/api/anchor/sep24/interactive", { ...body, assetCode: "USDC" }),
   cctpConfig: () => call<CctpConfig>("GET", "/api/cctp/config"),

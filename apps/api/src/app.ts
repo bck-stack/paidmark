@@ -119,6 +119,10 @@ export const schemas = {
     assetCode: z.enum(["USDC"]).default("USDC"),
     amount: z.string().regex(/^\d{1,6}(\.\d{1,7})?$/).optional(),
   }),
+  anchorTransaction: z.object({
+    token: z.string().min(16).max(4096).regex(/^[A-Za-z0-9._-]+$/, "must be a JWT"),
+    id: z.string().uuid(),
+  }),
   cctpDomain: z.coerce.number().int().min(0).max(100),
   cctpTxHash: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/, "must be a 32-byte hex transaction hash"),
   cctpReceive: z.object({
@@ -653,6 +657,28 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       return service.anchorInteractive(schemas.anchorInteractive.parse(req.body ?? {}));
+    }),
+  );
+  // POST because the anchor token is a credential and must stay out of URLs; it changes nothing.
+  app.post(
+    "/api/anchor/sep24/transaction",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const { token, id } = schemas.anchorTransaction.parse(req.body ?? {});
+      return service.anchorTransaction(token, id);
+    }),
+  );
+  app.post(
+    "/api/anchor/cashout/prepare",
+    writes,
+    wrap(async (req) => service.anchorCashoutPrepare(schemas.anchorTransaction.merge(schemas.anchorChallenge).parse(req.body ?? {}))),
+  );
+  app.post(
+    "/api/anchor/cashout/submit",
+    writes,
+    wrap(async (req) => {
+      const b = schemas.submit.parse(req.body);
+      return mutate(() => service.anchorCashoutSubmit(b.requestId, b));
     }),
   );
 

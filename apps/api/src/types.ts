@@ -9,7 +9,9 @@ import type {
   InvoiceJson,
   MilestoneReceiptJson,
   ReflectorSnapshot,
+  Sep24Transaction,
   WebAuthnSigDataJson,
+  WithdrawalTransfer,
 } from "@waybill/sdk";
 import type { AnchorInfo, Sep24InteractiveResult, Sep45Challenge, Sep45TokenResult } from "./anchor.js";
 
@@ -528,6 +530,9 @@ export interface ApiService {
   anchorInfo(): Promise<AnchorInfo>;
   anchorChallenge(account: string): Promise<Sep45Challenge>;
   anchorToken(input: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32?: string } & WebAuthnSigDataJson): Promise<Sep45TokenResult>;
+  anchorTransaction(token: string, id: string): Promise<Sep24Transaction>;
+  anchorCashoutPrepare(input: { token: string; id: string; account: string }): Promise<PrepareInfo & WithdrawalTransfer>;
+  anchorCashoutSubmit(requestId: string, sig: WebAuthnSigDataJson): Promise<{ txHash: string; tx: TxInfo }>;
   anchorInteractive(input: { kind: "deposit" | "withdraw"; token: string; account: string; assetCode: string; amount?: string }): Promise<Sep24InteractiveResult>;
   cctpConfig(): Promise<CctpConfigInfo>;
   cctpAttestation(sourceDomain: number, txHash: string): Promise<CctpAttestationInfo>;

@@ -62,6 +62,54 @@ export function sep24AssetLimits(info: Sep24Info, assetCode: string): { deposit:
   return { deposit: info.deposit?.[assetCode] ?? null, withdraw: info.withdraw?.[assetCode] ?? null };
 }
 
+/** One SEP-24 transaction as the anchor reports it. */
+export interface Sep24Transaction {
+  id: string;
+  kind: string;
+  status: string;
+  message?: string;
+  amount_in?: string;
+  amount_in_asset?: string;
+  amount_out?: string;
+  amount_out_asset?: string;
+  from?: string;
+  to?: string;
+  withdraw_anchor_account?: string;
+  withdraw_memo?: string;
+  withdraw_memo_type?: string;
+  stellar_transaction_id?: string;
+}
+
+/** SEP-24 statuses after which nothing changes any more. */
+export const SEP24_FINAL_STATUSES = ["completed", "refunded", "expired", "error", "no_market", "too_small", "too_large"];
+
+/** The USDC transfer that completes a SEP-24 withdrawal. */
+export interface WithdrawalTransfer {
+  /** Anchor account that collects the USDC. */
+  anchorAccount: string;
+  /** Memo id of this withdrawal, carried inside the muxed destination address. */
+  memoId: string;
+  amountStroops: string;
+}
+
+/**
+ * Reads the transfer a withdrawal waits for. Throws unless the anchor asks
+ * `account` for `asset` right now and identifies the payment by a memo id: a
+ * contract account sends no classic memo, so the id has to fit an `M...` address.
+ */
+export function withdrawalTransfer(tx: Sep24Transaction, account: string, asset: string): WithdrawalTransfer {
+  if (tx.kind !== "withdrawal") throw new Error(`transaction ${tx.id} is a ${tx.kind}, not a withdrawal`);
+  if (tx.status !== "pending_user_transfer_start") throw new Error(`the anchor is not waiting for a transfer (status ${tx.status})`);
+  if (tx.from !== undefined && tx.from !== account) throw new Error(`this withdrawal belongs to ${tx.from}`);
+  if (tx.amount_in_asset !== `stellar:${asset}`) throw new Error(`the anchor asks for ${tx.amount_in_asset ?? "an unknown asset"}, not ${asset}`);
+  if (!tx.withdraw_anchor_account || !/^G[A-Z2-7]{55}$/.test(tx.withdraw_anchor_account)) throw new Error("the anchor named no G... account to pay");
+  if (tx.withdraw_memo_type !== "id" || !/^\d{1,20}$/.test(tx.withdraw_memo ?? "")) throw new Error("the anchor did not give a memo id");
+  const m = /^(\d{1,9})(?:\.(\d{1,7}))?$/.exec(tx.amount_in ?? "");
+  const amount = m ? BigInt(m[1]!) * 10_000_000n + BigInt((m[2] ?? "").padEnd(7, "0")) : 0n;
+  if (amount <= 0n) throw new Error(`invalid amount ${tx.amount_in}`);
+  return { anchorAccount: tx.withdraw_anchor_account, memoId: tx.withdraw_memo!, amountStroops: amount.toString() };
+}
+
 /** Claims of a JWT payload, without verifying it (display only). */
 export function decodeJwtClaims(token: string): Record<string, unknown> | null {
   const part = token.split(".")[1];

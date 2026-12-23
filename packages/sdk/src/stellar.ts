@@ -17,6 +17,7 @@
  */
 import {
   Account,
+  MuxedAccount,
   Address,
   Keypair,
   Operation,
@@ -106,6 +107,8 @@ export const scv = {
   string: (v: string): xdr.ScVal => nativeToScVal(v, { type: "string" }),
   bytes: (v: Uint8Array): xdr.ScVal => nativeToScVal(v, { type: "bytes" }),
   address: (v: string): xdr.ScVal => new Address(v).toScVal(),
+  /** `M...` form of a classic account: the id reaches the receiver as `to_muxed_id` in the transfer event. */
+  muxedAccount: (account: string, id: string): xdr.ScVal => new Address(new MuxedAccount(new Account(account, "0"), id).accountId()).toScVal(),
   void: (): xdr.ScVal => xdr.ScVal.scvVoid(),
   option: (v: xdr.ScVal | null | undefined): xdr.ScVal => v ?? xdr.ScVal.scvVoid(),
   vec: (items: xdr.ScVal[]): xdr.ScVal => xdr.ScVal.scvVec(items),

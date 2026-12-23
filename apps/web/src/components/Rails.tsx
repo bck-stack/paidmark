@@ -10,6 +10,8 @@ import {
   sigDataToJson,
   splitAmount,
   waybillEmbedSnippet,
+  SEP24_FINAL_STATUSES,
+  type Sep24Transaction,
 } from "@waybill/sdk/browser";
 import { api, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
 import { useMode } from "../mode";
@@ -112,7 +114,7 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
   const [token, setToken] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [link, setLink] = useState<{ kind: string; url: string } | null>(null);
+  const [link, setLink] = useState<{ kind: "deposit" | "withdraw"; url: string; id: string } | null>(null);
 
   useEffect(() => {
     api.anchorInfo().then(setInfo, (e) => setError(errText(e)));
@@ -142,8 +144,8 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
     setError(null);
     try {
       const r = await api.anchorInteractive({ kind, token, account });
-      if (!r.url) throw new Error(`anchor answered HTTP ${r.status}: ${r.anchorError ?? "no URL"}`);
-      setLink({ kind, url: r.url });
+      if (!r.url || !r.id) throw new Error(`anchor answered HTTP ${r.status}: ${r.anchorError ?? "no URL"}`);
+      setLink({ kind, url: r.url, id: r.id });
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -197,9 +199,80 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
             </a>
           </p>
         )}
+        {link && token && wallet && <AnchorTransfer key={link.id} id={link.id} kind={link.kind} token={token} wallet={wallet} />}
         <ErrorNote error={error} />
       </div>
     </Card>
+  );
+}
+
+const ANCHOR_STATUS: Record<string, string> = {
+  incomplete: "Fill in the anchor's form in the other tab.",
+  pending_user_transfer_start: "The anchor is waiting for your USDC.",
+  pending_user_transfer_complete: "The anchor received your USDC.",
+  pending_anchor: "The anchor is processing the transfer.",
+  pending_stellar: "The transfer is on its way on Stellar.",
+  pending_external: "The bank transfer is on its way.",
+  completed: "Done. The anchor completed the transfer.",
+};
+
+/** Follows one SEP-24 transfer to its end; a withdrawal's USDC leaves with one passkey tap. */
+function AnchorTransfer({ id, kind, token, wallet }: { id: string; kind: "deposit" | "withdraw"; token: string; wallet: WalletRecord }) {
+  const [tx, setTx] = useState<Sep24Transaction | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const final = !!tx && SEP24_FINAL_STATUSES.includes(tx.status);
+
+  useEffect(() => {
+    if (final) return;
+    let live = true;
+    const load = () => api.anchorTransaction(token, id).then((t) => live && setTx(t), () => undefined);
+    void load();
+    const t = setInterval(() => void load(), 4000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [token, id, final]);
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await api.anchorCashoutPrepare({ token, id, account: wallet.meta.accountAddress });
+      const sig = await signChallenge(wallet, hexToBytes(p.challengeHex32));
+      setSent((await api.anchorCashoutSubmit({ requestId: p.requestId, ...sigDataToJson(sig) })).txHash);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!tx) return null;
+  const currency = tx.amount_out_asset?.split(":")[1] ?? "";
+  return (
+    <div className="space-y-2 rounded-lg border border-line bg-paper p-3" data-testid="anchor-transfer" aria-live="polite">
+      <p className={tx.status === "completed" ? "font-semibold text-forest" : "text-ink"} data-testid="anchor-status">
+        {ANCHOR_STATUS[tx.status] ?? tx.message ?? tx.status}
+      </p>
+      {tx.amount_in && tx.amount_out && (
+        <p className="num text-ink-soft">
+          {kind === "withdraw" ? `${Number(tx.amount_in)} USDC out, ${Number(tx.amount_out)} ${currency} to the bank account` : `${Number(tx.amount_out)} USDC to your account`}
+        </p>
+      )}
+      {kind === "withdraw" && tx.status === "pending_user_transfer_start" && !sent && (
+        <Button variant="forest" onClick={() => void send()} busy={busy} testId="anchor-send">
+          Send {Number(tx.amount_in)} USDC with my Passkey (0 XLM fee)
+        </Button>
+      )}
+      {(sent ?? tx.stellar_transaction_id) && (
+        <p>
+          USDC transfer: <TxLink hash={(sent ?? tx.stellar_transaction_id)!} />
+        </p>
+      )}
+      <ErrorNote error={error} />
+    </div>
   );
 }
 
