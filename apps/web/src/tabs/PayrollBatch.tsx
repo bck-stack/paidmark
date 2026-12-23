@@ -273,7 +273,6 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
                   <p className="mono text-[11px] break-anywhere">{r.muxedAddress}</p>
                   <div className="flex flex-wrap items-center gap-2">
                     <PayLinkButtons invoiceId={r.invoiceId} link={r.payLink} />
-                    <CopyButton text={r.muxedAddress} label="Copy W..." />
                     <TxLink hash={r.txHash} />
                   </div>
                 </li>

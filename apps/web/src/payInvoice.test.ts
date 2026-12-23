@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { payInvoiceWithPasskey } from "./payInvoice";
+import { payInvoice } from "./payInvoice";
 import { mockFetch } from "./test/fetchMock";
 import * as wallet from "./wallet";
 
@@ -22,21 +22,23 @@ function setup(failures: string[]) {
   return { sign, calls };
 }
 
-describe("payInvoiceWithPasskey", () => {
+describe("payInvoice", () => {
   it("asks for one more signature when the price moved while signing", async () => {
     const { sign, calls } = setup(["AmountTooLow"]);
-    expect((await payInvoiceWithPasskey(7, record)).txHash).toBe("ab");
+    const again = vi.fn();
+    expect((await payInvoice(7, record.meta.accountAddress, record, again)).txHash).toBe("ab");
+    expect(again).toHaveBeenCalledTimes(1);
     expect(sign).toHaveBeenCalledTimes(2);
     expect(calls.map((c) => c.path.split("/").at(-1))).toEqual(["prepare", "submit", "prepare", "submit"]);
   });
 
   it("does not repeat any other failure, and never asks a third time", async () => {
     const other = setup(["SlippageExceeded"]);
-    await expect(payInvoiceWithPasskey(7, record)).rejects.toThrow("SlippageExceeded");
+    await expect(payInvoice(7, record.meta.accountAddress, record)).rejects.toThrow("SlippageExceeded");
     expect(other.sign).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
     const twice = setup(["AmountTooLow", "AmountTooLow"]);
-    await expect(payInvoiceWithPasskey(7, record)).rejects.toThrow("AmountTooLow");
+    await expect(payInvoice(7, record.meta.accountAddress, record)).rejects.toThrow("AmountTooLow");
     expect(twice.sign).toHaveBeenCalledTimes(2);
   });
 });

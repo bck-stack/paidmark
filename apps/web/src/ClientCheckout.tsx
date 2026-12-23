@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   fromE7,
-  hexToBytes,
   plainE7,
-  sigDataToJson,
   slippageBps,
   splitAmount,
   type FxQuoteJson,
@@ -12,7 +10,8 @@ import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { CctpPanel } from "./components/Rails";
-import { payInvoiceWithPasskey } from "./payInvoice";
+import { createPasskeyAccount } from "./passkeyAccount";
+import { payInvoice } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -22,8 +21,9 @@ import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
 import { cpu, currencyLabel, pct, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
-import { ownKeyDescription, releaseLabel, releaseSignerOf } from "./signer";
-import { signChallenge, type WalletRecord } from "./wallet";
+import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "./signer";
+import { connectStellarWallet } from "./stellarWallet";
+import { isBrowserPasskeyAvailable, type WalletRecord } from "./wallet";
 
 const STATUS_TONE = {
   Draft: "ochre",
@@ -39,7 +39,17 @@ type MarketQuote = FxQuoteJson & { cpuInstructions: number };
  * Stripe-style client checkout for one invoice (`/?invoice=<id>`): no studio
  * tabs, just what the paying client needs to pay, approve and get a receipt.
  */
-export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number; state: AppState | null; wallet: WalletRecord | null }) {
+export function ClientCheckout({
+  invoiceId,
+  state,
+  wallet,
+  onWallet,
+}: {
+  invoiceId: number;
+  state: AppState | null;
+  wallet: WalletRecord | null;
+  onWallet: (w: WalletRecord) => void;
+}) {
   const { mode } = useMode();
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [market, setMarket] = useState<MarketQuote | null>(null);
@@ -49,6 +59,9 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
   const [payMode, setPayMode] = useState<"passkey" | "external">("passkey");
   const [lastDeposit, setLastDeposit] = useState<LockedDeposit | null>(null);
+  const [biometric, setBiometric] = useState<boolean | null>(null);
+  const [step, setStep] = useState<string | null>(null);
+  const [signAgain, setSignAgain] = useState(false);
   const [arrived, setArrived] = useState(false);
   const onArrived = useCallback(() => setArrived(true), []);
 
@@ -83,6 +96,10 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   }, [inv, currency]);
 
   useEffect(() => {
+    void isBrowserPasskeyAvailable().then(setBiometric);
+  }, []);
+
+  useEffect(() => {
     document.title = `Pay invoice #${invoiceId} | Waybill`;
   }, [invoiceId]);
 
@@ -103,6 +120,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const active = inv.status === "Funded" || inv.status === "PartiallyReleased";
   const settled = inv.status === "Completed" || inv.status === "PartiallyReleased";
   const canDemoPay = isDraft && (!inv.payer || inv.payer === demoAccount);
+  const canCreatePasskey = isDraft && !wallet && !inv.payer && biometric !== null;
   const canWalletPay = isDraft && !!wallet && (!inv.payer || inv.payer === wallet.meta.accountAddress);
   const releaseSigner = releaseSignerOf(inv.payer, wallet, demoAccount, externalAccount);
   const paidByExternalDemo = !!externalAccount && inv.payer === externalAccount;
@@ -126,6 +144,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
 
   const run = async (what: string, fn: () => Promise<TxInfo>, after?: (tx: TxInfo) => void) => {
     setBusy(what);
+    setSignAgain(false);
     setError(null);
     try {
       const tx = await fn();
@@ -169,16 +188,30 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
       setBusy(null);
     }
   };
-  const payWallet = () => run("Paid", async () => (await payInvoiceWithPasskey(Number(inv.id), wallet!)).tx);
+  const payWallet = () => run("Paid", async () => (await payInvoice(Number(inv.id), wallet!.meta.accountAddress, wallet, () => setSignAgain(true))).tx);
+  // First-time client: one press makes the passkey account and pays from it. If the
+  // payment does not go through, the account stays and "Pay with my Passkey" is offered.
+  const payNewPasskey = () =>
+    run("Paid", async () => {
+      try {
+        setStep("Opening your account. The network fee is covered.");
+        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", true);
+        onWallet(rec);
+        setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
+        return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true))).tx;
+      } finally {
+        setStep(null);
+      }
+    });
+  const payStellar = () => run("Paid", async () => (await payInvoice(Number(inv.id), await connectStellarWallet(), null, () => setSignAgain(true))).tx);
   const release = () => {
     const idx = nextMilestone;
     return run(
       `Milestone ${idx + 1} released`,
       async () => {
-        if (releaseSigner === "wallet" && wallet) {
+        if (releaseSigner === "wallet" || releaseSigner === "stellar") {
           const prep = await api.releasePrepare(Number(inv.id), idx);
-          const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
-          return (await api.releaseSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+          return (await api.releaseSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
         }
         return (await api.releaseDemo(Number(inv.id), idx)).tx;
       },
@@ -246,6 +279,158 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
           </p>
         </div>
 
+        <section className="space-y-3 border-b border-line px-6 py-5" data-testid="checkout-actions">
+          {isDraft && (
+            <div className="space-y-3" data-testid="pay-options">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">How do you want to pay?</p>
+                <Segmented
+                  value={payMode}
+                  onChange={setPayMode}
+                  testIdPrefix="pay-mode"
+                  options={[
+                    { value: "passkey", label: mode === "plain" ? "Face or Fingerprint" : "Passkey (gasless)" },
+                    { value: "external", label: "Any Stellar Wallet" },
+                  ]}
+                />
+              </div>
+              {payMode === "passkey" ? (
+                <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
+                  {canCreatePasskey && demoPayable && (
+                    <div className="w-full" data-testid="new-passkey-pay">
+                      <Button variant="cobalt" onClick={payNewPasskey} busy={step !== null} disabled={busy !== null || !withinGuard} testId="checkout-pay-new-passkey">
+                        {biometric ? "Pay with Face ID or Fingerprint" : "Pay with a New Passkey in This Browser"}
+                      </Button>
+                      <p className="mt-1.5 text-[12px] text-ink-faint" aria-live="polite" data-testid="new-passkey-note">
+                        {step ??
+                          (biometric
+                            ? "No app, no seed phrase, no fee. Your device asks twice: once to open your account, once to pay. On Testnet the account starts with test money."
+                            : "This device offers no face or fingerprint check, so the key is kept in this browser. No fee; on Testnet the account starts with test money.")}
+                      </p>
+                    </div>
+                  )}
+                  {canDemoPay && (
+                    <Button variant={canCreatePasskey && demoPayable ? "secondary" : "forest"} onClick={payDemo} busy={busy === "Paid" && step === null} disabled={busy !== null || !withinGuard || !demoPayable} testId="checkout-pay-demo">
+                      Pay Gaslessly on Testnet (Demo Payer)
+                    </Button>
+                  )}
+                  {canWalletPay && (
+                    <Button variant="cobalt" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-wallet">
+                      Pay with my Passkey (Gasless)
+                    </Button>
+                  )}
+                  {canDemoPay && !demoPayable && (
+                    <p className="w-full text-[12px] text-ochre" data-testid="demo-cap-note">
+                      The demo payer only funds invoices up to 50 EUR (55 USD). Pay this one with your own passkey or an external wallet.
+                    </p>
+                  )}
+                  {!canDemoPay && !canWalletPay && (
+                    <p className="text-[13px] text-ochre">This invoice is bound to a payer that is not a passkey in this browser. Try the External Wallet option.</p>
+                  )}
+                </div>
+              ) : (
+                <ExternalWalletPay
+                  inv={inv}
+                  dueStroops={dueStroops}
+                  externalAccount={externalAccount}
+                  busy={busy}
+                  withinGuard={withinGuard}
+                  withinDemoCap={demoPayable}
+                  escrowId={escrowId}
+                  onFund={(input) => void lockDeposit(input.mode, () => api.fundFromBox(Number(inv.id), input))}
+                  onStellarWallet={() => void payStellar()}
+                  onReconcile={(payer) => void lockDeposit("reconcile", () => api.reconcile(Number(inv.id), payer))}
+                />
+              )}
+            </div>
+          )}
+          {active && nextMilestone >= 0 && (
+            <div>
+              <Button variant="cobalt" onClick={release} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || releaseSigner === null} testId="checkout-release">
+                {releaseLabel(releaseSigner)}
+              </Button>
+              <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="checkout-release-note">
+                {releaseSigner === null
+                  ? "The payer passkey for this invoice is not in this browser."
+                  : releaseSigner === "wallet" && wallet
+                    ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Waybill's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
+                    : releaseSigner === "stellar"
+                      ? `Signed in the Freighter (Varial) extension by the account that paid. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the network fee.`
+                      : paidByExternalDemo
+                        ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
+                        : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
+              </p>
+            </div>
+          )}
+          {arrived && canWalletPay && (
+            <div className="rounded-lg border border-forest/30 bg-forest-wash p-3 text-[13px]" data-testid="arrived-pay">
+              <p className="font-semibold text-forest">Your USDC is here. One tap pays the invoice.</p>
+              <Button className="mt-2" variant="forest" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="arrived-pay-button">
+                Pay invoice #{inv.id} now
+              </Button>
+            </div>
+          )}
+          {RECEIPT_STATUSES.has(inv.status) && (
+            <div className="flex flex-wrap gap-2" data-testid="checkout-share-receipt">
+              <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />
+            </div>
+          )}
+          {(settled || inv.status === "Completed") && (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => window.print()} testId="checkout-print">
+                Print Receipt
+              </Button>
+              <Button
+                variant="secondary"
+                testId="checkout-csv"
+                onClick={() => download(`waybill-invoice-${inv.id}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail], { [inv.id]: sessionTxs }))}
+              >
+                Download Bookkeeping CSV
+              </Button>
+            </div>
+          )}
+          {lastDeposit && (
+            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="reconcile-result">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="forest">Payment locked in escrow</Badge>
+                <TxLink hash={lastDeposit.txHash} label="View on Stellar Expert" />
+              </div>
+              <div className="mt-2 divide-y divide-forest/15">
+                {lastDeposit.transfer && (
+                  <KV k="Plain transfer (no memo)" v={<TxLink hash={lastDeposit.transfer.txHash} />} />
+                )}
+                {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
+                <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastDeposit.payer} />} />
+                <KV k="Network fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
+              </div>
+            </div>
+          )}
+          {lastTx && (
+            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="checkout-tx">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="forest">{lastTx.what}</Badge>
+                <TxLink hash={lastTx.txHash} label="View on Stellar Expert" />
+              </div>
+              <div className="mt-2 divide-y divide-forest/15">
+                {lastTx.checkAuthCpuInstructions > 0 && <KV k="Passkey __check_auth CPU" v={cpu(lastTx.checkAuthCpuInstructions)} />}
+                <KV k="Fee paid by you" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
+              </div>
+            </div>
+          )}
+          {fundingTx && !isDraft && (
+            <p className="text-[12px] text-ink-faint">
+              Funding transaction: <TxLink hash={fundingTx} />
+            </p>
+          )}
+          {signAgain && busy && (
+            <p className="rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ochre" data-testid="sign-again" aria-live="polite">
+              A new exchange rate arrived while you were signing. Please sign once more for the new amount.
+            </p>
+          )}
+          <ErrorNote error={error} />
+        </section>
+
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="min-w-0">
             <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Live Reflector FX</p>
@@ -271,33 +456,35 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
           </div>
 
           <div className="min-w-0">
-            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Deposit address</p>
+            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{isDraft ? "Another device" : "Payment"}</p>
             <div className="flex items-center gap-3">
-              <div className="shrink-0 rounded-lg border border-line p-1.5">
-                <Qr value={inv.muxedAddress} size={112} />
-              </div>
+              {isDraft && (
+                <div className="shrink-0 rounded-lg border border-line p-1.5 max-sm:hidden" data-testid="checkout-phone-qr">
+                  <Qr value={payLink(inv.id)} size={112} label={`QR code of the payment page of invoice #${inv.id}`} />
+                </div>
+              )}
               <div className="min-w-0 text-[12px] text-ink-soft">
                 <p className="text-[13px] font-semibold text-ink">
-                  {isDraft ? `Scan to pay invoice #${inv.id}` : active || settled ? "Already paid" : "Closed"}
+                  {isDraft ? `Scan to open invoice #${inv.id}` : active || settled ? "Already paid" : "Closed"}
                 </p>
                 <p className="mt-1">
                   {isDraft
-                    ? "One CAP-84 W... address per invoice. The full address is below, ready to copy."
-                    : "This invoice no longer takes payments. Please do not send money to this address."}
+                    ? "Open this page on your phone with its camera, or share the link, and pay there with a face, a fingerprint or a Stellar wallet."
+                    : "This invoice no longer takes payments. Please do not send money to its address."}
                 </p>
               </div>
             </div>
             <div className="mt-3 rounded-lg border border-forest/30 bg-forest-wash px-3 py-2 text-forest" data-testid="no-memo-callout">
               <p className="text-[13px] font-bold">No memo required (CAP-84)</p>
-              <p className="text-[12px]">This address encodes the invoice id itself, so a payment can never be misrouted by a missing memo.</p>
+              <p className="text-[12px]">The invoice has its own on-chain address with the invoice number inside, so a payment can never be misrouted by a missing memo.</p>
             </div>
           </div>
         </section>
 
         <section className="border-b border-line px-6 py-4" data-testid="checkout-address-strip">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">CAP-84 W... address, no memo</p>
-            <CopyButton text={inv.muxedAddress} label="Copy Address" testId="checkout-copy-address" />
+            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Invoice address on chain (CAP-84 W...)</p>
+            {!isDraft && <CopyButton text={inv.muxedAddress} label="Copy Address" testId="checkout-copy-address" />}
           </div>
           {/* Full width, one line on desktop; on narrow screens break-all plus
               text-wrap: balance splits the 69 characters into even lines. */}
@@ -307,6 +494,11 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
           >
             {inv.muxedAddress}
           </p>
+          {isDraft && (
+            <p className="mt-2 text-[12px] text-ink-faint" data-testid="checkout-address-note">
+              The payment buttons above pay this address with your signature. To send a plain transfer instead, choose Any Stellar Wallet: it gives you a deposit address of your own.
+            </p>
+          )}
         </section>
 
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-2">
@@ -356,140 +548,12 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
         </section>
 
         <section className="space-y-3 px-6 py-5">
-          {isDraft && (
-            <div className="space-y-3" data-testid="pay-options">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">How do you want to pay?</p>
-                <Segmented
-                  value={payMode}
-                  onChange={setPayMode}
-                  testIdPrefix="pay-mode"
-                  options={[
-                    { value: "passkey", label: "Passkey / Gasless Demo" },
-                    { value: "external", label: "Any Stellar Wallet" },
-                  ]}
-                />
-              </div>
-              {payMode === "passkey" ? (
-                <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
-                  {canDemoPay && (
-                    <Button variant="forest" onClick={payDemo} busy={busy === "Paid"} disabled={busy !== null || !withinGuard || !demoPayable} testId="checkout-pay-demo">
-                      Pay Gaslessly on Testnet (Demo Payer)
-                    </Button>
-                  )}
-                  {canWalletPay && (
-                    <Button variant="cobalt" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-wallet">
-                      Pay with my Passkey (Gasless)
-                    </Button>
-                  )}
-                  {canDemoPay && !demoPayable && (
-                    <p className="w-full text-[12px] text-ochre" data-testid="demo-cap-note">
-                      The demo payer only funds invoices up to 50 EUR (55 USD). Pay this one with your own passkey or an external wallet.
-                    </p>
-                  )}
-                  {!canDemoPay && !canWalletPay && (
-                    <p className="text-[13px] text-ochre">This invoice is bound to a payer that is not a passkey in this browser. Try the External Wallet option.</p>
-                  )}
-                </div>
-              ) : (
-                <ExternalWalletPay
-                  inv={inv}
-                  dueStroops={dueStroops}
-                  externalAccount={externalAccount}
-                  busy={busy}
-                  withinGuard={withinGuard}
-                  withinDemoCap={demoPayable}
-                  escrowId={escrowId}
-                  onFund={(input) => void lockDeposit(input.mode, () => api.fundFromBox(Number(inv.id), input))}
-                  onReconcile={(payer) => void lockDeposit("reconcile", () => api.reconcile(Number(inv.id), payer))}
-                />
-              )}
-            </div>
-          )}
-          {active && nextMilestone >= 0 && (
-            <div>
-              <Button variant="cobalt" onClick={release} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || releaseSigner === null} testId="checkout-release">
-                {releaseLabel(releaseSigner)}
-              </Button>
-              <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="checkout-release-note">
-                {releaseSigner === null
-                  ? "The payer passkey for this invoice is not in this browser."
-                  : releaseSigner === "wallet" && wallet
-                    ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Waybill's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
-                    : paidByExternalDemo
-                      ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
-                      : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
-              </p>
-            </div>
-          )}
           {isDraft && inv.pay_symbol === "USDC" && (
             <>
-              {arrived && canWalletPay && (
-                <div className="rounded-lg border border-forest/30 bg-forest-wash p-3 text-[13px]" data-testid="arrived-pay">
-                  <p className="font-semibold text-forest">Your USDC is here. One tap pays the invoice.</p>
-                  <Button className="mt-2" variant="forest" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="arrived-pay-button">
-                    Pay invoice #{inv.id} now
-                  </Button>
-                </div>
-              )}
               {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
               <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={((BigInt(dueStroops || "0") * 101n) / 100n).toString()} onArrived={onArrived} />
             </>
           )}
-          {RECEIPT_STATUSES.has(inv.status) && (
-            <div className="flex flex-wrap gap-2" data-testid="checkout-share-receipt">
-              <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />
-            </div>
-          )}
-          {(settled || inv.status === "Completed") && (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => window.print()} testId="checkout-print">
-                Print Receipt
-              </Button>
-              <Button
-                variant="secondary"
-                testId="checkout-csv"
-                onClick={() => download(`waybill-invoice-${inv.id}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail], { [inv.id]: sessionTxs }))}
-              >
-                Download Bookkeeping CSV
-              </Button>
-            </div>
-          )}
-          {lastDeposit && (
-            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="reconcile-result">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="forest">Payment locked in escrow</Badge>
-                <TxLink hash={lastDeposit.txHash} label="View on Stellar Expert" />
-              </div>
-              <div className="mt-2 divide-y divide-forest/15">
-                {lastDeposit.transfer && (
-                  <KV k="Plain transfer (no memo)" v={<TxLink hash={lastDeposit.transfer.txHash} />} />
-                )}
-                {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
-                <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
-                <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastDeposit.payer} />} />
-                <KV k="Network fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
-              </div>
-            </div>
-          )}
-          {lastTx && (
-            <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="checkout-tx">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="forest">{lastTx.what}</Badge>
-                <TxLink hash={lastTx.txHash} label="View on Stellar Expert" />
-              </div>
-              <div className="mt-2 divide-y divide-forest/15">
-                <KV k="Passkey __check_auth CPU" v={cpu(lastTx.checkAuthCpuInstructions)} />
-                <KV k="Fee paid by you" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
-              </div>
-            </div>
-          )}
-          {fundingTx && !isDraft && (
-            <p className="text-[12px] text-ink-faint">
-              Funding transaction: <TxLink hash={fundingTx} />
-            </p>
-          )}
-          <ErrorNote error={error} />
           <ReturnDeposit inv={inv} />
         </section>
       </article>

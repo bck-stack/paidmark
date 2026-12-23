@@ -19,7 +19,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Rust tests | `cargo test --workspace` | 158 passed |
 | Wasm | `stellar contract build` | 5 files in `target/wasm32v1-none/release/`, hashes match `deployments/testnet.json` byte-for-byte |
 | TS typecheck | `pnpm typecheck` | 0 errors |
-| TS tests | `pnpm test` | 476 passed (sdk 144, cli 9, api 249, web 74; web runs in jsdom, no browser); 634 in total with the Rust tests |
+| TS tests | `pnpm test` | 487 passed (sdk 144, cli 9, api 254, web 80; web runs in jsdom, no browser); 645 in total with the Rust tests |
 | Build | `pnpm build` | SDK, CLI, API, web `dist/`, then `recovery/waybill-refund-exit.html` |
 | E2E | `pnpm test:e2e` | 27/27 pass (built API on an ephemeral port vs live Testnet, read-only, 0 XLM) |
 | Run | `pnpm start` | API and web on `http://127.0.0.1:8788`, offline refund exit at `/recovery` |
@@ -72,7 +72,9 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - `requote_invoice` stays creator-only, `Draft` only and never after expiry.
 - The fee sponsor, arbiter and guardian must stay three different keys; `deploy-testnet.mjs` and the smoke test refuse equal ones.
 - EUR is priced by the Reflector fiat feed. Never price an EUR invoice with `EURC/USD`; the Chainlink EURC/USD feed is only its cross-check.
-- Release buttons must say who signs: `Approve & Release Milestone with My Passkey (0 XLM Fee)` only for the passkey in this browser, `Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)` for server-held demo keys (`src/signer.ts`).
+- Release buttons must say who signs: `Approve & Release Milestone with My Passkey (0 XLM Fee)` only for the passkey in this browser, `Approve & Release Milestone with Freighter (0 XLM Fee)` for a classic `G...` payer, `Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)` for server-held demo keys (`src/signer.ts`).
+- An unpaid checkout never invites a plain transfer to the shared `W...` address: its QR code opens the page, and transfers go to the payer's deposit address.
+- Demo top-ups are for passkey accounts and the server's own demo keys only; never send test funds to a `G...` account a visitor names.
 - Sponsor-paid demo funding stays capped at 50 EUR / 55 USD per invoice (`apps/api/src/demo-limits.ts`); keep showcase, fresh demo, smoke and E2E invoices below it.
 - Savings copy must say "0% protocol FX markup (excludes third-party fiat on/off-ramp fees)".
 - Local servers, E2E and browser checks use port 8788 or an ephemeral port (`PORT=0`).

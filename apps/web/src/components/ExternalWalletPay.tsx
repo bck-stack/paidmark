@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { TESTNET_USDC_ISSUER, buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount } from "@waybill/sdk/browser";
 import { api, type DepositBoxInfo, type FundFromBoxInput, type InvoiceView } from "../api";
 import { useMode } from "../mode";
+import { hasStellarWallet } from "../stellarWallet";
 import { Qr } from "./Qr";
 import { Badge, Button, CopyButton, ErrorNote, short } from "./ui";
 
@@ -35,7 +36,9 @@ export function invoiceCliCommand(payToken: string, destination: string, amountS
 }
 
 /**
- * External wallet checkout. The payer names the account that owns the payment
+ * External wallet checkout. With the Freighter (Varial) extension the payer
+ * signs the deposit itself, and the sponsor pays the network fee. For every
+ * other wallet the payer names the account that owns the payment
  * and gets a deposit address derived, in this browser, from the invoice and
  * that account. Any wallet pays it with a plain transfer; when the money is
  * there the page locks it into the escrow, which needs no signature.
@@ -49,6 +52,7 @@ export function ExternalWalletPay({
   withinGuard,
   withinDemoCap = true,
   onFund,
+  onStellarWallet,
   onReconcile,
 }: {
   inv: InvoiceView;
@@ -60,6 +64,8 @@ export function ExternalWalletPay({
   /** False above the 50 EUR / 55 USD demo funding cap: the demo wallet will not pay. */
   withinDemoCap?: boolean;
   onFund: (input: FundFromBoxInput) => void;
+  /** Pays with one signature of the wallet extension. */
+  onStellarWallet: () => void;
   /** Arbiter path for a transfer that went to the shared W... address. */
   onReconcile: (payer: string) => void;
 }) {
@@ -68,6 +74,7 @@ export function ExternalWalletPay({
   const [address, setAddress] = useState<string | null>(null);
   const [box, setBox] = useState<DepositBoxInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [extension, setExtension] = useState(false);
   const payer = inv.payer ?? (ACCOUNT_RE.test(typed) ? typed : null);
 
   useEffect(() => {
@@ -84,6 +91,14 @@ export function ExternalWalletPay({
       live = false;
     };
   }, [payer, escrowId, inv.id]);
+
+  useEffect(() => {
+    let live = true;
+    void hasStellarWallet().then((found) => live && setExtension(found));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // Watch the address while the panel is open; a failed read is retried by the next one.
   useEffect(() => {
@@ -115,15 +130,28 @@ export function ExternalWalletPay({
   }, [box, busy, onFund]);
 
   const xlm = inv.pay_symbol === "XLM";
-  const boundToOther = !!inv.payer && inv.payer !== externalAccount;
-  const canDemo = xlm && !boundToOther && !!externalAccount && withinDemoCap;
-  const uri = address ? invoicePayUri(inv, address, dueStroops) : null;
   const amount = stroopsToSep7Amount(dueStroops);
+  const boundToOther = !!inv.payer && inv.payer !== externalAccount;
+  const canDemo = !boundToOther && !!externalAccount && withinDemoCap;
+  const uri = address ? invoicePayUri(inv, address, dueStroops) : null;
   const cli = address ? invoiceCliCommand(inv.pay_token, address, dueStroops) : null;
   const received = box ? BigInt(box.balanceStroops) : 0n;
 
   return (
     <div className="rounded-lg border border-line p-4" data-testid="sep7-panel">
+      {extension && (!inv.payer || inv.payer.startsWith("G")) && (
+        <div className="mb-4 border-b border-line pb-4" data-testid="stellar-wallet-pay">
+          <Button variant="cobalt" onClick={onStellarWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="stellar-wallet-pay-button">
+            Pay with Freighter (Varial)
+          </Button>
+          <p className="mt-1.5 text-[12px] text-ink-faint">
+            {plain
+              ? `One signature in your wallet pays ${amount} ${inv.pay_symbol}. There is no network fee for you, and any refund comes back to the same account.`
+              : `signAuthEntry over deposit_for_invoice: ${amount} ${inv.pay_symbol} from your account, submitted in the sponsor's FeeBumpTransaction. The same key approves milestones.`}
+          </p>
+          <p className="mt-3 text-[12px] font-semibold text-ink-soft">Or send it from any other wallet:</p>
+        </div>
+      )}
       {inv.payer ? (
         <p className="text-[13px] text-ink-soft">
           {plain ? "This invoice is for the account" : "Bound payer"} <span className="mono">{short(inv.payer, 6, 6)}</span>. {plain ? "Any refund goes back there." : "Every refund goes to it."}
@@ -249,15 +277,13 @@ export function ExternalWalletPay({
           No wallet? Let the demo wallet pay
         </Button>
         <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="deposit-demo-note">
-          {!xlm
-            ? `The demo wallet only holds Testnet XLM; pay this ${inv.pay_symbol} invoice from your own wallet.`
-            : !withinDemoCap
-              ? "The demo wallet only pays invoices up to 50 EUR (55 USD); send this one from your own wallet."
-              : boundToOther
-                ? "This invoice is bound to another payer, so the demo wallet cannot pay it."
-                : externalAccount
-                  ? `The server's Testnet wallet ${short(externalAccount, 4, 4)} sends a plain transfer of ${amount} XLM to its own address for this invoice, then the payment is locked. No fee for you.`
-                  : "The demo wallet is not available right now."}
+          {!withinDemoCap
+            ? "The demo wallet only pays invoices up to 50 EUR (55 USD); send this one from your own wallet."
+            : boundToOther
+              ? "This invoice is bound to another payer, so the demo wallet cannot pay it."
+              : externalAccount
+                ? `The server's Testnet wallet ${short(externalAccount, 4, 4)} sends a plain transfer of ${amount} ${inv.pay_symbol} to its own address for this invoice, then the payment is locked. No fee for you.`
+                : "The demo wallet is not available right now."}
         </p>
       </div>
 

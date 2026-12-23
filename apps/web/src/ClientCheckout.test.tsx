@@ -6,9 +6,23 @@ import { ClientCheckout } from "./ClientCheckout";
 import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
 import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
+import { createPasskeyAccount } from "./passkeyAccount";
 import type { WalletRecord } from "./wallet";
 
-vi.mock("./wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
+const device = vi.hoisted(() => ({ biometric: false }));
+const onWallet = vi.fn();
+vi.mock("./wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()), isBrowserPasskeyAvailable: async () => device.biometric }));
+vi.mock("./passkeyAccount", () => ({ createPasskeyAccount: vi.fn(async () => makeWallet()) }));
+const extension = vi.hoisted(() => ({ installed: false, address: "", network: "Test SDF Network ; September 2015", signed: [] as unknown[] }));
+vi.mock("@stellar/freighter-api", () => ({
+  isConnected: async () => ({ isConnected: extension.installed }),
+  requestAccess: async () => ({ address: extension.address }),
+  getNetworkDetails: async () => ({ networkPassphrase: extension.network }),
+  signAuthEntry: async (...args: unknown[]) => {
+    extension.signed.push(args);
+    return { signedAuthEntry: "c2ln", signerAddress: extension.address };
+  },
+}));
 
 const tx = { txHash: TX, ledger: 1, explorerUrl: "x", cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: "G", feeSponsoredStroops: 1, userFeeStroops: 0 };
 
@@ -30,7 +44,7 @@ function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null, bo
   });
   render(
     <ModeProvider>
-      <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={wallet} />
+      <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={wallet} onWallet={onWallet} />
     </ModeProvider>,
   );
   return calls;
@@ -70,7 +84,7 @@ describe("ClientCheckout", () => {
     });
     render(
       <ModeProvider>
-        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} />
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} onWallet={onWallet} />
       </ModeProvider>,
     );
     const button = (await screen.findByTestId("return-deposit-button")) as HTMLButtonElement;
@@ -96,7 +110,10 @@ describe("ClientCheckout", () => {
     renderCheckout(inv);
     await screen.findByTestId("pay-options");
     expect(screen.getByTestId("checkout-status").textContent).toBe("Awaiting Payment");
-    expect(screen.getByText("Scan to pay invoice #1040")).toBeTruthy();
+    expect(screen.getByText("Scan to open invoice #1040")).toBeTruthy();
+    // A plain transfer to the shared address needs the arbiter, so an unpaid invoice offers no copy button for it.
+    expect(screen.getByTestId("checkout-address-note").textContent).toContain("deposit address of your own");
+    expect(screen.queryByTestId("checkout-copy-address")).toBeNull();
     expect(screen.getByTestId("checkout-pay-demo").textContent).toBe("Pay Gaslessly on Testnet (Demo Payer)");
     expect(screen.getByTestId("pay-mode-external").textContent).toBe("Any Stellar Wallet");
     expect(screen.getByText(/Amount due now/).textContent).toContain("XLM");
@@ -187,6 +204,117 @@ describe("ClientCheckout signer labels and Be the Client", () => {
     const pay = (await screen.findByTestId("checkout-pay-demo")) as HTMLButtonElement;
     expect(pay.disabled).toBe(true);
     expect(screen.getByTestId("demo-cap-note").textContent).toContain("up to 50 EUR (55 USD)");
+  });
+});
+
+describe("ClientCheckout: first-time client", () => {
+  const draft = (over: Partial<InvoiceView> = {}) =>
+    makeInvoice({ id: "1040", status: "Draft", payer: null, quoted_pay_amount_stroops: quote("USDC").pay_amount_stroops, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0", ...over });
+  const open = (inv: InvoiceView, submit: () => unknown = () => ({ txHash: TX, tx, result: {} })) => {
+    const calls = mockFetch({
+      [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv, { liveQuote: quote("USDC"), txs: { funding: null, releases: {} } }),
+      "GET /api/quote\\?.*": () => quote("USDC"),
+      [`POST /api/invoices/${inv.id}/fund/prepare`]: () => ({ requestId: "r1", challengeHex32: "33".repeat(32), signer: MY_PASSKEY, action: "x", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/fund/submit`]: submit,
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    return calls;
+  };
+
+  it("one press opens a passkey account on this device and pays from it", async () => {
+    device.biometric = true;
+    onWallet.mockClear();
+    const calls = open(draft());
+    const button = await screen.findByTestId("checkout-pay-new-passkey");
+    expect(button.textContent).toBe("Pay with Face ID or Fingerprint");
+    fireEvent.click(button);
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", true);
+    expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress });
+    expect(onWallet).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
+  });
+
+  it("keeps the new account when the payment fails, and says what went wrong", async () => {
+    device.biometric = false;
+    onWallet.mockClear();
+    open(draft(), () => ({ __status: 422, error: "SlippageExceeded", code: "SlippageExceeded" }));
+    const button = await screen.findByTestId("checkout-pay-new-passkey");
+    expect(button.textContent).toBe("Pay with a New Passkey in This Browser");
+    fireEvent.click(button);
+    expect(await screen.findByText(/SlippageExceeded/)).toBeTruthy();
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", true);
+    expect(onWallet).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not offered on an invoice bound to another payer or above the demo ceiling", async () => {
+    device.biometric = true;
+    open(draft({ payer: DEMO_PAYER }));
+    await screen.findByTestId("checkout-pay-demo");
+    expect(screen.queryByTestId("checkout-pay-new-passkey")).toBeNull();
+  });
+});
+
+describe("ClientCheckout: Freighter (Varial) extension", () => {
+  const PAYER = "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
+  const REQUEST = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const prepared = { requestId: REQUEST, challengeHex32: "33".repeat(32), signer: PAYER, action: "x", expiresAtLedger: 1, authPreimageXdr: "cHJl" };
+  const open = (inv: InvoiceView) => {
+    const calls = mockFetch({
+      [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv, inv.status === "Draft" ? { liveQuote: quote("USDC"), txs: { funding: null, releases: {} } } : {}),
+      "GET /api/quote\\?.*": () => quote("USDC"),
+      [`POST /api/invoices/${inv.id}/(fund|release)/prepare`]: () => prepared,
+      [`POST /api/invoices/${inv.id}/(fund|release)/submit`]: () => ({ txHash: TX, tx, result: {} }),
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    return calls;
+  };
+  const draft = () => makeInvoice({ id: "1040", status: "Draft", payer: null, quoted_pay_amount_stroops: quote("USDC").pay_amount_stroops, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0" });
+  const posts = (calls: { path: string; body?: unknown }[]) => calls.filter((c) => /(prepare|submit)$/.test(c.path)).map((c) => [c.path.split("/").slice(-2).join("/"), c.body]);
+
+  it("pays with one wallet signature, bound to the account the wallet names", async () => {
+    Object.assign(extension, { installed: true, address: PAYER, signed: [] });
+    const calls = open(draft());
+    fireEvent.click(await screen.findByTestId("pay-mode-external"));
+    fireEvent.click(await screen.findByTestId("stellar-wallet-pay-button"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(2));
+    expect(posts(calls)).toEqual([
+      ["fund/prepare", { payer: PAYER }],
+      ["fund/submit", { requestId: REQUEST, walletSignatureBase64: "c2ln" }],
+    ]);
+    expect(extension.signed).toEqual([["cHJl", { address: PAYER, networkPassphrase: "Test SDF Network ; September 2015" }]]);
+  });
+
+  it("offers no extension button where none is installed", async () => {
+    Object.assign(extension, { installed: false });
+    open(draft());
+    fireEvent.click(await screen.findByTestId("pay-mode-external"));
+    await screen.findByTestId("deposit-payer");
+    expect(screen.queryByTestId("stellar-wallet-pay")).toBeNull();
+  });
+
+  it("the wallet that paid approves the milestone; another account or network is refused before signing", async () => {
+    Object.assign(extension, { installed: true, address: EXTERNAL, signed: [] });
+    const calls = open(makeInvoice({ payer: PAYER }));
+    const button = await screen.findByTestId("checkout-release");
+    expect(button.textContent).toBe("Approve & Release Milestone with Freighter (0 XLM Fee)");
+    fireEvent.click(button);
+    expect(await screen.findByText(/The wallet is on account GB3KJP...JRMA/)).toBeTruthy();
+    Object.assign(extension, { address: PAYER, network: "Public Global Stellar Network ; September 2015" });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Switch it to Testnet/)).toBeTruthy();
+    expect(extension.signed).toEqual([]);
+    Object.assign(extension, { network: "Test SDF Network ; September 2015" });
+    fireEvent.click(button);
+    await waitFor(() => expect(posts(calls).at(-1)).toEqual(["release/submit", { requestId: REQUEST, walletSignatureBase64: "c2ln" }]));
   });
 });
 

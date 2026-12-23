@@ -224,13 +224,19 @@ export interface PendingInvocation {
   opts: Omit<InvokeOptions, "signers">;
   sequence: string;
   entries: xdr.SorobanAuthorizationEntry[];
-  passkeyIndex: number;
-  passkeyAddress: string;
+  signerIndex: number;
+  signerAddress: string;
   validUntil: number;
+  /** What the signer signs: `sha256(preimageXdr)`. */
   payload: Uint8Array;
+  /** Base64 `HashIdPreimage`, the form a wallet's `signAuthEntry` (SEP-43) takes. */
+  preimageXdr: string;
   recordingCpuInstructions: number;
   createdAt: number;
 }
+
+/** The answer to a `PendingInvocation`: a passkey assertion, or the signature of a classic `G...` account. */
+export type ExternalSignature = WebAuthnSigData | { ed25519Signature: Uint8Array };
 
 /**
  * The RPC client throws JSON-RPC error bodies (`{ code, message }`) as plain
@@ -430,20 +436,21 @@ export class WaybillStellar {
   }
 
   /**
-   * First half of an externally signed passkey invocation: returns the
-   * 32-byte payload the passkey must sign as its WebAuthn challenge.
+   * First half of an externally signed invocation: returns the 32-byte
+   * payload a passkey signs as its WebAuthn challenge, and the preimage a
+   * wallet extension signs for a classic account.
    */
   prepareInvoke(
     opts: Omit<InvokeOptions, "signers">,
-    passkeyAddress: string,
+    signerAddress: string,
     otherSigners: Record<string, AuthSigner> = {},
   ): Promise<PendingInvocation> {
-    return guard(() => this.prepareInner(opts, passkeyAddress, otherSigners));
+    return guard(() => this.prepareInner(opts, signerAddress, otherSigners));
   }
 
   private async prepareInner(
     opts: Omit<InvokeOptions, "signers">,
-    passkeyAddress: string,
+    signerAddress: string,
     otherSigners: Record<string, AuthSigner>,
   ): Promise<PendingInvocation> {
     const src = opts.source.publicKey();
@@ -452,13 +459,15 @@ export class WaybillStellar {
     const [sequence, pass1] = await Promise.all([this.sequenceOf(src), this.simulate(this.build(src, "0", op))]);
     const validUntil = pass1.latestLedger + (opts.validForLedgers ?? 100);
     const raw = pass1.result?.auth ?? [];
-    const passkeyIndex = raw.findIndex((e) => credentialAddress(e) === passkeyAddress);
-    if (passkeyIndex < 0) throw new Error(`simulation produced no auth entry for ${passkeyAddress}`);
+    const signerIndex = raw.findIndex((e) => credentialAddress(e) === signerAddress);
+    if (signerIndex < 0) throw new Error(`simulation produced no auth entry for ${signerAddress}`);
     let payload: Uint8Array | null = null;
+    let preimageXdr = "";
     await authorizeEntry(
-      raw[passkeyIndex]!,
-      async (_preimage: unknown, p: Uint8Array) => {
+      raw[signerIndex]!,
+      async (preimage: xdr.HashIdPreimage, p: Uint8Array) => {
         payload = Uint8Array.from(p);
+        preimageXdr = preimage.toXdr("base64");
         return { signatureScVal: xdr.ScVal.scvVoid() };
       },
       validUntil,
@@ -467,7 +476,7 @@ export class WaybillStellar {
     if (!payload) throw new Error("could not compute authorization payload");
     const entries: xdr.SorobanAuthorizationEntry[] = [];
     for (let i = 0; i < raw.length; i++) {
-      if (i === passkeyIndex) {
+      if (i === signerIndex) {
         entries.push(raw[i]!);
         continue;
       }
@@ -478,27 +487,30 @@ export class WaybillStellar {
       opts,
       sequence,
       entries,
-      passkeyIndex,
-      passkeyAddress,
+      signerIndex,
+      signerAddress,
       validUntil,
       payload,
+      preimageXdr,
       recordingCpuInstructions: simInstructions(pass1),
       createdAt: Date.now(),
     };
   }
 
   /** Second half: attaches the passkey assertion and submits. */
-  completeInvoke(pending: PendingInvocation, sig: WebAuthnSigData): Promise<InvokeResult> {
+  completeInvoke(pending: PendingInvocation, sig: ExternalSignature): Promise<InvokeResult> {
     return guard(() => this.completeInner(pending, sig));
   }
 
-  private async completeInner(pending: PendingInvocation, sig: WebAuthnSigData): Promise<InvokeResult> {
+  private async completeInner(pending: PendingInvocation, sig: ExternalSignature): Promise<InvokeResult> {
+    const wallet = "ed25519Signature" in sig;
     const entries = [...pending.entries];
-    entries[pending.passkeyIndex] = await authorizeEntry(
-      pending.entries[pending.passkeyIndex]!,
+    entries[pending.signerIndex] = await authorizeEntry(
+      pending.entries[pending.signerIndex]!,
       async (_preimage: unknown, p: Uint8Array) => {
         if (!bytesEqual(Uint8Array.from(p), pending.payload)) throw new Error("authorization payload changed");
-        return { signatureScVal: buildWebAuthnSigScVal(sig) };
+        // `authorizeEntry` verifies an Ed25519 signature against the account before it uses it.
+        return wallet ? { signature: sig.ed25519Signature, publicKey: pending.signerAddress } : { signatureScVal: buildWebAuthnSigScVal(sig) };
       },
       pending.validUntil,
       this.networkPassphrase,
@@ -506,7 +518,7 @@ export class WaybillStellar {
     const signedCount = entries.filter((e) => credentialAddress(e) !== null).length;
     // Auth signatures bind the nonce and expiry, not the tx sequence, so a
     // fresh sequence keeps the relayer usable between prepare and submit.
-    return this.finalize(pending.opts, this.sequenceOf(pending.opts.source.publicKey()), entries, signedCount, 1, pending.recordingCpuInstructions, null);
+    return this.finalize(pending.opts, this.sequenceOf(pending.opts.source.publicKey()), entries, signedCount, wallet ? 0 : 1, pending.recordingCpuInstructions, null);
   }
 
   /** Token balance via a read-only SAC `balance` simulation. */

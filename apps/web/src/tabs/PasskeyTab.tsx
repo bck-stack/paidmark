@@ -6,16 +6,14 @@ import { AnchorCard, CctpPanel } from "../components/Rails";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, TxLink, inputClass, short } from "../components/ui";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
+import { createPasskeyAccount } from "../passkeyAccount";
 import {
-  createBiometricPasskey,
   createInstantPasskey,
   forgetWallet,
   isBrowserPasskeyAvailable,
   rotatedWallet,
   saveWallet,
   signChallenge,
-  toMeta,
-  type NewPasskey,
   type WalletRecord,
 } from "../wallet";
 
@@ -79,29 +77,7 @@ export function PasskeyTab({
     setError(null);
     setVerify(null);
     try {
-      const pk: NewPasskey = kind === "bio" ? await createBiometricPasskey() : await createInstantPasskey();
-      const r = await api.deployPasskey({
-        credentialIdHex: bytesToHex(pk.credentialId),
-        publicKeyHex65: bytesToHex(pk.publicKey),
-        fundTestXlm: true,
-        // Pin the account to this relying party: assertions made for any
-        // other origin are rejected on-chain with RpIdMismatch.
-        rpId: pk.rpId,
-        enableGuardian: guardianOn,
-      });
-      const rec: WalletRecord = {
-        meta: toMeta(pk, r.accountAddress, {
-          deployTxHash: r.txHash,
-          fundingTxHash: r.fundingTxHash,
-          feeSponsoredStroops: r.feeSponsoredStroops,
-          rpIdHashHex: r.rpIdHashHex,
-          guardian: r.guardian,
-          recoveryCode: r.recoveryCode,
-          rotationCount: 0,
-        }),
-        privateKey: pk.privateKey,
-      };
-      await saveWallet(rec);
+      const rec = await createPasskeyAccount(kind === "bio" ? "biometric" : "instant", guardianOn);
       onWallet(rec);
       onDone();
     } catch (e) {

@@ -106,7 +106,12 @@ export interface PrepareInfo {
   action: string;
   expiresAtLedger: number;
   amountStroops?: string;
+  /** Present for a classic `G...` signer: what its wallet extension signs. */
+  authPreimageXdr?: string;
 }
+
+/** A prepared request with its signature: a passkey assertion or a wallet signature. */
+export type SignedRequest = { requestId: string } & (WebAuthnSigDataJson | { walletSignatureBase64: string });
 
 /** Passkey seller challenge (`prepare-create`, `prepare-cancel`, `prepare-requote`). */
 export interface SellerPrepareInfo extends PrepareInfo {
@@ -447,17 +452,17 @@ export const api = {
       `/api/invoices/${id}/fund-demo`,
     ),
   fundPrepare: (id: number, payer: string) => call<PrepareInfo>("POST", `/api/invoices/${id}/fund/prepare`, { payer }),
-  fundSubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) =>
+  fundSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: InvoiceJson }>("POST", `/api/invoices/${id}/fund/submit`, body),
   releasePrepare: (id: number, milestoneIndex: number) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/release/prepare`, { milestoneIndex }),
-  releaseSubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) =>
+  releaseSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release/submit`, body),
   releaseDemo: (id: number, milestoneIndex: number) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
   milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute") =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`),
-  milestoneSubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) =>
+  milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/claim`),

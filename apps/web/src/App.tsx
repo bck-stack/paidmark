@@ -71,7 +71,7 @@ export function App() {
   const receiptId = parseInvoiceParam(search, "receipt");
   if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
   const checkoutId = parseInvoiceParam(search);
-  if (checkoutId !== null) return <ClientCheckout invoiceId={checkoutId} state={state} wallet={wallet} />;
+  if (checkoutId !== null) return <ClientCheckout invoiceId={checkoutId} state={state} wallet={wallet} onWallet={setWallet} />;
 
   return (
     <div className="min-h-screen">

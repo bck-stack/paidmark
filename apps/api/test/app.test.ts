@@ -507,12 +507,16 @@ describe("invoice endpoints", () => {
 
   it("fund and release prepare/submit flows validate their bodies", async () => {
     expect((await post("/api/invoices/1001/fund/prepare", { payer: C })).status).toBe(200);
-    expect((await post("/api/invoices/1001/fund/prepare", { payer: G })).status).toBe(400);
+    expect((await post("/api/invoices/1001/fund/prepare", { payer: G })).status).toBe(200);
+    expect((await post("/api/invoices/1001/fund/prepare", { payer: "not an account" })).status).toBe(400);
     expect((await post("/api/invoices/1001/release/prepare", { milestoneIndex: 0 })).status).toBe(200);
     expect((await post("/api/invoices/1001/release/prepare", { milestoneIndex: 9 })).status).toBe(400);
     const id = "123e4567-e89b-42d3-a456-426614174000";
     expect((await post("/api/invoices/1001/release/submit", { requestId: id, ...sig })).status).toBe(200);
     expect((await post("/api/invoices/1001/fund/submit", { requestId: "nope", ...sig })).status).toBe(400);
+    const walletSignatureBase64 = Buffer.alloc(64, 1).toString("base64");
+    expect((await post("/api/invoices/1001/fund/submit", { requestId: id, walletSignatureBase64 })).status).toBe(200);
+    expect((await post("/api/invoices/1001/release/submit", { requestId: id, walletSignatureBase64: "AAAA" })).status).toBe(400);
   });
 
   it("maps contract errors to 422 with the WaybillError name", async () => {

@@ -45,7 +45,7 @@ export const COPY = {
     invoiceBuilderSubtitle: "Bill in EUR or USD. Your client pays in USDC (digital dollars) by default, or in XLM, at today's live rate.",
     quoteTitle: "Live exchange rate",
     quoteSubtitle: "Today's rate from the Reflector price feed, locked when your client pays",
-    depositLabel: "Payment address for this invoice",
+    depositLabel: "This invoice's address on chain",
     invoicesTitle: "Your invoices",
     proofsContractsTitle: "Live contracts",
     webhooks: {
@@ -94,7 +94,7 @@ export const COPY = {
     invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in USDC (default) or XLM, priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
     quoteTitle: "Live Reflector FX quote",
     quoteSubtitle: "waybill-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
-    depositLabel: "CAP-84 W... deposit address",
+    depositLabel: "CAP-84 W... invoice address",
     invoicesTitle: "Testnet invoices",
     proofsContractsTitle: "Deployed contracts",
     webhooks: {

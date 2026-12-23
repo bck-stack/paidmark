@@ -3,13 +3,13 @@ import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson, slippag
 import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
-import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase } from "../components/ui";
+import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase, short } from "../components/ui";
 import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
 import { cpu, currencyLabel, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
-import { ownKeyDescription, releaseLabel, releaseSignerOf } from "../signer";
+import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
 
 const SPLIT_COLORS = ["#047857", "#1D4ED8", "#B45309", "#6B7280", "#111827"];
@@ -122,10 +122,9 @@ export function EscrowTab({
     setError(null);
     try {
       let tx: TxInfo;
-      if (signerKind === "wallet" && wallet) {
+      if (signerKind === "wallet" || signerKind === "stellar") {
         const prep = await api.releasePrepare(Number(inv.id), idx);
-        const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
-        tx = (await api.releaseSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+        tx = (await api.releaseSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       } else {
         tx = (await api.releaseDemo(Number(inv.id), idx)).tx;
       }
@@ -154,10 +153,8 @@ export function EscrowTab({
         tx = (await api.claimMilestone(Number(inv.id), idx)).tx;
         setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       } else {
-        if (!wallet) throw new Error("Create or load your passkey in tab 1 first.");
         const prep = await api.milestonePrepare(Number(inv.id), idx, action);
-        const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
-        tx = (await api.milestoneSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
+        tx = (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       }
       const what = action === "deliver" ? `Milestone ${idx} marked delivered` : action === "dispute" ? `Milestone ${idx} disputed` : `Milestone ${idx} claimed after review`;
       setLastTx({ ...tx, what });
@@ -383,7 +380,7 @@ export function EscrowTab({
             />
             <div className="grid gap-6 p-5 xl:grid-cols-2">
               <div className="min-w-0">
-                <KV k="Deposit address" v={<span className="mono text-[11px] break-anywhere">{inv.muxedAddress}</span>} />
+                <KV k="Invoice address (CAP-84)" v={<span className="mono text-[11px] break-anywhere">{inv.muxedAddress}</span>} />
                 {seller && (
                   <KV
                     k={plain ? "Issued by" : "On-chain creator"}
@@ -457,7 +454,7 @@ export function EscrowTab({
                   const reviewOpen = delivered && !disputed && nowSecs < Number(review.review_ends_at);
                   const claimable = delivered && !disputed && nowSecs >= Number(review.review_ends_at);
                   const canDeliver = canRelease && !delivered && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
-                  const canDispute = reviewOpen && signerKind === "wallet";
+                  const canDispute = reviewOpen && (signerKind === "wallet" || signerKind === "stellar");
                   return (
                     <li key={idx} className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-4 py-3">
                       <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${released ? "bg-forest text-white" : "bg-paper text-ink-faint"}`}>
@@ -540,6 +537,11 @@ export function EscrowTab({
                     : inv.payer === externalAccount
                       ? "Payer is the server-held Testnet external wallet (G...); the API signs release_milestone with that test key."
                       : "Payer is the demo payer passkey account; the API signs its WebAuthn assertion with the server-held Testnet P-256 key, not your device."}
+                </p>
+              )}
+              {signerKind === "stellar" && inv.payer && inv.status !== "Completed" && inv.status !== "Refunded" && (
+                <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
+                  The payer is the Stellar account <span className="mono">{short(inv.payer, 6, 6)}</span>. Its Freighter (Varial) extension signs each approval; the sponsor pays the fee.
                 </p>
               )}
               {signerKind === "wallet" && wallet && inv.status !== "Completed" && inv.status !== "Refunded" && (

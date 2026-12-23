@@ -184,6 +184,13 @@ export interface PrepareInfo {
   action: string;
   expiresAtLedger: number;
   amountStroops?: string;
+  /** For a classic `G...` signer: the base64 `HashIdPreimage` its wallet signs with `signAuthEntry`. */
+  authPreimageXdr?: string;
+}
+
+/** Answer to a `PrepareInfo` from a classic account's wallet: the 64-byte Ed25519 signature of `signAuthEntry`. */
+export interface WalletSigJson {
+  walletSignatureBase64: string;
 }
 
 /**
@@ -535,7 +542,7 @@ export interface ApiService {
   fundWarm(id: number): Promise<{ topUpTxHash: string | null }>;
   fundPrepare(id: number, payer: string): Promise<PrepareInfo>;
   releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo>;
-  submitPrepared(requestId: string, sig: WebAuthnSigDataJson): Promise<{ action: string; txHash: string; tx: TxInfo; result: unknown }>;
+  submitPrepared(requestId: string, sig: WebAuthnSigDataJson | WalletSigJson): Promise<{ action: string; signedBy: "passkey" | "wallet"; txHash: string; tx: TxInfo; result: unknown }>;
   releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   /** `execute: true` cancels via `cancel_invoice` and needs the invoice's `cancelCode`. */
   refund(id: number, execute: boolean, cancelCode?: string): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;

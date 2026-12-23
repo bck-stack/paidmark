@@ -87,12 +87,17 @@ export const schemas = {
     splits: z.array(z.object({ recipient: address, bps: z.number().int().min(1).max(10_000) })).min(1).max(5).optional(),
     payer: address.nullable().optional(),
   }),
-  fundPrepare: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
+  fundPrepare: z.object({ payer: address }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
   milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
   submit: z.object({ requestId: z.string().uuid(), ...sigShape }),
+  /** A passkey assertion, or the signature a wallet extension made for a classic account. */
+  submitAny: z.union([
+    z.object({ requestId: z.string().uuid(), ...sigShape }),
+    z.object({ requestId: z.string().uuid(), walletSignatureBase64: z.string().regex(/^[A-Za-z0-9+/]{86}==$/, "must be a base64 64-byte signature") }),
+  ]),
   refund: z.object({ execute: z.boolean().default(false), cancelCode: z.string().max(128).optional() }),
   cancel: z.object({ cancelCode: z.string().max(128).optional() }),
   reconcile: z.object({ payer: address.optional() }),
@@ -495,10 +500,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
-      const b = schemas.submit.parse(req.body);
+      const b = schemas.submitAny.parse(req.body);
       return mutate(
         () => service.submitPrepared(b.requestId, b),
-        (r) => emit({ eventType: "invoice.funded", invoiceId: id, summary: `Invoice #${id} funded by the payer's passkey`, data: { txHash: r.txHash, method: "payer-passkey" } }),
+        (r) => emit({ eventType: "invoice.funded", invoiceId: id, summary: `Invoice #${id} funded by the payer's ${r.signedBy}`, data: { txHash: r.txHash, method: `payer-${r.signedBy}` } }),
       );
     }),
   );
@@ -514,7 +519,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
-      const b = schemas.submit.parse(req.body);
+      const b = schemas.submitAny.parse(req.body);
       return mutate(
         () => service.submitPrepared(b.requestId, b),
         (r) => {
@@ -553,7 +558,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       schemas.invoiceId.parse(req.params.id);
-      const b = schemas.submit.parse(req.body);
+      const b = schemas.submitAny.parse(req.body);
       return mutate(() => service.submitPrepared(b.requestId, b));
     }),
   );

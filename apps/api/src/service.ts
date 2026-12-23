@@ -62,6 +62,7 @@ import {
   withdrawalTransfer,
   type Deployment,
   type EscrowStatsJson,
+  type ExternalSignature,
   type FxHealthJson,
   type FxQuoteJson,
   type InvoiceJson,
@@ -121,6 +122,7 @@ import {
   type StatsSnapshot,
   type SubmitCreateResult,
   type TxInfo,
+  type WalletSigJson,
 } from "./types.js";
 
 const STATE_CACHE_MS = 4_000;
@@ -442,6 +444,11 @@ export class LiveService implements ApiService {
     }
   }
 
+  /** Accounts that can answer a `prepare` step: passkey accounts, and classic accounts through their wallet. */
+  private async canSign(address: string): Promise<boolean> {
+    return StrKey.isValidEd25519PublicKey(address) || this.isPasskeyAccount(address);
+  }
+
   private payTokenFor(pay: "XLM" | "USDC"): string {
     return pay === "XLM" ? this.d.references.nativeXlmSac : this.d.references.usdcSac;
   }
@@ -468,7 +475,7 @@ export class LiveService implements ApiService {
     if (inv.pay_symbol === "USDC" && inv.pay_token === this.d.references.usdcSac) {
       // The demo payer keeps a stock, so its next payments need no purchase first.
       const need = amount - bal;
-      const stock = holder === this.demo?.account ? DEMO_PAYER_USDC_STOCK_STROOPS : 0n;
+      const stock = holder === this.demo?.account || holder === this.external.publicKey() ? DEMO_PAYER_USDC_STOCK_STROOPS : 0n;
       return this.sendDemoUsdc(holder, need + stock > DEMO_USDC_CAP_STROOPS ? need : need + stock);
     }
     if (inv.pay_symbol !== "XLM") {
@@ -482,21 +489,21 @@ export class LiveService implements ApiService {
     return new Horizon.Server(this.d.horizonUrl);
   }
 
-  /** The sponsor's classic USDC trustline balance in stroops, or null without a trustline. */
-  private async sponsorUsdcLine(): Promise<bigint | null> {
-    const acct = await this.horizon().loadAccount(this.sponsor.publicKey());
+  /** An account's classic USDC trustline balance in stroops, or null without a trustline. */
+  private async usdcLine(account: string): Promise<bigint | null> {
+    const acct = await this.horizon().loadAccount(account);
     const line = acct.balances.find(
       (b) => "asset_code" in b && b.asset_code === "USDC" && "asset_issuer" in b && b.asset_issuer === TESTNET_USDC_ISSUER,
     );
     return line ? amountToStroops(line.balance) : null;
   }
 
-  /** Signs and submits a classic sponsor-sourced transaction under the relayer lock. */
-  private async submitSponsorClassic(build: (b: TransactionBuilder) => TransactionBuilder): Promise<string> {
+  /** Signs and submits a classic transaction of `source` under the relayer lock. */
+  private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder): Promise<string> {
     return this.lock.run(async () => {
-      const acct = await this.horizon().loadAccount(this.sponsor.publicKey());
+      const acct = await this.horizon().loadAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
-      tx.sign(this.sponsor);
+      tx.sign(source);
       const res = await this.horizon().submitTransaction(tx);
       return res.hash;
     });
@@ -507,15 +514,15 @@ export class LiveService implements ApiService {
    * trustline if needed, buys the shortfall plus a 10 USDC buffer on the
    * SDEX (XLM to USDC, `pathPaymentStrictReceive` with a bounded `sendMax`,
    * capped at 25 USDC), then sends exactly `need` USDC to the payer through
-   * the USDC SAC (contract accounts need no trustline).
+   * the USDC SAC (contract accounts need no trustline, `G...` holders do).
    */
   private async sendDemoUsdc(holder: string, need: bigint): Promise<string> {
     const usdc = new Asset("USDC", TESTNET_USDC_ISSUER);
-    let held = await this.sponsorUsdcLine();
+    let held = await this.usdcLine(this.sponsor.publicKey());
     // Validates the 25 USDC cap before any transaction is sent.
     planUsdcPurchase(need, held ?? 0n);
     if (held === null) {
-      const hash = await this.submitSponsorClassic((b) => b.addOperation(Operation.changeTrust({ asset: usdc })));
+      const hash = await this.submitClassic(this.sponsor, (b) => b.addOperation(Operation.changeTrust({ asset: usdc })));
       this.log(`sponsor opened a Testnet USDC trustline (${hash})`);
       held = 0n;
     }
@@ -537,7 +544,7 @@ export class LiveService implements ApiService {
       const sendMax = boundedSendMax(best.source_amount);
       await this.ensureSponsorXlm(toE7(sendMax));
       const path = best.path.map((p) => (p.asset_type === "native" ? Asset.native() : new Asset(p.asset_code!, p.asset_issuer!)));
-      const hash = await this.submitSponsorClassic((b) =>
+      const hash = await this.submitClassic(this.sponsor, (b) =>
         b.addOperation(
           Operation.pathPaymentStrictReceive({
             sendAsset: Asset.native(),
@@ -1190,12 +1197,19 @@ export class LiveService implements ApiService {
   async fundPrepare(id: number, payer: string): Promise<PrepareInfo> {
     const quoted = this.liveQuote(id);
     quoted.catch(() => undefined);
-    const [isAccount, inv] = await Promise.all([this.isPasskeyAccount(payer), this.readInvoice(id)]);
-    if (!isAccount) throw new HttpError(400, "payer must be a deployed waybill-passkey-account (C...)");
+    const [canSign, inv] = await Promise.all([this.canSign(payer), this.readInvoice(id)]);
+    if (!canSign) throw new HttpError(400, "payer must be a Stellar account (G...) or a deployed waybill-passkey-account (C...)");
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (inv.payer && inv.payer !== payer) throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}`, "Unauthorized");
     const amount = BigInt((await quoted).pay_amount_stroops);
-    if (withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
+    if (StrKey.isValidEd25519PublicKey(payer)) {
+      // A classic account pays with its own money: the demo top-ups are for passkey accounts.
+      const held = await this.chain.tokenBalance(inv.pay_token, payer).catch(() => 0n);
+      if (held < amount) {
+        const source = inv.pay_symbol === "XLM" ? "Friendbot gives Testnet XLM" : `add the ${inv.pay_symbol} trustline and get Testnet ${inv.pay_symbol} at https://faucet.circle.com`;
+        throw new HttpError(409, `${payer} holds ${fromE7(held)} ${inv.pay_symbol}, but this invoice needs ${fromE7(amount)}; ${source}`, "InsufficientFunds");
+      }
+    } else if (withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
       await this.ensureSettlementFunds(payer, inv, amount);
     } else if ((await this.chain.tokenBalance(inv.pay_token, payer)) < amount) {
       // The sponsor only tops up passkeys for invoices within the demo ceiling.
@@ -1214,8 +1228,8 @@ export class LiveService implements ApiService {
     if (inv.status !== "Funded" && inv.status !== "PartiallyReleased") {
       throw new HttpError(409, `invoice ${id} is ${inv.status}; only funded invoices can release`, "InvalidInvoiceState");
     }
-    if (!inv.payer || !(await this.isPasskeyAccount(inv.payer))) {
-      throw new HttpError(409, `invoice ${id} payer is not a passkey account`, "Unauthorized");
+    if (!inv.payer || !(await this.canSign(inv.payer))) {
+      throw new HttpError(409, `invoice ${id} payer cannot sign here: it is neither a Stellar account nor a passkey account`, "Unauthorized");
     }
     if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
@@ -1223,7 +1237,7 @@ export class LiveService implements ApiService {
   }
 
   /**
-   * Contractor protection, signed by a passkey account in the browser:
+   * Contractor protection, signed in the browser by a passkey account or a wallet:
    * `deliver` is `mark_milestone_delivered` by the lead contractor (first
    * split recipient), `dispute` is `dispute_milestone` by the payer.
    */
@@ -1236,8 +1250,8 @@ export class LiveService implements ApiService {
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
     const signer = action === "deliver" ? inv.splits[0]?.recipient : inv.payer;
     const role = action === "deliver" ? "lead contractor (first split recipient)" : "payer";
-    if (!signer || !(await this.isPasskeyAccount(signer))) {
-      throw new HttpError(409, `invoice ${id} ${role} is not a passkey account; it must sign ${action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone"} with its own wallet`, "Unauthorized");
+    if (!signer || !(await this.canSign(signer))) {
+      throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone"} with its own wallet`, "Unauthorized");
     }
     const method = action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone";
     return this.prepare(action, id, signer, method, [scv.u64(id), scv.u32(milestoneIndex)]);
@@ -1292,23 +1306,37 @@ export class LiveService implements ApiService {
       action: label ?? `${method}(${invoiceId})`,
       expiresAtLedger: invocation.validUntil,
       amountStroops: amount?.toString(),
+      ...(StrKey.isValidEd25519PublicKey(signer) ? { authPreimageXdr: invocation.preimageXdr } : {}),
     };
   }
 
-  async submitPrepared(requestId: string, sigJson: WebAuthnSigDataJson) {
+  async submitPrepared(requestId: string, sigJson: WebAuthnSigDataJson | WalletSigJson) {
     this.purgePending();
     const p = this.pending.get(requestId);
     if (!p) throw new HttpError(404, "unknown or expired request id", "RequestExpired");
     if (!GENERIC_ACTIONS.has(p.action)) {
       throw new HttpError(409, `request id ${requestId} was issued for ${p.action}; submit it to /api/invoices/${p.action === "create" ? "submit-create" : `${p.invoiceId}/submit-cancel`}`, "PrepareMismatch");
     }
+    const wallet = "walletSignatureBase64" in sigJson;
+    if (wallet !== StrKey.isValidEd25519PublicKey(p.signer)) {
+      throw new HttpError(400, `${p.signer} signs with ${wallet ? "a passkey assertion" : "walletSignatureBase64 from its wallet"}`, "SignatureKindMismatch");
+    }
+    let sig: ExternalSignature;
+    if (wallet) {
+      const ed25519Signature = new Uint8Array(Buffer.from(sigJson.walletSignatureBase64, "base64"));
+      if (!Keypair.fromPublicKey(p.signer).verify(p.invocation.payload, ed25519Signature)) {
+        throw new HttpError(400, `the wallet signature is not from ${p.signer}; select that account in the wallet and sign again`, "SignatureMismatch");
+      }
+      sig = { ed25519Signature };
+    } else {
+      sig = sigDataFromJson(sigJson);
+    }
     this.pending.delete(requestId);
-    const sig = sigDataFromJson(sigJson);
     const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
     else if (p.action === "release") this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
     this.stateCache = null;
-    return { action: p.action, txHash: r.hash, tx: txInfo(r), result: r.returnValue };
+    return { action: p.action, signedBy: wallet ? ("wallet" as const) : ("passkey" as const), txHash: r.hash, tx: txInfo(r), result: r.returnValue };
   }
 
   async releaseDemo(id: number, milestoneIndex: number) {
@@ -1380,15 +1408,20 @@ export class LiveService implements ApiService {
     const box = await this.depositBox(id, payer);
     let transfer: FundFromBoxResult["transfer"] = null;
     if (sendFirst) {
-      if (inv.pay_symbol !== "XLM") {
-        throw new HttpError(409, `invoice ${id} settles in ${inv.pay_symbol}; the demo external wallet only holds Testnet XLM`, "InsufficientUsdc");
-      }
       assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet");
       const ext = await this.ensureExternalWallet();
       const amount = BigInt(box.dueStroops ?? inv.quoted_pay_amount_stroops);
       const held = await this.xlmBalance(payer);
-      if (held < amount + toE7("5")) await this.topUp(payer, amount + toE7("10") - held);
-      const t = await this.lock.run(() => this.chain.transfer(TESTNET.nativeSac, ext, box.address, amount));
+      const needXlm = (inv.pay_symbol === "XLM" ? amount : 0n) + toE7("5");
+      if (held < needXlm) await this.topUp(payer, needXlm + toE7("5") - held);
+      if (inv.pay_symbol === "USDC") {
+        if ((await this.usdcLine(payer)) === null) {
+          const hash = await this.submitClassic(ext, (b) => b.addOperation(Operation.changeTrust({ asset: new Asset("USDC", TESTNET_USDC_ISSUER) })));
+          this.log(`external wallet opened a Testnet USDC trustline (${hash})`);
+        }
+        await this.ensureSettlementFunds(payer, inv, amount);
+      }
+      const t = await this.lock.run(() => this.chain.transfer(inv.pay_token, ext, box.address, amount));
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
     }
     const args = [scv.u64(id), scv.address(payer)];
@@ -1403,6 +1436,9 @@ export class LiveService implements ApiService {
     this.noteTx(id, "funding", r.hash);
     this.watchedBoxes.delete(`${id}|${payer}`);
     this.stateCache = null;
+    if (sendFirst && inv.pay_symbol === "USDC") {
+      void this.ensureSettlementFunds(payer, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.log(`external wallet restock failed: ${errorMessage(e)}`));
+    }
     return {
       invoiceId: id,
       payer,

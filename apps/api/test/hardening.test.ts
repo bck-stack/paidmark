@@ -638,10 +638,11 @@ describe("LiveService contractor review window", () => {
     splits,
   });
 
-  it("deliver and dispute need a passkey signer in the right role and an open milestone", async () => {
+  it("deliver and dispute need a signer in the right role and an open milestone", async () => {
     const h = harness({ guardian: null });
-    h.s.readInvoice = async () => funded([{ recipient: Keypair.random().publicKey(), bps: 10_000 }]);
-    // A G... lead contractor cannot sign through the passkey flow.
+    // The harness knows one passkey account; any other contract cannot answer a signature request.
+    h.s.readInvoice = async () => funded([{ recipient: ESCROW, bps: 10_000 }]);
+    h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT;
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver"))).toBe("Unauthorized");
     expect(await codeOf(h.svc.milestonePrepare(1011, 0, "deliver"))).toBe("MilestoneAlreadyReleased");
     expect(await codeOf(h.svc.milestonePrepare(1011, 4, "dispute"))).toBe("InvalidMilestoneIndex");

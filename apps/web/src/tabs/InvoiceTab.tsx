@@ -6,7 +6,7 @@ import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
-import { payInvoiceWithPasskey } from "../payInvoice";
+import { payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, usd } from "../format";
 import { payLink } from "../receipts";
@@ -236,7 +236,7 @@ function SingleInvoice({
     setBusy("pay");
     setError(null);
     try {
-      const r = await payInvoiceWithPasskey(created.invoiceId, wallet);
+      const r = await payInvoice(created.invoiceId, wallet.meta.accountAddress, wallet);
       setFunded({ tx: r.tx, fundedStroops: r.result.funded_amount });
       onCreated();
     } catch (e) {
@@ -458,9 +458,10 @@ function SingleInvoice({
             <div className="p-5" data-testid="checkout-card">
               <div className="flex flex-wrap gap-5">
                 <div className="rounded-lg border border-line p-2">
-                  <Qr value={created.muxedAddress} size={148} />
+                  <Qr value={payLink(created.invoiceId)} size={148} label={`QR code of the payment page of invoice #${created.invoiceId}`} />
                 </div>
                 <div className="min-w-0 flex-1">
+                  <p className="mb-3 text-[13px] text-ink-soft">Your client scans this code or opens the pay link. That page offers every way to pay.</p>
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">{copy.depositLabel}</p>
                   <p className="mono mt-1 text-[12px] break-anywhere" data-testid="muxed-address">
                     {created.muxedAddress}
