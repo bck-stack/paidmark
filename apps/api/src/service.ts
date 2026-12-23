@@ -43,6 +43,7 @@ import {
   bytesToHex,
   createSoftwarePasskey,
   decodeMuxedContractLocal,
+  deriveDepositBoxAddress,
   rpIdHash,
   deriveInvoiceAddress,
   errorMessage,
@@ -85,6 +86,10 @@ import {
   HttpError,
   type ApiService,
   type CancelResult,
+  type DepositBoxInfo,
+  type FundFromBoxInput,
+  type FundFromBoxResult,
+  type RefundBoxResult,
   type RequoteResult,
   type CctpAttestationInfo,
   type CctpConfigInfo,
@@ -166,6 +171,9 @@ interface Pending {
 }
 
 /** Actions submitted through the generic `submitPrepared` (fund, release, deliver, dispute). */
+/** How long after it was last shown a deposit box is checked for money. */
+const BOX_WATCH_MS = 60 * 60_000;
+const BOX_WATCH_MAX = 100;
 const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
@@ -266,6 +274,10 @@ export class LiveService implements ApiService {
       else if (/deposit_for_invoice|token\.transfer/.test(p.title)) this.noteTx(p.invoiceId, "funding", p.txHash);
     }
   }
+
+  /** Deposit boxes shown to a payer lately, checked by `sweepDepositBoxes`. */
+  private readonly watchedBoxes = new Map<string, { id: number; payer: string; until: number }>();
+  private readonly boxFunding = new Map<string, Promise<FundFromBoxResult>>();
 
   private noteTx(invoiceId: number, kind: "funding" | "release", hash: string, milestone?: number): void {
     const entry = this.txLog.get(invoiceId) ?? { funding: null, releases: {} };
@@ -585,6 +597,7 @@ export class LiveService implements ApiService {
         reflectorOracle: this.d.references.reflectorOracle,
         reflectorFiatOracle: this.d.references.reflectorFiatOracle,
         redstoneAdapter: this.d.references.redstoneAdapter,
+        chainlinkProxy: this.d.references.chainlinkProxy,
         nativeXlmSac: this.d.references.nativeXlmSac,
         usdcSac: this.d.references.usdcSac,
         cctpTokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
@@ -711,7 +724,8 @@ export class LiveService implements ApiService {
             dispute_timeout_at: String(r.dispute_timeout_at ?? "0"),
           }))
         : null;
-    } catch {
+    } catch (e) {
+      console.warn(`[api] milestone review read failed: ${errorMessage(e)}`);
       return null;
     }
   }
@@ -1306,113 +1320,186 @@ export class LiveService implements ApiService {
   }
 
   /**
-   * Memo-less external wallet funding: a plain SAC transfer to the invoice's
-   * `W...` address, locked into the invoice by
-   * `reconcile_direct_muxed_deposit`. The contract only accepts that call
-   * from the escrow arbiter (this API's arbiter key) with the 32-byte hash of
-   * the transfer transaction as `tx_ref`, each usable once. A contract
-   * cannot see who sent a past transfer or which muxed id it carried, so the
-   * arbiter checks it here first: a CAP-67 SAC `transfer` event from the
-   * payer to the escrow with `to_muxed_id == invoice id`, adding up to the
-   * live quote. That holds for bound and unbound invoices alike, so nobody
-   * can point their own invoice at someone else's deposit.
+   * The deposit box of `id` for `payer`: an address any wallet can pay with a
+   * plain transfer. The escrow derives it from the invoice and the payer, so
+   * the money can only fund this invoice or go back to this payer.
+   */
+  async depositBox(id: number, payer: string): Promise<DepositBoxInfo> {
+    const inv = await this.readInvoice(id);
+    const payable = inv.status === "Draft" && Date.now() / 1000 <= Number(inv.expiry_ts);
+    if (payable && inv.payer && inv.payer !== payer) {
+      throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}, not ${payer}`, "Unauthorized");
+    }
+    const address = await deriveDepositBoxAddress({ escrowContractId: this.escrowId(), invoiceId: id, payer, networkPassphrase: this.d.networkPassphrase });
+    const [balance, live] = await Promise.all([this.chain.tokenBalance(inv.pay_token, address), payable ? this.liveQuote(id) : Promise.resolve(null)]);
+    // Same rule as the contract's `direct_lock_amount`.
+    const floor = (v: string): bigint => (BigInt(v) * BigInt(10_000 - inv.max_slippage_bps)) / 10_000n;
+    const fundable = live !== null && balance > 0n && balance >= floor(live.pay_amount_stroops) && balance >= floor(inv.quoted_pay_amount_stroops);
+    if (payable) {
+      this.watchedBoxes.set(`${id}|${payer}`, { id, payer, until: Date.now() + BOX_WATCH_MS });
+      if (this.watchedBoxes.size > BOX_WATCH_MAX) this.watchedBoxes.delete(this.watchedBoxes.keys().next().value!);
+    }
+    return {
+      invoiceId: id,
+      payer,
+      address,
+      paySymbol: inv.pay_symbol,
+      invoiceStatus: inv.status,
+      balanceStroops: balance.toString(),
+      dueStroops: live?.pay_amount_stroops ?? null,
+      fundable,
+      refundable: !payable && balance > 0n,
+    };
+  }
+
+  /** Locks a deposit box's money into its invoice. Anyone may ask: `fund_from_box` needs no signature. */
+  async fundFromBox(id: number, input: FundFromBoxInput): Promise<FundFromBoxResult> {
+    const payer = input.mode === "demo-wallet" ? this.external.publicKey() : input.payer;
+    const key = `${id}|${payer}`;
+    const running = this.boxFunding.get(key);
+    if (running) return running;
+    const job = this.lockDepositBox(id, payer, input.mode === "demo-wallet").finally(() => this.boxFunding.delete(key));
+    this.boxFunding.set(key, job);
+    return job;
+  }
+
+  private async lockDepositBox(id: number, payer: string, sendFirst: boolean): Promise<FundFromBoxResult> {
+    const inv = await this.readInvoice(id);
+    if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
+    const box = await this.depositBox(id, payer);
+    let transfer: FundFromBoxResult["transfer"] = null;
+    if (sendFirst) {
+      if (inv.pay_symbol !== "XLM") {
+        throw new HttpError(409, `invoice ${id} settles in ${inv.pay_symbol}; the demo external wallet only holds Testnet XLM`, "InsufficientUsdc");
+      }
+      assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet");
+      const ext = await this.ensureExternalWallet();
+      const amount = BigInt(box.dueStroops ?? inv.quoted_pay_amount_stroops);
+      const held = await this.xlmBalance(payer);
+      if (held < amount + toE7("5")) await this.topUp(payer, amount + toE7("10") - held);
+      const t = await this.lock.run(() => this.chain.transfer(TESTNET.nativeSac, ext, box.address, amount));
+      transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
+      this.noteTx(id, "funding", t.hash);
+    }
+    const args = [scv.u64(id), scv.address(payer)];
+    try {
+      await this.chain.read(this.escrowId(), "fund_from_box", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(422, `fund_from_box rejected in simulation: ${name}${name === "AmountTooLow" ? `: ${box.address} does not hold the amount due yet` : ""}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "fund_from_box", args, {});
+    const after = r.returnValue as InvoiceJson;
+    if (!transfer) this.noteTx(id, "funding", r.hash);
+    this.watchedBoxes.delete(`${id}|${payer}`);
+    this.stateCache = null;
+    return {
+      invoiceId: id,
+      payer,
+      depositBox: box.address,
+      transfer,
+      txHash: r.hash,
+      tx: txInfo(r),
+      fundedStroops: after.funded_amount,
+      fundingMethod: after.funding_method,
+      lockedRate: after.locked_fx_rate_e7,
+    };
+  }
+
+  /**
+   * Locks deposits of the boxes shown in the last hour, so a payer can close
+   * the page after sending. `onFunded` gets the same result as the endpoint.
+   */
+  async sweepDepositBoxes(onFunded: (r: FundFromBoxResult) => void): Promise<void> {
+    for (const [key, w] of this.watchedBoxes) {
+      if (Date.now() > w.until) {
+        this.watchedBoxes.delete(key);
+        continue;
+      }
+      if (this.boxFunding.has(key)) continue;
+      try {
+        const box = await this.depositBox(w.id, w.payer);
+        if (box.dueStroops === null) this.watchedBoxes.delete(key);
+        else this.watchedBoxes.set(key, w);
+        if (box.fundable) onFunded(await this.fundFromBox(w.id, { mode: "already-sent", payer: w.payer }));
+      } catch (e) {
+        console.warn(`[api] deposit box of invoice #${w.id} could not be checked: ${errorMessage(e)}`);
+      }
+    }
+  }
+
+  /** Returns a deposit box's money to its payer once it cannot fund the invoice any more. */
+  async refundBox(id: number, payer: string): Promise<RefundBoxResult> {
+    const box = await this.depositBox(id, payer);
+    if (box.balanceStroops === "0") throw new HttpError(409, `the deposit address of ${payer} for invoice ${id} is empty`, "NothingToRefund");
+    if (!box.refundable) {
+      throw new HttpError(409, `invoice ${id} can still be paid from this deposit, so only ${payer} can take it back, by signing refund_box`, "DepositStillPayable");
+    }
+    const inv = await this.readInvoice(id);
+    const r = await this.relay(this.escrowId(), "refund_box", [scv.u64(id), scv.address(payer), scv.address(inv.pay_token)], {});
+    this.log(`deposit box of invoice #${id} returned ${String(r.returnValue)} stroops to ${payer} (${r.hash})`);
+    return { invoiceId: id, payer, depositBox: box.address, paySymbol: box.paySymbol, refundedStroops: String(r.returnValue), txHash: r.hash, tx: txInfo(r) };
+  }
+
+  /**
+   * Arbiter path for a plain SAC transfer that went to the shared `W...`
+   * address. `reconcile_direct_muxed_deposit` accepts only the escrow
+   * arbiter, with the 32-byte hash of the transfer transaction as `tx_ref`,
+   * each usable once. A contract cannot see who sent a past transfer or
+   * which muxed id it carried, so the arbiter checks it here first: a CAP-67
+   * SAC `transfer` event from the payer to the escrow with
+   * `to_muxed_id == invoice id`, adding up to the live quote.
    */
   async reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult> {
     const inv = await this.readInvoice(id);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     const w = deriveInvoiceAddress(this.escrowId(), id);
-    const extPub = this.external.publicKey();
-    const payer = inv.payer ?? (input.mode === "simulate-external" ? extPub : input.payer);
+    const payer = inv.payer ?? input.payer;
     if (!payer) {
       throw new HttpError(400, `invoice ${id} has no bound payer; pass the payer address that sent the transfer`, "PayerRequired");
     }
     if (input.payer && input.payer !== payer) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}, not ${input.payer}`, "Unauthorized");
     }
-    if (input.mode === "simulate-external" && payer !== extPub) {
-      throw new HttpError(409, `invoice ${id} is bound to payer ${payer}; only that wallet can send its deposit`, "Unauthorized");
-    }
     await this.requireManagedArbiter("reconcile direct deposits", "reconcile_direct_muxed_deposit");
-    const isReconciled = async (hash: string): Promise<boolean> =>
-      (await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(hash))])).value != null;
 
-    let transfer: ReconcileResult["transfer"] = null;
-    let txRef: string;
-    let simulate: () => Promise<string | null>;
-    const argsFor = (ref: string) => [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(ref))];
-    const simulateWith = (ref: string) => () =>
-      this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", argsFor(ref)).then(
-        () => null,
-        (e: unknown) => contractErrorName(e),
-      );
-
-    if (input.mode === "simulate-external") {
-      if (inv.pay_symbol !== "XLM") {
-        throw new HttpError(409, `invoice ${id} settles in ${inv.pay_symbol}; the demo external wallet only holds Testnet XLM`, "InsufficientUsdc");
-      }
-      assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet and reconcile the deposit");
-      const ext = await this.ensureExternalWallet();
-      const send = async (amount: bigint) => {
-        const bal = await this.xlmBalance(extPub);
-        if (bal < amount + toE7("5")) await this.topUp(extPub, amount + toE7("10") - bal);
-        return this.lock.run(() => this.chain.transfer(TESTNET.nativeSac, ext, w, amount));
-      };
-      const amount = BigInt((await this.liveQuote(id)).pay_amount_stroops);
-      const t = await send(amount);
-      let sent = amount;
-      // The API made this transfer itself, so its hash is the verified tx_ref.
-      txRef = t.hash;
-      simulate = simulateWith(txRef);
-      transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: sent.toString(), memo: null };
-      this.noteTx(id, "funding", t.hash);
-      // Reflector may tick between the transfer and the reconcile; cover the gap once.
-      if ((await simulate()) === "AmountTooLow") {
-        const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
-        if (live > sent) {
-          await send(live - sent);
-          sent = live;
-          transfer = { ...transfer, amountStroops: sent.toString() };
-        }
-      }
-    } else {
-      // The arbiter's duty before signing: the payer must really have sent at
-      // least the live quote to this invoice's W... address.
-      const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
-      let found: { totalStroops: bigint; txHashes: string[] };
-      try {
-        found = await findInvoiceTransfers(this.chain, {
-          token: inv.pay_token,
-          from: payer,
-          escrow: this.escrowId(),
-          invoiceId: id,
-          startLedger: inv.created_ledger,
-        });
-      } catch (e) {
-        throw new HttpError(502, `could not read transfer events to verify the payer: ${errorMessage(e)}`, "UpstreamError");
-      }
-      if (found.totalStroops < live) {
-        throw new HttpError(
-          403,
-          `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the arbiter only reconciles a deposit whose transfer event names this invoice`,
-          "PayerNotVerified",
-        );
-      }
-      let fresh: string | null = null;
-      for (const h of found.txHashes) {
-        if (!(await isReconciled(h))) {
-          fresh = h;
-          break;
-        }
-      }
-      if (!fresh) {
-        throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
-      }
-      txRef = fresh;
-      simulate = simulateWith(txRef);
+    // The arbiter's duty before signing: the payer must really have sent at
+    // least the live quote to this invoice's W... address.
+    const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
+    let found: { totalStroops: bigint; txHashes: string[] };
+    try {
+      found = await findInvoiceTransfers(this.chain, {
+        token: inv.pay_token,
+        from: payer,
+        escrow: this.escrowId(),
+        invoiceId: id,
+        startLedger: inv.created_ledger,
+      });
+    } catch (e) {
+      throw new HttpError(502, `could not read transfer events to verify the payer: ${errorMessage(e)}`, "UpstreamError");
     }
-
-    const rejected = await simulate();
-    if (rejected) {
+    if (found.totalStroops < live) {
+      throw new HttpError(
+        403,
+        `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the arbiter only reconciles a deposit whose transfer event names this invoice`,
+        "PayerNotVerified",
+      );
+    }
+    let txRef: string | null = null;
+    for (const h of found.txHashes) {
+      if ((await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(h))])).value == null) {
+        txRef = h;
+        break;
+      }
+    }
+    if (!txRef) {
+      throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
+    }
+    const args = [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(txRef))];
+    try {
+      await this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", args);
+    } catch (e) {
+      const rejected = contractErrorName(e);
       const hint =
         rejected === "AmountTooLow"
           ? `: no unallocated deposit of at least the live quote has reached ${w} yet`
@@ -1423,16 +1510,14 @@ export class LiveService implements ApiService {
     }
     // Authorized by the escrow arbiter key; the payer never signs.
     const signers: Record<string, AuthSigner> = { [this.arbiter.publicKey()]: this.arbiter };
-    const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", argsFor(txRef), signers);
+    const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", args, signers);
     const after = r.returnValue as InvoiceJson;
-    if (!transfer) this.noteTx(id, "funding", r.hash);
+    this.noteTx(id, "funding", r.hash);
     this.stateCache = null;
     return {
-      mode: input.mode,
       invoiceId: id,
       muxedAddress: w,
       payer,
-      transfer,
       txRef,
       txHash: r.hash,
       tx: txInfo(r),
@@ -1441,6 +1526,7 @@ export class LiveService implements ApiService {
       lockedRate: after.locked_fx_rate_e7,
     };
   }
+
   /** 409 `ArbiterNotManaged` unless this API's arbiter key is the deployed escrow arbiter. */
   private async requireManagedArbiter(what: string, method: string): Promise<void> {
     const cfg = (await this.chain.read<{ arbiter?: string } | null>(this.escrowId(), "get_config")).value;
@@ -1786,7 +1872,8 @@ export class LiveService implements ApiService {
     try {
       const j = JSON.parse(readFileSync(this.liveRunsPath, "utf8")) as { runs?: unknown };
       return Array.isArray(j.runs) ? (j.runs as HeartbeatRun[]) : [];
-    } catch {
+    } catch (e) {
+      console.warn(`[api] recorded live runs could not be read: ${errorMessage(e)}`);
       return [];
     }
   }
@@ -1922,6 +2009,7 @@ export class LiveService implements ApiService {
       source: "api",
       passkey: this.demo,
     });
+    if (!run.pass) console.error(`[api] live check failed: ${run.passed} of ${run.checks.length} checks passed`);
     this.sessionRuns.push(run);
     if (this.sessionRuns.length > MAX_SESSION_RUNS) this.sessionRuns.shift();
     this.statsCache = null;
@@ -1937,16 +2025,17 @@ export class LiveService implements ApiService {
         checks.push({ id, name, pass: true, value: await fn(), ms: Date.now() - t });
       } catch (e) {
         checks.push({ id, name, pass: false, value: contractErrorName(e), ms: Date.now() - t });
+        console.error(`[api] self-test "${name}" failed: ${contractErrorName(e)}`);
       }
     };
 
-    await run("reflector", "Reflector fiat EUR/USD, USDC and XLM, cross-checked against RedStone", async () => {
+    await run("reflector", "Reflector EUR/USD, USDC and XLM, cross-checked against Chainlink and RedStone", async () => {
       const h = (await this.chain.read<FxHealthJson>(this.d.contracts.fxGuard.contractId, "health")).value;
       if (h.stale) throw new Error("oracle prices are stale");
       if (!h.usdc_depeg_healthy) throw new Error("USDC depeg guard tripped");
-      if (h.diverged) throw new Error("Reflector and RedStone diverge beyond the guard");
+      if (h.diverged) throw new Error("Reflector and its second source diverge beyond the guard");
       const f = (v: string): string => (Number(v) / 1e7).toFixed(4);
-      return `EUR/USD $${f(h.eur_usd_e7)} (fiat feed), USDC $${f(h.usdc_usd_e7)}, XLM $${f(h.xlm_usd_e7)}, peg healthy; RedStone XLM $${f(h.secondary_xlm_usd_e7)} (${h.xlm_deviation_bps} bps apart, limit ${h.max_deviation_bps})`;
+      return `EUR/USD $${f(h.eur_usd_e7)} (fiat feed), USDC $${f(h.usdc_usd_e7)}, XLM $${f(h.xlm_usd_e7)}, peg healthy; Chainlink EUR $${f(h.secondary_eur_usd_e7)} (${h.eur_deviation_bps} bps apart), RedStone XLM $${f(h.secondary_xlm_usd_e7)} (${h.xlm_deviation_bps} bps apart), limit ${h.max_deviation_bps}`;
     });
 
     await run("muxed", "CAP-84 W... invoice lookup", async () => {

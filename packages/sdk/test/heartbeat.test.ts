@@ -28,6 +28,9 @@ const fx = {
   secondary_xlm_usd_e7: "1136700",
   secondary_usdc_usd_e7: "9997800",
   secondary_fresh: true,
+  secondary_eur_usd_e7: "10682000",
+  secondary_eur_fresh: true,
+  eur_deviation_bps: 7,
   xlm_deviation_bps: 11,
   usdc_deviation_bps: 0,
   max_deviation_bps: 200,
@@ -64,10 +67,12 @@ describe("runLiveHeartbeat", () => {
     const c = chain();
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 7, source: "script" });
     expect(run).toMatchObject({ run: 7, source: "script", pass: true, passed: 7, total: 7, xlmSpent: "0", ledger: 6_390_000, protocolVersion: 30 });
-    expect(run.checks.map((x) => x.id)).toEqual(["reflector", "redstone", "depeg", "stats", "invoice-1001", "invoice-1003", "secp256r1"]);
+    expect(run.checks.map((x) => x.id)).toEqual(["reflector", "second-source", "depeg", "stats", "invoice-1001", "invoice-1003", "secp256r1"]);
     expect(run.passkey?.method).toBe("waybill-account-factory.verify_assertion");
     expect(run.reflector).toEqual(reflectorSnapshotOf(fx as never));
     expect(run.reflector?.redstone_xlm_usd_e7).toBe("1136700");
+    expect(run.reflector?.chainlink_eur_usd_e7).toBe("10682000");
+    expect(run.checks[1]!.value).toContain("EUR 7 bps, XLM 11 bps, USDC 0 bps (limit 200 bps)");
     expect(run.reflectorFingerprint).toBe(await reflectorFingerprint(reflectorSnapshotOf(fx as never)));
     expect(await verifyHeartbeatRun(run)).toBe(true);
     expect(c.calls).toContain("CFACTORY.verify_assertion");
@@ -90,7 +95,7 @@ describe("runLiveHeartbeat", () => {
     const run = await runLiveHeartbeat({ chain: c, deployment, run: 2, source: "script", invoices: [{ id: 1001, statuses: ["Refunded"] }] });
     expect(run.pass).toBe(false);
     const failed = run.checks.filter((x) => !x.pass).map((x) => x.id);
-    expect(failed).toEqual(["reflector", "redstone", "depeg", "invoice-1001", "secp256r1"]);
+    expect(failed).toEqual(["reflector", "second-source", "depeg", "invoice-1001", "secp256r1"]);
     expect(run.checks.find((x) => x.id === "secp256r1")?.value).toBe("RpIdMismatch");
     expect(await verifyHeartbeatRun(run)).toBe(true);
   });

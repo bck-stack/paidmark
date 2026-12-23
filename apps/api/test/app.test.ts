@@ -161,13 +161,10 @@ const stub: ApiService = {
     if (id === 1005) throw new HttpError(409, "the escrow arbiter is not this API's sponsor", "ArbiterNotManaged");
     if (id === 1009) throw new HttpError(409, "every transfer was already reconciled", "TxAlreadyReconciled");
     if (id === 1008) throw new HttpError(403, "no transfers from the payer were found", "PayerNotVerified");
-    const mode = (input as { mode: string }).mode;
     return {
-      mode,
       invoiceId: id,
       muxedAddress: "W",
       payer: G,
-      transfer: mode === "simulate-external" ? { txHash: "cd".repeat(32), explorerUrl: "x", amountStroops: "10", memo: null } : null,
       txRef: "cd".repeat(32),
       txHash: tx.txHash,
       tx,
@@ -175,6 +172,29 @@ const stub: ApiService = {
       fundingMethod: "DirectReconcile",
       lockedRate: "1",
     } as never;
+  }),
+  depositBox: rec("depositBox", (id, payer) => {
+    if (id === 1005) throw new HttpError(409, "invoice 1005 is bound to another payer", "Unauthorized");
+    return { invoiceId: id, payer, address: C, paySymbol: "XLM", invoiceStatus: "Draft", balanceStroops: "0", dueStroops: "10", fundable: false, refundable: false } as never;
+  }),
+  fundFromBox: rec("fundFromBox", (id, input) => {
+    if (id === 1004) throw new HttpError(422, "fund_from_box rejected in simulation: AmountTooLow", "AmountTooLow");
+    const demo = (input as { mode: string }).mode === "demo-wallet";
+    return {
+      invoiceId: id,
+      payer: G,
+      depositBox: C,
+      transfer: demo ? { txHash: "cd".repeat(32), explorerUrl: "x", amountStroops: "10", memo: null } : null,
+      txHash: tx.txHash,
+      tx,
+      fundedStroops: "10",
+      fundingMethod: "DepositBox",
+      lockedRate: "1",
+    } as never;
+  }),
+  refundBox: rec("refundBox", (id, payer) => {
+    if (id === 1006) throw new HttpError(409, "invoice 1006 can still be paid", "DepositStillPayable");
+    return { invoiceId: id, payer, depositBox: C, paySymbol: "XLM", refundedStroops: "10", txHash: tx.txHash, tx } as never;
   }),
   milestonePrepare: rec("milestonePrepare", (id, idx, action) => {
     if (id === 1001) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
@@ -529,37 +549,64 @@ describe("invoice endpoints", () => {
   });
 });
 
-describe("external wallet reconcile endpoint", () => {
-  it("POST /api/invoices/:id/reconcile forwards simulate-external and already-sent modes", async () => {
-    const sim = await post("/api/invoices/1006/reconcile", { mode: "simulate-external" });
-    expect(sim.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "reconcile", args: [1006, { mode: "simulate-external" }] });
-    const j = await sim.json();
-    expect(j.transfer.memo).toBeNull();
-    expect(j.fundingMethod).toBe("DirectReconcile");
-    const sent = await post("/api/invoices/1007/reconcile", { mode: "already-sent", payer: G });
-    expect(sent.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "reconcile", args: [1007, { mode: "already-sent", payer: G }] });
-    expect((await sent.json()).transfer).toBeNull();
+describe("deposit box endpoints", () => {
+  it("GET deposit-box needs a valid payer and answers the address with its balance", async () => {
+    const r = await fetch(`${base}/api/invoices/1006/deposit-box?payer=${G}`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ address: C, payer: G, fundable: false });
+    expect(calls.at(-1)).toEqual({ name: "depositBox", args: [1006, G] });
+    expect((await fetch(`${base}/api/invoices/1006/deposit-box`)).status).toBe(400);
+    expect((await fetch(`${base}/api/invoices/1006/deposit-box?payer=nope`)).status).toBe(400);
+    expect((await fetch(`${base}/api/invoices/1005/deposit-box?payer=${G}`)).status).toBe(409);
   });
 
-  it("POST /api/invoices/:id/reconcile validates mode, payer and invoice id", async () => {
+  it("POST fund-from-box forwards both modes and validates them", async () => {
+    const demo = await post("/api/invoices/1006/fund-from-box", { mode: "demo-wallet" });
+    expect(demo.status).toBe(200);
+    expect((await demo.json()).transfer.memo).toBeNull();
+    const sent = await post("/api/invoices/1007/fund-from-box", { mode: "already-sent", payer: G });
+    expect(await sent.json()).toMatchObject({ fundingMethod: "DepositBox", transfer: null });
+    expect(calls.at(-1)).toEqual({ name: "fundFromBox", args: [1007, { mode: "already-sent", payer: G }] });
+    for (const body of [undefined, {}, { mode: "steal" }, { mode: "already-sent" }, { mode: "already-sent", payer: "not-an-address" }]) {
+      expect((await post("/api/invoices/1006/fund-from-box", body)).status).toBe(400);
+    }
+    const low = await post("/api/invoices/1004/fund-from-box", { mode: "already-sent", payer: G });
+    expect([low.status, (await low.json()).code]).toEqual([422, "AmountTooLow"]);
+  });
+
+  it("POST refund-box returns the balance, or 409 while the invoice is payable", async () => {
+    expect((await post("/api/invoices/1007/refund-box", { payer: G })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "refundBox", args: [1007, G] });
+    expect((await (await post("/api/invoices/1006/refund-box", { payer: G })).json()).code).toBe("DepositStillPayable");
+    expect((await post("/api/invoices/1007/refund-box", {})).status).toBe(400);
+  });
+});
+
+describe("external wallet reconcile endpoint", () => {
+  it("POST /api/invoices/:id/reconcile forwards the payer", async () => {
+    const sent = await post("/api/invoices/1007/reconcile", { payer: G });
+    expect(sent.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "reconcile", args: [1007, { payer: G }] });
+    expect((await sent.json()).fundingMethod).toBe("DirectReconcile");
+  });
+
+  it("POST /api/invoices/:id/reconcile validates payer and invoice id", async () => {
     const before = calls.length;
-    for (const body of [undefined, {}, { mode: "steal" }, { mode: "already-sent", payer: "not-an-address" }, { mode: "already-sent", payer: deriveInvoiceAddress(C, 1) }]) {
+    for (const body of [{ payer: "not-an-address" }, { payer: deriveInvoiceAddress(C, 1) }]) {
       const r = await post("/api/invoices/1006/reconcile", body);
       expect(r.status).toBe(400);
       expect((await r.json()).code).toBe("ValidationError");
     }
-    expect((await post("/api/invoices/abc/reconcile", { mode: "already-sent" })).status).toBe(400);
-    expect((await post("/api/invoices/0/reconcile", { mode: "already-sent" })).status).toBe(400);
+    expect((await post("/api/invoices/abc/reconcile", {})).status).toBe(400);
+    expect((await post("/api/invoices/0/reconcile", {})).status).toBe(400);
     expect(calls.length).toBe(before);
   });
 
   it("POST /api/invoices/:id/reconcile maps state conflicts to 409 and AmountTooLow (#22) to 422", async () => {
-    const done = await post("/api/invoices/1001/reconcile", { mode: "already-sent" });
+    const done = await post("/api/invoices/1001/reconcile", {});
     expect(done.status).toBe(409);
     expect((await done.json()).code).toBe("InvalidInvoiceState");
-    const none = await post("/api/invoices/1004/reconcile", { mode: "already-sent" });
+    const none = await post("/api/invoices/1004/reconcile", {});
     expect(none.status).toBe(422);
     const j = await none.json();
     expect(j.code).toBe("AmountTooLow");
@@ -569,13 +616,13 @@ describe("external wallet reconcile endpoint", () => {
 
 describe("arbiter reconcile authorization", () => {
   it("maps an unmanaged arbiter and a reused tx_ref to 409 and an unverified payer (PayerNotVerified) to 403", async () => {
-    const foreign = await post("/api/invoices/1005/reconcile", { mode: "already-sent", payer: G });
+    const foreign = await post("/api/invoices/1005/reconcile", { payer: G });
     expect(foreign.status).toBe(409);
     expect((await foreign.json()).code).toBe("ArbiterNotManaged");
-    const reused = await post("/api/invoices/1009/reconcile", { mode: "already-sent", payer: G });
+    const reused = await post("/api/invoices/1009/reconcile", { payer: G });
     expect(reused.status).toBe(409);
     expect((await reused.json()).code).toBe("TxAlreadyReconciled");
-    const unverified = await post("/api/invoices/1008/reconcile", { mode: "already-sent", payer: G });
+    const unverified = await post("/api/invoices/1008/reconcile", { payer: G });
     expect(unverified.status).toBe(403);
     expect((await unverified.json()).code).toBe("PayerNotVerified");
   });

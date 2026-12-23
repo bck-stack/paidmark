@@ -4,7 +4,7 @@
  * against the deployed contracts (0 XLM spent, nothing submitted):
  *
  * - Reflector fiat EUR/USD, USDC and XLM prices and staleness via waybill-fx-guard.health,
- * - the RedStone cross-check of XLM and USDC (no divergence beyond the guard),
+ * - the cross-check against Chainlink (EUR) and RedStone (XLM, USDC), no divergence beyond the guard,
  * - the USDC depeg guard,
  * - waybill-escrow.get_stats,
  * - invoice #1001 (Completed) and #1003 (Funded),

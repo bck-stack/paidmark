@@ -154,9 +154,9 @@ describe("API on an ephemeral port", () => {
     const js = await (await fetch(base + asset)).text();
     for (const needle of [
       "checkout-view",
-      "External Wallet (Varial / Freighter / SEP-0007)",
+      "Any Stellar Wallet",
       "Open in Stellar Wallet (SEP-0007)",
-      "Simulate External Wallet Transfer & Reconcile",
+      "No wallet? Let the demo wallet pay",
       "Tax & Split Summary",
       "Download Offline Recovery HTML",
     ]) {
@@ -164,11 +164,14 @@ describe("API on an ephemeral port", () => {
     }
   });
 
-  it("POST /api/invoices/:id/reconcile rejects bad input (400) and non-Draft invoices (409)", async () => {
-    assert.equal((await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { mode: "steal" })).status, 400);
-    const r = await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { mode: "already-sent" });
-    assert.equal(r.status, 409);
-    assert.equal(r.body.code, "InvalidInvoiceState");
+  it("fund-from-box and reconcile reject bad input (400) and non-Draft invoices (409)", async () => {
+    assert.equal((await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { payer: "nobody" })).status, 400);
+    assert.equal((await post(`/api/invoices/${OPEN_INVOICE}/fund-from-box`, { mode: "steal" })).status, 400);
+    for (const [path, body] of [["reconcile", {}], ["fund-from-box", { mode: "demo-wallet" }]]) {
+      const r = await post(`/api/invoices/${OPEN_INVOICE}/${path}`, body);
+      assert.equal(r.status, 409);
+      assert.equal(r.body.code, "InvalidInvoiceState");
+    }
   });
 });
 

@@ -44,6 +44,8 @@ export interface Deployment {
     passkeyAccount: { wasmHash: string; wasmBytes: number; uploadTx: string | null; note: string };
     accountFactory: DeployedContract;
     escrow: DeployedContract;
+    /** Deployed by the escrow, one instance per invoice and payer. */
+    depositBox?: { wasmHash: string; wasmBytes: number; uploadTx: string | null; note: string };
   };
   references: {
     /** Reflector crypto feed (XLM, USDC). */
@@ -53,6 +55,8 @@ export interface Deployment {
     reflectorFiatOracle?: string;
     /** RedStone multi-feed adapter (second source for XLM and USDC). */
     redstoneAdapter?: string;
+    /** Chainlink Data Feeds proxy (second source for EUR). */
+    chainlinkProxy?: string;
     nativeXlmSac: string;
     usdcSac: string;
     cctp?: { domain: number; tokenMessengerMinter: string; messageTransmitter: string; cctpForwarder: string };
@@ -232,7 +236,7 @@ export interface InvoiceJson {
   locked_fx_rate_e7: string;
   funded_at: string;
   funded_ledger: number;
-  funding_method: "None" | "MuxedDeposit" | "DirectReconcile";
+  funding_method: "None" | "MuxedDeposit" | "DirectReconcile" | "DepositBox";
 }
 
 export interface MilestoneReceiptJson {
@@ -262,7 +266,8 @@ export interface FxQuoteJson {
 
 /**
  * `waybill-fx-guard.health`: Reflector crypto prices (XLM, USDC), the real
- * EUR/USD rate of the Reflector fiat feed, and the RedStone cross-check.
+ * EUR/USD rate of the Reflector fiat feed, and the second sources: RedStone
+ * for XLM and USDC, Chainlink for EUR.
  */
 export interface FxHealthJson {
   xlm_usd_e7: string;
@@ -282,8 +287,12 @@ export interface FxHealthJson {
   secondary_timestamp: string;
   secondary_fresh: boolean;
   secondary_max_staleness_secs: string;
+  secondary_eur_usd_e7: string;
+  secondary_eur_timestamp: string;
+  secondary_eur_fresh: boolean;
   xlm_deviation_bps: number;
   usdc_deviation_bps: number;
+  eur_deviation_bps: number;
   max_deviation_bps: number;
   diverged: boolean;
 }

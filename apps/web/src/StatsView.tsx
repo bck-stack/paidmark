@@ -63,7 +63,7 @@ export function StatsView() {
       const runsOk = runChecks.filter(Boolean).length;
       const steps = [
         { label: "crypto.subtle SHA-256 of the canonical stats snapshot equals the published fingerprint", ok: local === info.sha256 },
-        { label: "Reflector fiat EUR/USD, USDC, XLM and RedStone fingerprint recomputed in this browser", ok: (await reflectorFingerprint(prices)) === fx },
+        { label: "Reflector, Chainlink and RedStone price fingerprint recomputed in this browser", ok: (await reflectorFingerprint(prices)) === fx },
         { label: `${runsOk}/${runChecks.length} heartbeat run fingerprints recomputed in this browser`, ok: runsOk === runChecks.length && runChecks.length > 0 },
         { label: "Escrow invariant: 0 stroops stranded", ok: info.snapshot.strandedStroops === "0" },
       ];
@@ -179,6 +179,7 @@ export function StatsView() {
               <div className="divide-y divide-line">
                 <KV k="TTL (earliest recorded entry)" v={`ledger ${s.ttl.minLiveUntilLedger.toLocaleString("en-US")}, ${s.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left`} />
                 <KV k="Reflector EUR/USD / USDC / XLM" v={`$${fromE7(s.reflector.eur_usd_e7, 4)} / $${fromE7(s.reflector.usdc_usd_e7, 4)} / $${fromE7(s.reflector.xlm_usd_e7, 4)}`} />
+                {s.reflector.chainlink_eur_usd_e7 !== undefined && <KV k="Chainlink EUR/USD" v={`$${fromE7(s.reflector.chainlink_eur_usd_e7, 4)}`} />}
                 <KV k="RedStone XLM / USDC" v={`$${fromE7(s.reflector.redstone_xlm_usd_e7 ?? "0", 4)} / $${fromE7(s.reflector.redstone_usdc_usd_e7 ?? "0", 4)} (${s.reflector.diverged ? "diverged" : "agrees with Reflector"})`} />
                 <KV k="Oracle" v={`${s.reflector.stale ? "stale" : "fresh"}, USDC peg ${s.reflector.usdc_depeg_healthy ? "healthy" : "broken"}`} />
                 <div className="py-1.5 text-[13px]">

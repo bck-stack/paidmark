@@ -7,7 +7,7 @@ import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkBut
 import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
-import { cpu, currencyLabel, pct, usd } from "../format";
+import { cpu, currencyLabel, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -396,7 +396,7 @@ export function EscrowTab({
                   />
                 )}
                 <KV k="Payer" v={inv.payer ? <AddressLink address={inv.payer} /> : "binds on first deposit"} />
-                <KV k="Funding" v={inv.funding_method === "None" ? "not funded" : inv.funding_method === "DirectReconcile" ? "direct SAC transfer, reconciled" : "deposit_for_invoice to W..."} />
+                <KV k="Funding" v={fundingLabel(inv.funding_method)} />
                 <KV k="Funded" v={`${fromE7(inv.funded_amount, 7)} ${inv.pay_symbol}`} />
                 <KV k="Locked FX rate" v={inv.locked_fx_rate_e7 !== "0" ? `${fromE7(inv.locked_fx_rate_e7, 7)} ${inv.pay_symbol} per ${currencyLabel(inv.invoice_currency)}` : "n/a"} />
                 <KV k="Locked value" v={inv.locked_pay_usd_e7 !== "0" ? usd(inv.locked_pay_usd_e7, 2) : "n/a"} />

@@ -81,6 +81,7 @@ export interface HealthInfo {
     reflectorOracle: string;
     reflectorFiatOracle?: string;
     redstoneAdapter?: string;
+    chainlinkProxy?: string;
     nativeXlmSac: string;
     usdcSac: string;
     cctpTokenMessengerMinter?: string;
@@ -211,16 +212,54 @@ export interface SubmitCreateResult {
   quote: FxQuoteJson;
 }
 
-/**
- * `simulate-external`: the server-held external wallet sends a plain SAC
- * transfer of the live quote to the invoice's `W...` address (no memo), then
- * the deposit is reconciled. `already-sent`: only reconciles a transfer that
- * a real external wallet already made.
- */
-export type ReconcileMode = "simulate-external" | "already-sent";
+/** What a payer needs to pay an invoice with a plain token transfer, from any wallet. */
+export interface DepositBoxInfo {
+  invoiceId: number;
+  payer: string;
+  /** Address derived from the escrow, the invoice and the payer (`deposit_box`). */
+  address: string;
+  paySymbol: string;
+  invoiceStatus: InvoiceView["status"];
+  /** Settlement tokens waiting at the address. */
+  balanceStroops: string;
+  /** Live quote while the invoice is payable, else null. */
+  dueStroops: string | null;
+  /** The balance covers the invoice: `fund_from_box` would lock it. */
+  fundable: boolean;
+  /** The balance cannot fund the invoice any more: `refund_box` returns it without a signature. */
+  refundable: boolean;
+}
 
+/**
+ * `demo-wallet`: the server-held external wallet first sends the live quote
+ * to its deposit box. `already-sent`: locks what `payer` already sent.
+ */
+export type FundFromBoxInput = { mode: "demo-wallet" } | { mode: "already-sent"; payer: string };
+
+export interface FundFromBoxResult {
+  invoiceId: number;
+  payer: string;
+  depositBox: string;
+  transfer: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
+  txHash: string;
+  tx: TxInfo;
+  fundedStroops: string;
+  fundingMethod: string;
+  lockedRate: string;
+}
+
+export interface RefundBoxResult {
+  invoiceId: number;
+  payer: string;
+  depositBox: string;
+  paySymbol: string;
+  refundedStroops: string;
+  txHash: string;
+  tx: TxInfo;
+}
+
+/** Arbiter path for a transfer that went to the shared `W...` address. */
 export interface ReconcileInput {
-  mode: ReconcileMode;
   /**
    * Payer to bind on an invoice without one. The contract only accepts a
    * reconcile authorized by the escrow arbiter (this API's sponsor), and the
@@ -231,11 +270,9 @@ export interface ReconcileInput {
 }
 
 export interface ReconcileResult {
-  mode: ReconcileMode;
   invoiceId: number;
   muxedAddress: string;
   payer: string;
-  transfer: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
   /** Hash of the verified transfer transaction, passed on-chain as `tx_ref` (reusable once). */
   txRef: string;
   txHash: string;
@@ -518,6 +555,9 @@ export interface ApiService {
   prepareRequote(id: number): Promise<SellerPrepareInfo>;
   /** Attaches the creator's WebAuthn assertion and submits `requote_invoice` (fee-bumped). */
   submitRequote(id: number, prepareId: string, sig: WebAuthnSigDataJson): Promise<RequoteResult>;
+  depositBox(id: number, payer: string): Promise<DepositBoxInfo>;
+  fundFromBox(id: number, input: FundFromBoxInput): Promise<FundFromBoxResult>;
+  refundBox(id: number, payer: string): Promise<RefundBoxResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;

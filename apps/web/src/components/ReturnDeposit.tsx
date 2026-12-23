@@ -1,14 +1,24 @@
 import { useState } from "react";
 import { fromE7 } from "@waybill/sdk/browser";
-import { api, type InvoiceView } from "../api";
+import { ApiError, api, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { ACCOUNT_RE } from "./ExternalWalletPay";
 import { Badge, Button, ErrorNote, TxLink, inputBase } from "./ui";
 
-type Refunded = Awaited<ReturnType<typeof api.refundUnallocated>>;
+type Refunded = { refundedStroops: string; paySymbol: string; txHash: string };
+
+/** The payer's own deposit address first; the shared W... address, through the arbiter, when that one is empty. */
+async function returnDeposit(invoiceId: number, payer: string): Promise<Refunded> {
+  try {
+    return await api.refundBox(invoiceId, payer);
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.code !== "NothingToRefund") throw e;
+    return api.refundUnallocated(invoiceId, payer);
+  }
+}
 
 /**
- * Way back for a transfer that reached the invoice's W... address but never
+ * Way back for a transfer that reached one of the invoice's addresses but never
  * funded it: sent twice, sent too much, or sent after the invoice was closed.
  * The money can only go back to the account that sent it.
  */
@@ -24,7 +34,7 @@ export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
     setError(null);
     setDone(null);
     try {
-      setDone(await api.refundUnallocated(Number(inv.id), sender));
+      setDone(await returnDeposit(Number(inv.id), sender));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -35,12 +45,12 @@ export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
   return (
     <details className="rounded-lg border border-line px-4 py-3 text-[13px]" data-testid="return-deposit">
       <summary className="cursor-pointer font-semibold select-none">
-        {plain ? "Sent too much, or sent it twice? Get it back" : "Refund an unallocated deposit (refund_unallocated_deposit)"}
+        {plain ? "Sent too much, or sent it twice? Get it back" : "Refund a stray deposit (refund_box, refund_unallocated_deposit)"}
       </summary>
       <p className="mt-2 text-[12px] text-ink-soft">
         {plain
-          ? "Enter the account you paid from. Money that reached this invoice's address without paying it goes back to that account."
-          : "The arbiter looks up SAC transfer events from this sender to the W... address (last 7 days) and refunds only what no invoice holds, only to that sender. Each transfer hash works once."}
+          ? "Enter the account you paid with. Money that reached this invoice's address without paying it goes back to that account."
+          : "refund_box empties this payer's deposit box once the invoice is not payable; it needs no signature and can only pay the payer. If the box is empty, the arbiter looks up SAC transfer events from this sender to the shared W... address (last 7 days) and refunds only what no invoice holds, only to that sender."}
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <input
@@ -48,7 +58,7 @@ export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
           value={sender}
           onChange={(e) => setSender(e.target.value.trim())}
           placeholder="GABC..."
-          aria-label="Account you sent from"
+          aria-label="Account you paid with"
           spellCheck={false}
           autoComplete="off"
           data-testid="return-deposit-sender"

@@ -97,6 +97,13 @@ function parseId(invoiceId: string | number | bigint): bigint {
   return v;
 }
 
+/** Invoice id as the 8 big-endian bytes the contracts use. */
+export function invoiceIdBytes(invoiceId: string | number | bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, parseId(invoiceId), false);
+  return out;
+}
+
 /** `W...` address for `(contractId, invoiceId)`. */
 export function encodeMuxedContractLocal(contractId: string, invoiceId: string | number | bigint): string {
   const contract = decodeContractId(contractId);
@@ -138,6 +145,11 @@ function isStrKey(version: number, s: string, payloadLen: number): boolean {
 /** Valid `G...` ed25519 account id (checksum verified, no Stellar SDK). */
 export function isAccountIdLocal(s: string): boolean {
   return isStrKey(VERSION_ACCOUNT, s, 32);
+}
+
+/** The 32-byte ed25519 key of a `G...` account id. */
+export function decodeAccountId(accountId: string): Uint8Array {
+  return decodeCheck(VERSION_ACCOUNT, accountId, 32);
 }
 
 /** Valid `M...` muxed account (checksum verified). */

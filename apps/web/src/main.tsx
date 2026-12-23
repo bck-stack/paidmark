@@ -8,6 +8,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ModeProvider } from "./mode";
+import { installErrorReporting } from "./monitoring";
+
+installErrorReporting();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

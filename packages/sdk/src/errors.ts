@@ -32,7 +32,7 @@ export const WAYBILL_ERRORS: Record<number, { name: string; message: string }> =
   30: { name: "MilestoneDisputed", message: "The milestone is disputed and waits for the escrow arbiter (refunds reopen 14 days after the dispute if it is not resolved)." },
   31: { name: "MilestoneNotDelivered", message: "The contractor has not marked this milestone delivered." },
   32: { name: "ReviewWindowClosed", message: "The review window for this delivered milestone has closed." },
-  33: { name: "OracleDivergence", message: "Reflector and RedStone prices are both fresh but further apart than the guard allows." },
+  33: { name: "OracleDivergence", message: "Reflector and the second price source (RedStone, or Chainlink for EUR) are both fresh but further apart than the guard allows." },
   34: { name: "InsufficientUnallocated", message: "The escrow holds less unallocated balance than this refund; funded invoices are never touched." },
 };
 

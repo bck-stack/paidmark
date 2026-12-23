@@ -239,10 +239,10 @@ describe("webhook routes", () => {
   });
 
   it("reconcile emits invoice.reconciled", async () => {
-    await postJson(base, "/api/invoices/1006/reconcile", { mode: "already-sent" });
+    await postJson(base, "/api/invoices/1006/reconcile", {});
     const e = await latest();
     expect(e).toMatchObject({ eventType: "invoice.reconciled", invoiceId: 1006 });
-    expect(JSON.parse(e.payloadJson).data).toMatchObject({ mode: "already-sent", fundingMethod: "DirectReconcile", fundedAmount: "5" });
+    expect(JSON.parse(e.payloadJson).data).toMatchObject({ fundingMethod: "DirectReconcile", fundedAmount: "5" });
     expectSigned(e);
   });
 

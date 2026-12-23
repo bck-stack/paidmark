@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Extends the TTL of every ledger entry the Waybill Testnet demo depends on:
- * - Wasm code of all 4 contracts (fx-guard, passkey-account, account-factory,
- *   escrow),
+ * - Wasm code of all 5 contracts (fx-guard, passkey-account, account-factory,
+ *   escrow, deposit-box),
  * - contract instances of fx-guard, account-factory, escrow and the demo
  *   passkey accounts,
  * - persistent data: escrow invoices, receipts and tracked balances, factory
@@ -92,6 +92,7 @@ function wantedEntries() {
     { label: "waybill-passkey-account Wasm code", kind: "code", wasmHash: c.passkeyAccount.wasmHash, key: codeKey(c.passkeyAccount.wasmHash) },
     { label: "waybill-account-factory Wasm code", kind: "code", wasmHash: c.accountFactory.wasmHash, key: codeKey(c.accountFactory.wasmHash) },
     { label: "waybill-escrow Wasm code", kind: "code", wasmHash: c.escrow.wasmHash, key: codeKey(c.escrow.wasmHash) },
+    { label: "waybill-deposit-box Wasm code", kind: "code", wasmHash: c.depositBox.wasmHash, key: codeKey(c.depositBox.wasmHash) },
     { label: "waybill-fx-guard instance", kind: "instance", key: instanceKey(c.fxGuard.contractId) },
     { label: "waybill-account-factory instance", kind: "instance", key: instanceKey(c.accountFactory.contractId) },
     { label: "waybill-escrow instance", kind: "instance", key: instanceKey(c.escrow.contractId) },

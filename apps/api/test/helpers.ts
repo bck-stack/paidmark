@@ -103,12 +103,13 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     }),
     submitRequote: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, paySymbol: "XLM", previousPayAmountStroops: "50000000", quotedPayAmountStroops: "54000000", quotedFxRateE7: "108000000", authorizedBy: "creator-passkey" as const }),
     submitCancel: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, refundedStroops: "50000000", payer: G, status: "Refunded" as const, authorizedBy: "creator-passkey" as const }),
-    reconcile: async (id, input) => ({
-      mode: input.mode,
+    depositBox: async () => ({}) as never,
+    fundFromBox: async () => ({}) as never,
+    refundBox: async () => ({}) as never,
+    reconcile: async (id) => ({
       invoiceId: id,
       muxedAddress: "WAAA",
       payer: G,
-      transfer: null,
       txRef: "cd".repeat(32),
       txHash: TX_HASH,
       tx,

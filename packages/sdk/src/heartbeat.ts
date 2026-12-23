@@ -111,13 +111,19 @@ export async function runLiveHeartbeat(opts: HeartbeatOptions): Promise<Heartbea
         }
       : { id: "reflector", name: "Reflector fiat EUR/USD, USDC and XLM live prices", pass: false, value: fx.ok ? "" : fx.error, ms: fx.ms },
   );
+  const second = (name: string, bps: number | undefined, fresh: boolean | undefined) => `${name} ${fresh ? `${bps ?? 0} bps` : "not fresh, skipped"}`;
   checks.push({
-    id: "redstone",
-    name: "RedStone cross-check of XLM and USDC (no divergence)",
+    id: "second-source",
+    name: "Second price source: Chainlink for EUR, RedStone for XLM and USDC (no divergence)",
     pass: reflector !== null && !reflector.diverged,
-    value: reflector
-      ? `RedStone XLM ${usd(reflector.redstone_xlm_usd_e7)}, USDC ${usd(reflector.redstone_usdc_usd_e7)}${fx.ok ? ` (${fx.value.xlm_deviation_bps ?? 0} / ${fx.value.usdc_deviation_bps ?? 0} bps from Reflector, limit ${fx.value.max_deviation_bps ?? 0}${fx.value.secondary_fresh ? "" : ", RedStone not fresh: cross-check skipped"})` : ""}${reflector.diverged ? ", DIVERGED" : ""}`
-      : "no price data",
+    value:
+      reflector && fx.ok
+        ? `Chainlink EUR ${usd(reflector.chainlink_eur_usd_e7 ?? "0")}, RedStone XLM ${usd(reflector.redstone_xlm_usd_e7)}, USDC ${usd(reflector.redstone_usdc_usd_e7)}; apart from Reflector: ${[
+            second("EUR", fx.value.eur_deviation_bps, fx.value.secondary_eur_fresh),
+            second("XLM", fx.value.xlm_deviation_bps, fx.value.secondary_fresh),
+            second("USDC", fx.value.usdc_deviation_bps, fx.value.secondary_fresh),
+          ].join(", ")} (limit ${fx.value.max_deviation_bps ?? 0} bps)${reflector.diverged ? ", DIVERGED" : ""}`
+        : "no price data",
     ms: fx.ms,
   });
   checks.push({
@@ -197,6 +203,7 @@ export function reflectorSnapshotOf(h: FxHealthJson): ReflectorSnapshot {
     stale: h.stale === true,
     redstone_xlm_usd_e7: String(h.secondary_xlm_usd_e7 ?? "0"),
     redstone_usdc_usd_e7: String(h.secondary_usdc_usd_e7 ?? "0"),
+    ...(h.secondary_eur_usd_e7 === undefined ? {} : { chainlink_eur_usd_e7: String(h.secondary_eur_usd_e7) }),
     diverged: h.diverged === true,
   };
 }

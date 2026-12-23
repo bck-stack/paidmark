@@ -274,7 +274,7 @@ describe("LiveService 3-key role separation", () => {
     expect(await codeOf(g.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(g.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("InvalidRecoveryCode");
     const asSponsor = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
     asSponsor.s.readInvoice = async () => ({ id: "1010", payer: Keypair.random().publicKey(), status: "Draft" });
-    expect(await codeOf(asSponsor.svc.reconcile(1010, { mode: "already-sent" }))).toBe("ArbiterNotManaged");
+    expect(await codeOf(asSponsor.svc.reconcile(1010, {}))).toBe("ArbiterNotManaged");
     expect([...h.relayed, ...g.relayed, ...asSponsor.relayed]).toHaveLength(0);
   });
 });
@@ -391,9 +391,9 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     (h.svc.chain as unknown as Record<string, unknown>).server = transferEvents(Keypair.random().publicKey(), []);
     const mallory = Keypair.random().publicKey();
     h.s.readInvoice = async () => invoice({ creator: h.channel.publicKey() });
-    expect(await codeOf(h.svc.reconcile(1010, { mode: "already-sent", payer: mallory }))).toBe("PayerNotVerified");
+    expect(await codeOf(h.svc.reconcile(1010, { payer: mallory }))).toBe("PayerNotVerified");
     h.s.readInvoice = async () => invoice({ creator: mallory, payer: mallory });
-    expect(await codeOf(h.svc.reconcile(1010, { mode: "already-sent" }))).toBe("PayerNotVerified");
+    expect(await codeOf(h.svc.reconcile(1010, {}))).toBe("PayerNotVerified");
     expect(h.relayed).toHaveLength(0);
   });
 
@@ -405,7 +405,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     // Mallory's own transfer went to the victim's W... (muxed id 1009), and
     // the victim's transfer is not from Mallory.
     (h.svc.chain as unknown as Record<string, unknown>).server = transferEvents(mallory, ["ee".repeat(32)], 1009n);
-    expect(await codeOf(h.svc.reconcile(1010, { mode: "already-sent" }))).toBe("PayerNotVerified");
+    expect(await codeOf(h.svc.reconcile(1010, {}))).toBe("PayerNotVerified");
     expect(h.relayed).toHaveLength(0);
   });
 
@@ -415,7 +415,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     h.s.readInvoice = async () => invoice({ creator: Keypair.random().publicKey() });
     h.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
     (h.svc.chain as unknown as Record<string, unknown>).server = transferEvents(payer, ["cd".repeat(32)]);
-    const r = await h.svc.reconcile(1010, { mode: "already-sent", payer });
+    const r = await h.svc.reconcile(1010, { payer });
     expect(r.payer).toBe(payer);
     expect(r.txRef).toBe("cd".repeat(32));
     const call = h.relayed.at(-1)!;
@@ -434,19 +434,19 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     h.s.readInvoice = async () => invoice({ payer });
     h.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
     (h.svc.chain as unknown as Record<string, unknown>).server = transferEvents(payer, [used, fresh]);
-    expect((await h.svc.reconcile(1010, { mode: "already-sent" })).txRef).toBe(fresh);
+    expect((await h.svc.reconcile(1010, {})).txRef).toBe(fresh);
     const all = harness({ guardian: null }, { reconciled: [used] });
     all.s.readInvoice = async () => invoice({ payer });
     all.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
     (all.svc.chain as unknown as Record<string, unknown>).server = transferEvents(payer, [used]);
-    expect(await codeOf(all.svc.reconcile(1010, { mode: "already-sent" }))).toBe("TxAlreadyReconciled");
+    expect(await codeOf(all.svc.reconcile(1010, {}))).toBe("TxAlreadyReconciled");
     expect(all.relayed).toHaveLength(0);
   });
 
   it("refuses with ArbiterNotManaged when the escrow arbiter is not this API's arbiter key", async () => {
     const h = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
     h.s.readInvoice = async () => invoice({ payer: Keypair.random().publicKey() });
-    expect(await codeOf(h.svc.reconcile(1010, { mode: "already-sent" }))).toBe("ArbiterNotManaged");
+    expect(await codeOf(h.svc.reconcile(1010, {}))).toBe("ArbiterNotManaged");
     expect(h.relayed).toHaveLength(0);
   });
 

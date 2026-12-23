@@ -8,11 +8,11 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@waybill/sdk/browser";
-import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type ReconcileResult, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { CctpPanel } from "./components/Rails";
-import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
+import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
 import { ReturnDeposit } from "./components/ReturnDeposit";
@@ -47,7 +47,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const [lastTx, setLastTx] = useState<(TxInfo & { what: string }) | null>(null);
   const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
   const [payMode, setPayMode] = useState<"passkey" | "external">("passkey");
-  const [lastReconcile, setLastReconcile] = useState<ReconcileResult | null>(null);
+  const [lastDeposit, setLastDeposit] = useState<LockedDeposit | null>(null);
   const [arrived, setArrived] = useState(false);
   const onArrived = useCallback(() => setArrived(true), []);
 
@@ -153,16 +153,17 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
       setBusy(null);
     }
   };
-  const reconcile = async (mode: ReconcileMode, payer?: string) => {
-    setBusy(mode);
+  const lockDeposit = async (what: string, fn: () => Promise<LockedDeposit>) => {
+    setBusy(what);
     setError(null);
     try {
-      const r = await api.reconcile(Number(inv.id), mode, payer);
-      setLastReconcile(r);
+      setLastDeposit(await fn());
       setLastTx(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      // The server may have locked the deposit first; the reload then shows a funded invoice.
+      await load();
     } finally {
       setBusy(null);
     }
@@ -363,7 +364,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                   testIdPrefix="pay-mode"
                   options={[
                     { value: "passkey", label: "Passkey / Gasless Demo" },
-                    { value: "external", label: "External Wallet (Varial / Freighter / SEP-0007)" },
+                    { value: "external", label: "Any Stellar Wallet" },
                   ]}
                 />
               </div>
@@ -396,7 +397,9 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                   busy={busy}
                   withinGuard={withinGuard}
                   withinDemoCap={demoPayable}
-                  onReconcile={reconcile}
+                  escrowId={escrowId}
+                  onFund={(input) => void lockDeposit(input.mode, () => api.fundFromBox(Number(inv.id), input))}
+                  onReconcile={(payer) => void lockDeposit("reconcile", () => api.reconcile(Number(inv.id), payer))}
                 />
               )}
             </div>
@@ -450,20 +453,20 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
               </Button>
             </div>
           )}
-          {lastReconcile && (
+          {lastDeposit && (
             <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="reconcile-result">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="forest">Reconciled ({lastReconcile.fundingMethod})</Badge>
-                <TxLink hash={lastReconcile.txHash} label="reconcile_direct_muxed_deposit on Stellar Expert" />
+                <Badge tone="forest">Payment locked in escrow</Badge>
+                <TxLink hash={lastDeposit.txHash} label="View on Stellar Expert" />
               </div>
               <div className="mt-2 divide-y divide-forest/15">
-                {lastReconcile.transfer && (
-                  <KV k="Plain SAC transfer to W... (memo: none)" v={<TxLink hash={lastReconcile.transfer.txHash} />} />
+                {lastDeposit.transfer && (
+                  <KV k="Plain transfer (no memo)" v={<TxLink hash={lastDeposit.transfer.txHash} />} />
                 )}
-                {lastReconcile.transfer && <KV k="Sent" v={`${fromE7(lastReconcile.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
-                <KV k="Locked into escrow" v={`${fromE7(lastReconcile.fundedStroops, 7)} ${inv.pay_symbol}`} />
-                <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastReconcile.payer} />} />
-                <KV k="Reconcile fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
+                {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
+                <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastDeposit.payer} />} />
+                <KV k="Network fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
               </div>
             </div>
           )}

@@ -135,20 +135,31 @@ export interface RequoteResult {
   authorizedBy: "creator-passkey" | "relayer-cancel-code";
 }
 
-export interface ReconcileResult {
-  mode: "simulate-external" | "already-sent";
+/** A plain transfer locked into the escrow, from a deposit box or (arbiter path) the shared W... address. */
+export interface LockedDeposit {
   invoiceId: number;
-  muxedAddress: string;
   payer: string;
-  transfer: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
-  /** Verified transfer tx hash passed on-chain as `tx_ref`. */
-  txRef?: string;
   txHash: string;
   tx: TxInfo;
   fundedStroops: string;
   fundingMethod: string;
   lockedRate: string;
+  /** The demo wallet's own transfer, when it paid. */
+  transfer?: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
 }
+
+export interface DepositBoxInfo {
+  invoiceId: number;
+  payer: string;
+  address: string;
+  paySymbol: string;
+  balanceStroops: string;
+  dueStroops: string | null;
+  fundable: boolean;
+  refundable: boolean;
+}
+
+export type FundFromBoxInput = { mode: "demo-wallet" } | { mode: "already-sent"; payer: string };
 
 export interface ReceiptInfo {
   invoiceId: number;
@@ -474,8 +485,11 @@ export const api = {
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),
-  reconcile: (id: number, mode: ReconcileResult["mode"], payer?: string) =>
-    call<ReconcileResult>("POST", `/api/invoices/${id}/reconcile`, payer ? { mode, payer } : { mode }),
+  depositBox: (id: number, payer: string) => call<DepositBoxInfo>("GET", `/api/invoices/${id}/deposit-box?payer=${payer}`),
+  fundFromBox: (id: number, input: FundFromBoxInput) => call<LockedDeposit>("POST", `/api/invoices/${id}/fund-from-box`, input),
+  refundBox: (id: number, payer: string) =>
+    call<{ refundedStroops: string; paySymbol: string; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/refund-box`, { payer }),
+  reconcile: (id: number, payer: string) => call<LockedDeposit>("POST", `/api/invoices/${id}/reconcile`, { payer }),
   /** Arbiter refund of a verified W... deposit that no invoice holds, back to its sender. */
   refundUnallocated: (id: number, payer: string) =>
     call<{ refundedStroops: string; txRef: string; refKind: "transfer" | "excess"; txHash: string; tx: TxInfo; paySymbol: string }>("POST", `/api/invoices/${id}/refund-unallocated`, { payer }),

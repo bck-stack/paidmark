@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Deploys the 4 Waybill contracts to Stellar Testnet and records live proof
+ * Deploys the 5 Waybill contracts to Stellar Testnet and records live proof
  * transactions in deployments/testnet.json: proofs 1 to 11, Proof #14
  * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
  * through `delegate_auth`, fee-bumped), Proof #17 (`refund_unallocated_deposit`
- * of an underpaid direct W... transfer, single-use tx_ref) and Proof #18
- * (`requote_invoice`). Proofs 12 and 13 (live USDC settlement) are added
+ * of an underpaid direct W... transfer, single-use tx_ref), Proof #18
+ * (`requote_invoice`) and Proofs #19 and #20 (a plain transfer to a deposit
+ * box locked by an unrelated account, and a late one returned to its payer). Proofs 12 and 13 (live USDC settlement) are added
  * afterwards by scripts/prove-usdc-invoice.mjs.
  *
  * Three separate demo keys (role separation):
@@ -18,9 +19,10 @@
  * The sponsor, relayer channel and external payer keys are reused from an
  * existing .env; the arbiter and guardian keys are generated once and kept.
  *
- * waybill-fx-guard reads three oracles: the Reflector crypto feed (XLM,
- * USDC), the Reflector fiat feed (real EUR/USD) and the RedStone adapter
- * (second source for XLM and USDC, OracleDivergence beyond 200 bps).
+ * waybill-fx-guard reads four oracles: the Reflector crypto feed (XLM,
+ * USDC) and fiat feed (real EUR/USD), and as second sources the Chainlink
+ * proxy (EUR) and the RedStone adapter (XLM, USDC), with OracleDivergence
+ * beyond 200 bps.
  *
  * Usage: node scripts/deploy-testnet.mjs [--skip-build]
  *
@@ -42,6 +44,7 @@ import {
   TESTNET,
   WaybillStellar,
   createSoftwarePasskey,
+  deriveDepositBoxAddress,
   deriveInvoiceAddress,
   explorerContract,
   explorerTx,
@@ -63,11 +66,12 @@ const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
 const STALENESS_SECS = 900;
 /** Reflector fiat feed window (it publishes every 5 minutes). */
 const FIAT_STALENESS_SECS = 3_600;
-/** RedStone pushes on deviation or about once a day on Testnet. */
+/** Chainlink and RedStone push on deviation or about once a day on Testnet. */
 const SECONDARY_STALENESS_SECS = 86_400;
 const MAX_DEVIATION_BPS = 200;
 const DEPEG_BPS = 200;
 const REFLECTOR_FIAT_ORACLE = "CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W";
+const CHAINLINK_PROXY = "CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4";
 const REDSTONE_ADAPTER = "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3";
 const CCTP = {
   domain: 27,
@@ -247,6 +251,8 @@ async function main() {
   const accountWasm = await upload("waybill_passkey_account");
   const factoryWasm = await upload("waybill_account_factory");
   const escrowWasm = await upload("waybill_escrow");
+  // Never deployed here: the escrow creates one instance per invoice and payer.
+  const boxWasm = await upload("waybill_deposit_box");
   await ensureDeployerFunds(deployer);
 
   const fx = deploy(fxWasm.wasmHash, [
@@ -254,6 +260,7 @@ async function main() {
     "--crypto_oracle", TESTNET.reflectorOracle,
     "--fiat_oracle", REFLECTOR_FIAT_ORACLE,
     "--secondary_oracle", REDSTONE_ADAPTER,
+    "--eur_secondary_oracle", CHAINLINK_PROXY,
     "--max_staleness_secs", String(STALENESS_SECS),
     "--fiat_max_staleness_secs", String(FIAT_STALENESS_SECS),
     "--secondary_max_staleness_secs", String(SECONDARY_STALENESS_SECS),
@@ -295,7 +302,7 @@ async function main() {
   }
   const taxVault = Keypair.random();
   const studioOps = Keypair.random();
-  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId, "--arbiter", arbiter.publicKey()]);
+  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId, "--arbiter", arbiter.publicKey(), "--deposit_box_wasm", boxWasm.wasmHash]);
   log(`escrow ${escrow.contractId} (arbiter ${arbiter.publicKey()}, not the fee sponsor)`);
 
   /* -------- 2. helper Testnet accounts -------- */
@@ -341,9 +348,14 @@ async function main() {
   });
   const q = quoteTx.returnValue;
   const fxHealth0 = (await chain.read(fx.contractId, "health")).value;
-  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from the live Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against RedStone", quoteTx, {
+  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from the live Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone", quoteTx, {
     contract: "waybill-fx-guard",
     quote: q,
+    chainlink: {
+      eurUsdE7: fxHealth0.secondary_eur_usd_e7,
+      eurDeviationBps: fxHealth0.eur_deviation_bps,
+      fresh: fxHealth0.secondary_eur_fresh,
+    },
     redstone: {
       xlmUsdE7: fxHealth0.secondary_xlm_usd_e7,
       xlmDeviationBps: fxHealth0.xlm_deviation_bps,
@@ -351,7 +363,7 @@ async function main() {
       fresh: fxHealth0.secondary_fresh,
       diverged: fxHealth0.diverged,
     },
-    summary: `25 EUR = ${fromE7(q.pay_amount_stroops, 7)} XLM (fiat EUR/USD $${fromE7(q.invoice_price_e7, 4)}, XLM $${fromE7(q.pay_usd_e7, 4)}; RedStone XLM $${fromE7(fxHealth0.secondary_xlm_usd_e7, 4)}, ${fxHealth0.xlm_deviation_bps} bps apart)`,
+    summary: `25 EUR = ${fromE7(q.pay_amount_stroops, 7)} XLM (fiat EUR/USD $${fromE7(q.invoice_price_e7, 4)}, XLM $${fromE7(q.pay_usd_e7, 4)}; Chainlink EUR $${fromE7(fxHealth0.secondary_eur_usd_e7, 4)}, ${fxHealth0.eur_deviation_bps} bps apart; RedStone XLM $${fromE7(fxHealth0.secondary_xlm_usd_e7, 4)}, ${fxHealth0.xlm_deviation_bps} bps apart)`,
   });
 
   /* -------- Tx 2 / 3: passkey smart accounts via factory (fee-bumped) -------- */
@@ -678,7 +690,7 @@ async function main() {
   );
 
   /* -------- Tx 17: refund_unallocated_deposit -------- */
-  // A real customer sends half the quote straight to W...: below the
+  // The payer sends half the quote straight to W...: below the
   // slippage floor, so it can never be reconciled. The arbiter refunds the
   // exact stroops to the verified sender, with that transfer's hash as the
   // single-use tx_ref; the funded invoices above are untouched.
@@ -762,6 +774,53 @@ async function main() {
     },
   );
 
+  /* -------- Tx 19 / 20: deposit box -------- */
+  // A plain transfer to the payer's own deposit address. The relayer, which
+  // has no role in the escrow, locks it: no arbiter and no payer signature.
+  const c6 = await createInvoice("Any-wallet payment (deposit box proof)", null);
+  const id6 = Number(c6.returnValue);
+  setup(`waybill-escrow.create_invoice #${id6}`, c6, { invoiceId: id6 });
+  const boxArgs = [scv.u64(id6), scv.address(externalPayer.publicKey())];
+  const box = (await chain.read(escrow.contractId, "deposit_box", boxArgs)).value;
+  const boxLocal = await deriveDepositBoxAddress({
+    escrowContractId: escrow.contractId,
+    invoiceId: id6,
+    payer: externalPayer.publicKey(),
+    networkPassphrase: TESTNET.networkPassphrase,
+  });
+  if (box !== boxLocal) throw new Error(`deposit_box is ${box}, the SDK derived ${boxLocal}`);
+  const amount6 = await liveQuote(id6);
+  const boxTransfer = await chain.transfer(TESTNET.nativeSac, externalPayer, box, amount6);
+  setup(`Plain SAC transfer of ${fromE7(amount6, 7)} XLM from the external wallet to its deposit box ${box} (invoice #${id6}), no memo`, boxTransfer, { invoiceId: id6, amountStroops: amount6.toString() });
+  const boxFund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "fund_from_box", args: boxArgs });
+  if (boxFund.returnValue.status !== "Funded" || boxFund.returnValue.payer !== externalPayer.publicKey()) throw new Error("fund_from_box did not bind and fund the invoice");
+  record(19, `waybill-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature`, boxFund, {
+    contract: "waybill-escrow",
+    invoiceId: id6,
+    depositBox: box,
+    payer: externalPayer.publicKey(),
+    submittedBy: relayer.publicKey(),
+    transferTx: boxTransfer.hash,
+    fundedStroops: boxFund.returnValue.funded_amount,
+    fundingMethod: boxFund.returnValue.funding_method,
+  });
+  const late = toE7("3");
+  const lateTransfer = await chain.transfer(TESTNET.nativeSac, externalPayer, box, late);
+  setup(`Late SAC transfer of 3 XLM to the deposit box of the already funded invoice #${id6}`, lateTransfer, { invoiceId: id6, amountStroops: late.toString() });
+  const payerBefore = await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey());
+  const boxRefund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "refund_box", args: [...boxArgs, scv.address(TESTNET.nativeSac)] });
+  const payerGot = (await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey())) - payerBefore;
+  if (payerGot !== late || String(boxRefund.returnValue) !== late.toString()) throw new Error(`refund_box returned ${payerGot}, expected ${late}`);
+  record(20, `waybill-escrow.refund_box #${id6}: a second transfer that arrived after funding returned in full to the payer, submitted by an unrelated account that cannot choose the destination`, boxRefund, {
+    contract: "waybill-escrow",
+    invoiceId: id6,
+    depositBox: box,
+    payer: externalPayer.publicKey(),
+    submittedBy: relayer.publicKey(),
+    transferTx: lateTransfer.hash,
+    refundedStroops: late.toString(),
+  });
+
   /* -------- live CCTP reachability (read-only) -------- */
   const cctpLive = {};
   for (const [k, id, m] of [
@@ -795,12 +854,14 @@ async function main() {
       passkeyAccount: { wasmHash: accountWasm.wasmHash, wasmBytes: accountWasm.sizeBytes, uploadTx: accountWasm.uploadTx, note: "Deployed per user by waybill-account-factory" },
       accountFactory: { contractId: factory.contractId, wasmHash: factoryWasm.wasmHash, wasmBytes: factoryWasm.sizeBytes, uploadTx: factoryWasm.uploadTx, deployTx: factory.deployTx, explorerUrl: explorerContract(factory.contractId) },
       escrow: { contractId: escrow.contractId, wasmHash: escrowWasm.wasmHash, wasmBytes: escrowWasm.sizeBytes, uploadTx: escrowWasm.uploadTx, deployTx: escrow.deployTx, explorerUrl: explorerContract(escrow.contractId) },
+      depositBox: { wasmHash: boxWasm.wasmHash, wasmBytes: boxWasm.sizeBytes, uploadTx: boxWasm.uploadTx, note: "Deployed per invoice and payer by waybill-escrow" },
     },
     references: {
       reflectorOracle: TESTNET.reflectorOracle,
       reflectorOracleMainnet: TESTNET.reflectorOracleMainnet,
       reflectorFiatOracle: REFLECTOR_FIAT_ORACLE,
       redstoneAdapter: REDSTONE_ADAPTER,
+      chainlinkProxy: CHAINLINK_PROXY,
       nativeXlmSac: TESTNET.nativeSac,
       usdcSac: TESTNET.usdcSac,
       cctp: CCTP,
@@ -833,6 +894,7 @@ async function main() {
       { invoiceId: id3, reference: "Website Rebuild Phase 2", muxedAddress: d3.w, expectedStatus: "Funded" },
       { invoiceId: id4, reference: "Underpaid direct transfer (refund proof)", muxedAddress: w4, expectedStatus: "Draft" },
       { invoiceId: id5, reference: "Long-lived retainer (requote proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id5), expectedStatus: "Draft" },
+      { invoiceId: id6, reference: "Any-wallet payment (deposit box proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id6), expectedStatus: "Funded" },
     ],
     roleSeparation: {
       roleSeparation: true,

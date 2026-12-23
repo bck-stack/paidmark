@@ -9,7 +9,7 @@
  * CAP-84 W... address with a passkey signature, release both milestones with
  * passkey-signed, fee-bumped transactions, receipts and refund guard. It also
  * pays a fresh invoice the external wallet way (SEP-0007 URI, plain
- * memo-less SAC transfer to W..., reconcile_direct_muxed_deposit) and checks
+ * memo-less transfer to the payer's deposit box, fund_from_box) and checks
  * the tax and split summary invariant (0 stroops stranded). Additional checks
  * cover the live USDC showcase invoice (EUR -> USDC, recipients able to
  * receive USDC), the passkey seller identity flow (create_invoice and
@@ -23,7 +23,7 @@
  *
  * It also checks the 3-key role separation (fee sponsor, escrow arbiter and
  * recovery guardian are distinct), the dual-oracle health (Reflector fiat
- * EUR/USD and RedStone), the SDF Test Anchor discovery (SEP-45 / SEP-24),
+ * EUR/USD, Chainlink and RedStone), the SDF Test Anchor discovery (SEP-45 / SEP-24),
  * live CCTP domain 27 reachability, the embeddable Pay with Waybill button,
  * and a live refund_unallocated_deposit of an underpaid direct W... transfer.
  *
@@ -31,7 +31,7 @@
  * escrow arbiter (WAYBILL_ARBITER_SECRET in .env). Without it (a fresh
  * clone, zero secrets) the suite instead checks that reconcile answers 409
  * ArbiterNotManaged and that a draft cancels only with its cancelCode, and
- * reports the 4 arbiter-signed checks as SKIP without failing.
+ * reports the arbiter-signed check as SKIP without failing.
  *
  * Usage: node scripts/smoke-test.mjs [--url http://127.0.0.1:8788] [--skip-lifecycle]
  */
@@ -47,6 +47,7 @@ import {
   ensureXlmBalance,
   errorMessage,
   buildSep0007PayUri,
+  deriveDepositBoxAddress,
   bytesToHex,
   canonicalJson,
   canonicalReceipt,
@@ -212,12 +213,13 @@ async function main() {
     return `sponsor ${r.feeSponsor.slice(0, 6)}..., arbiter ${r.escrowArbiter.slice(0, 6)}..., guardian ${r.recoveryGuardian.slice(0, 6)}...`;
   });
 
-  await check("Dual oracle: Reflector fiat EUR/USD and RedStone XLM / USDC cross-check, no divergence", async () => {
+  await check("Two sources for every price: Reflector against Chainlink (EUR) and RedStone (XLM, USDC), no divergence", async () => {
     const fx = state.fx;
     assert(Number(fx.eur_usd_e7) > 9_000_000 && Number(fx.eur_usd_e7) < 13_000_000, `EUR/USD ${fx.eur_usd_e7} out of range`);
-    assert(fx.diverged === false, "Reflector and RedStone diverge");
+    assert(fx.diverged === false, "Reflector and its second source diverge");
     assert(Number(fx.max_deviation_bps) === 200, `max_deviation_bps ${fx.max_deviation_bps}`);
-    return `EUR/USD $${(Number(fx.eur_usd_e7) / 1e7).toFixed(4)}, RedStone XLM $${(Number(fx.secondary_xlm_usd_e7) / 1e7).toFixed(4)} (${fx.xlm_deviation_bps} bps, ${fx.secondary_fresh ? "fresh" : "not fresh: skipped"})`;
+    assert(fx.secondary_eur_fresh === true, "the Chainlink EUR price is not fresh");
+    return `EUR/USD $${(Number(fx.eur_usd_e7) / 1e7).toFixed(4)}, Chainlink $${(Number(fx.secondary_eur_usd_e7) / 1e7).toFixed(4)} (${fx.eur_deviation_bps} bps), RedStone XLM $${(Number(fx.secondary_xlm_usd_e7) / 1e7).toFixed(4)} (${fx.xlm_deviation_bps} bps, ${fx.secondary_fresh ? "fresh" : "not fresh: skipped"})`;
   });
 
   await check("SDF Test Anchor: live stellar.toml SEP-45 endpoint and SEP-24 USDC deposit and withdraw", async () => {
@@ -293,9 +295,9 @@ async function main() {
       "Create & Open 2 EUR -> USDC Invoice for My Passkey",
       "Copy CLI Command",
       "Open Full Studio",
-      "External Wallet (Varial / Freighter / SEP-0007)",
-      "Simulate External Wallet Transfer & Reconcile",
-      "Reconcile Already-Sent Deposit",
+      "Any Stellar Wallet",
+      "No wallet? Let the demo wallet pay",
+      "Match my W... transfer",
       "Tax & Split Summary",
       "Export Tax & Split Summary CSV",
       "Download Offline Recovery HTML",
@@ -360,10 +362,10 @@ async function main() {
 
   await check("POST /api/invoices/:id/reconcile refuses a non-Draft invoice (409)", async () => {
     const id = state.deployment.invoices[0].invoiceId;
-    const r = await api("POST", `/api/invoices/${id}/reconcile`, { mode: "already-sent" });
+    const r = await api("POST", `/api/invoices/${id}/reconcile`, {});
     assert(r.status === 409 && r.json.code === "InvalidInvoiceState", `got ${r.status} ${JSON.stringify(r.json)}`);
-    const bad = await api("POST", `/api/invoices/${id}/reconcile`, { mode: "steal" });
-    assert(bad.status === 400, `invalid mode got ${bad.status}`);
+    const bad = await api("POST", `/api/invoices/${id}/fund-from-box`, { mode: "steal" });
+    assert(bad.status === 400, `invalid deposit box mode got ${bad.status}`);
     return r.json.error;
   });
 
@@ -659,7 +661,7 @@ async function main() {
           milestones: [{ label: "All", bps: 10000 }],
         });
         assert(/^[0-9a-f]{32}$/.test(c.cancelCode ?? ""), "create did not return a cancelCode");
-        const r = await api("POST", `/api/invoices/${c.invoiceId}/reconcile`, { mode: "simulate-external" });
+        const r = await api("POST", `/api/invoices/${c.invoiceId}/reconcile`, { payer: health.externalWalletAccount });
         assert(r.status === 409 && r.json.code === "ArbiterNotManaged", `expected 409 ArbiterNotManaged, got ${r.status} ${r.json?.code}`);
         const noCode = await api("POST", `/api/invoices/${c.invoiceId}/cancel`, {});
         assert(noCode.status === 403 && noCode.json.code === "InvalidCancelCode", `cancel without code: ${noCode.status} ${noCode.json?.code}`);
@@ -667,9 +669,6 @@ async function main() {
         assert(cancelled.status === "Refunded", `cancel returned ${cancelled.status}`);
         return `draft #${c.invoiceId}: reconcile 409 ArbiterNotManaged, cancel 403 without code, Refunded with it`;
       });
-      skip("External wallet pays W... with a plain memo-less SAC transfer and the deposit is reconciled", SKIP_ARBITER);
-      skip("Contractor review window: milestone review state is exposed and an undelivered claim is rejected (0 XLM)", SKIP_ARBITER);
-      skip("External wallet payer releases both milestones (0 dust) and the tax summary invariant holds", SKIP_ARBITER);
       skip("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", SKIP_ARBITER);
     } else {
       await check("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", async () => {
@@ -688,7 +687,7 @@ async function main() {
         const d = await ok("GET", `/api/invoices/${c.invoiceId}`);
         const half = BigInt(d.liveQuote.pay_amount_stroops) / 2n;
         const t = await chain.transfer(TESTNET.nativeSac, sender, c.muxedAddress, half);
-        const early = await api("POST", `/api/invoices/${c.invoiceId}/reconcile`, { mode: "already-sent" });
+        const early = await api("POST", `/api/invoices/${c.invoiceId}/reconcile`, {});
         assert(early.status !== 200, "an underpaid deposit was reconciled");
         const before = await chain.tokenBalance(TESTNET.nativeSac, sender.publicKey());
         const r = await ok("POST", `/api/invoices/${c.invoiceId}/refund-unallocated`, { payer: sender.publicKey() });
@@ -701,59 +700,67 @@ async function main() {
         assert(inv.invoice.status === "Draft" && inv.invoice.funded_amount === "0", "the invoice state changed");
         return `#${c.invoiceId}: sent ${half} stroops, reconcile ${early.status} ${early.json?.code}, refunded ${r.txHash.slice(0, 10)}..., replay ${again.json.code}`;
       });
-      let extInvoice;
-      await check("External wallet pays W... with a plain memo-less SAC transfer and the deposit is reconciled", async () => {
-        const c = await ok("POST", "/api/invoices/create", {
-          reference: "Smoke External Wallet",
-          currency: "EUR",
-          amount: "2",
-          pay: "XLM",
-          milestones: [
-            { label: "Draft", bps: 3000 },
-            { label: "Final", bps: 7000 },
-          ],
-        });
-        const d = await ok("GET", `/api/invoices/${c.invoiceId}`);
-        const uri = buildSep0007PayUri({
-          destination: c.muxedAddress,
-          amount: stroopsToSep7Amount(d.liveQuote.pay_amount_stroops),
-          networkPassphrase: TESTNET.networkPassphrase,
-        });
-        assert(parseSep0007PayUri(uri).destination === c.muxedAddress && !/memo/.test(uri), "bad SEP-0007 URI");
-        const r = await ok("POST", `/api/invoices/${c.invoiceId}/reconcile`, { mode: "simulate-external" });
-        assert(r.transfer && r.transfer.memo === null, "no memo-less transfer");
-        assert(r.fundingMethod === "DirectReconcile" && r.tx.feeBumped, "reconcile not fee bumped or wrong method");
-        assert(r.payer === health.externalWalletAccount, "payer is not the external wallet");
-        assert(r.txRef === r.transfer.txHash, "tx_ref is not the verified transfer hash");
-        const after = await ok("GET", `/api/invoices/${c.invoiceId}`);
-        assert(after.invoice.status === "Funded" && after.invoice.funded_amount === r.fundedStroops, after.invoice.status);
-        extInvoice = c.invoiceId;
-        return `#${c.invoiceId} transfer ${r.transfer.txHash.slice(0, 10)}..., reconcile ${r.txHash.slice(0, 10)}..., ${r.fundedStroops} stroops`;
-      });
-
-      await check("Contractor review window: milestone review state is exposed and an undelivered claim is rejected (0 XLM)", async () => {
-        assert(extInvoice, "no external wallet invoice");
-        const d = await ok("GET", `/api/invoices/${extInvoice}`);
-        assert(Array.isArray(d.milestoneReview) && d.milestoneReview.length === d.invoice.milestones.length, "milestoneReview missing");
-        assert(d.milestoneReview.every((m) => m.delivered_at === "0" && !m.disputed), "unexpected review state");
-        const r = await api("POST", `/api/invoices/${extInvoice}/milestones/0/claim`);
-        assert(r.status === 422 && r.json.code === "MilestoneNotDelivered", `expected 422 MilestoneNotDelivered, got ${r.status} ${r.json?.code}`);
-        return `${d.milestoneReview.length} milestones, claim before delivery rejected with MilestoneNotDelivered (#31)`;
-      });
-
-      await check("External wallet payer releases both milestones (0 dust) and the tax summary invariant holds", async () => {
-        assert(extInvoice, "no external wallet invoice");
-        await ok("POST", `/api/invoices/${extInvoice}/release`, { milestoneIndex: 1, mode: "demo" });
-        await ok("POST", `/api/invoices/${extInvoice}/release`, { milestoneIndex: 0, mode: "demo" });
-        const d = await ok("GET", `/api/invoices/${extInvoice}`);
-        assert(d.invoice.status === "Completed", d.invoice.status);
-        const roles = { taxVaults: [state.deployment.accounts.taxVault], studioOps: [state.deployment.accounts.studioOps] };
-        const s = taxSplitSummary([{ invoice: d.invoice, receipts: d.receipts }], roles);
-        assert(s.invariantHolds && s.strandedStroops === 0n, `stranded ${s.strandedStroops}`);
-        const a = s.assets[0];
-        return `routed ${a.routed.contractor}/${a.routed.tax}/${a.routed.studio} stroops (contractor/tax/studio), 0 stranded`;
-      });
     }
+    let extInvoice;
+    await check("External wallet pays its deposit address with a plain memo-less transfer, locked by fund_from_box (no arbiter)", async () => {
+      const c = await ok("POST", "/api/invoices/create", {
+        reference: "Smoke External Wallet",
+        currency: "EUR",
+        amount: "2",
+        pay: "XLM",
+        milestones: [
+          { label: "Draft", bps: 3000 },
+          { label: "Final", bps: 7000 },
+        ],
+      });
+      const d = await ok("GET", `/api/invoices/${c.invoiceId}`);
+      const payer = health.externalWalletAccount;
+      const box = await ok("GET", `/api/invoices/${c.invoiceId}/deposit-box?payer=${payer}`);
+      const local = await deriveDepositBoxAddress({
+        escrowContractId: state.deployment.contracts.escrow.contractId,
+        invoiceId: c.invoiceId,
+        payer,
+        networkPassphrase: TESTNET.networkPassphrase,
+      });
+      assert(box.address === local && box.balanceStroops === "0" && !box.fundable, `unexpected box ${JSON.stringify(box)}`);
+      const uri = buildSep0007PayUri({
+        destination: box.address,
+        amount: stroopsToSep7Amount(d.liveQuote.pay_amount_stroops),
+        networkPassphrase: TESTNET.networkPassphrase,
+      });
+      assert(parseSep0007PayUri(uri).destination === box.address && !/memo/.test(uri), "bad SEP-0007 URI");
+      const r = await ok("POST", `/api/invoices/${c.invoiceId}/fund-from-box`, { mode: "demo-wallet" });
+      assert(r.transfer && r.transfer.memo === null, "no memo-less transfer");
+      assert(r.fundingMethod === "DepositBox" && r.tx.feeBumped, "fund_from_box not fee bumped or wrong method");
+      assert(r.payer === payer && r.depositBox === local, "wrong payer or box");
+      const after = await ok("GET", `/api/invoices/${c.invoiceId}`);
+      assert(after.invoice.status === "Funded" && after.invoice.funded_amount === r.fundedStroops, after.invoice.status);
+      extInvoice = c.invoiceId;
+      return `#${c.invoiceId} transfer ${r.transfer.txHash.slice(0, 10)}..., fund_from_box ${r.txHash.slice(0, 10)}..., ${r.fundedStroops} stroops`;
+    });
+
+    await check("Contractor review window: milestone review state is exposed and an undelivered claim is rejected (0 XLM)", async () => {
+      assert(extInvoice, "no external wallet invoice");
+      const d = await ok("GET", `/api/invoices/${extInvoice}`);
+      assert(Array.isArray(d.milestoneReview) && d.milestoneReview.length === d.invoice.milestones.length, "milestoneReview missing");
+      assert(d.milestoneReview.every((m) => m.delivered_at === "0" && !m.disputed), "unexpected review state");
+      const r = await api("POST", `/api/invoices/${extInvoice}/milestones/0/claim`);
+      assert(r.status === 422 && r.json.code === "MilestoneNotDelivered", `expected 422 MilestoneNotDelivered, got ${r.status} ${r.json?.code}`);
+      return `${d.milestoneReview.length} milestones, claim before delivery rejected with MilestoneNotDelivered (#31)`;
+    });
+
+    await check("External wallet payer releases both milestones (0 dust) and the tax summary invariant holds", async () => {
+      assert(extInvoice, "no external wallet invoice");
+      await ok("POST", `/api/invoices/${extInvoice}/release`, { milestoneIndex: 1, mode: "demo" });
+      await ok("POST", `/api/invoices/${extInvoice}/release`, { milestoneIndex: 0, mode: "demo" });
+      const d = await ok("GET", `/api/invoices/${extInvoice}`);
+      assert(d.invoice.status === "Completed", d.invoice.status);
+      const roles = { taxVaults: [state.deployment.accounts.taxVault], studioOps: [state.deployment.accounts.studioOps] };
+      const s = taxSplitSummary([{ invoice: d.invoice, receipts: d.receipts }], roles);
+      assert(s.invariantHolds && s.strandedStroops === 0n, `stranded ${s.strandedStroops}`);
+      const a = s.assets[0];
+      return `routed ${a.routed.contractor}/${a.routed.tax}/${a.routed.studio} stroops (contractor/tax/studio), 0 stranded`;
+    });
   }
 
   await check("Web app is served from apps/web/dist", async () => {

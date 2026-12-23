@@ -259,7 +259,7 @@ function SingleInvoice({
             <span className="min-w-0 text-[12px] text-forest">
               {plain
                 ? "Bill in euros, get paid in USDC (digital dollars) by default. XLM is the second option."
-                : "Default rail: EUR -> USDC (Reflector fiat EUR/USD and crypto USDC, RedStone cross-checked, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
+                : "Default rail: EUR -> USDC (Reflector EUR/USD and USDC, cross-checked against Chainlink and RedStone, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">

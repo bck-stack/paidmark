@@ -7,7 +7,7 @@ import { LiveService } from "../src/service.js";
 import { HttpError } from "../src/types.js";
 import { listen, postJson } from "./helpers.js";
 
-/** Demo sponsor abuse guard: fund-demo, simulate-external and passkey top-ups stop above 50 EUR / 55 USD. */
+/** Demo sponsor abuse guard: fund-demo, the demo wallet and passkey top-ups stop above 50 EUR / 55 USD. */
 
 const ESCROW = "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2";
 const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -69,6 +69,9 @@ function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
           pay_token: pay === "XLM" ? XLM_SAC : USDC_SAC,
           milestones: [{ label: "a", bps: 10_000 }],
           released: [false],
+          max_slippage_bps: 150,
+          quoted_pay_amount_stroops: "929146430",
+          expiry_ts: "4000000000",
         },
         cpuInstructions: 1,
       };
@@ -158,9 +161,9 @@ describe("demo funding cap", () => {
     }
   });
 
-  it("simulate-external reconcile refuses an XLM invoice above 50 EUR before the external wallet sends anything", async () => {
+  it("the demo wallet refuses an XLM invoice above 50 EUR before it sends anything", async () => {
     const h = harness({ currency: "EURC", amountE7: "600000000" });
-    expect(await codeOf(h.svc.reconcile(1050, { mode: "simulate-external" }))).toBe("DemoAmountLimitExceeded");
+    expect(await codeOf(h.svc.fundFromBox(1050, { mode: "demo-wallet" }))).toBe("DemoAmountLimitExceeded");
     expect(h.effects).toEqual([]);
   });
 

@@ -5,8 +5,9 @@ import { EMBED_SCRIPT_PATH, StrKey, WaybillContractError, errorMessage, recovery
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
 import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
+import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
-import { HttpError, type ApiService, type RequoteResult, type StateInfo } from "./types.js";
+import { HttpError, type ApiService, type FundFromBoxResult, type RequoteResult, type StateInfo } from "./types.js";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
 
 const hex = (bytes?: number) =>
@@ -94,10 +95,12 @@ export const schemas = {
   submit: z.object({ requestId: z.string().uuid(), ...sigShape }),
   refund: z.object({ execute: z.boolean().default(false), cancelCode: z.string().max(128).optional() }),
   cancel: z.object({ cancelCode: z.string().max(128).optional() }),
-  reconcile: z.object({
-    mode: z.enum(["simulate-external", "already-sent"]),
-    payer: address.optional(),
-  }),
+  reconcile: z.object({ payer: address.optional() }),
+  boxPayer: z.object({ payer: address }),
+  fundFromBox: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("demo-wallet") }),
+    z.object({ mode: z.literal("already-sent"), payer: address }),
+  ]),
   webhookVerify: z.object({
     payloadJson: z.string().min(1).max(16_384),
     signatureHeader: z.string().max(256),
@@ -202,7 +205,17 @@ const wrap =
     );
   };
 
+/** Webhook event for money locked from a deposit box, sent by the endpoint and by the background sweep. */
+export const depositFundedEvent = (r: FundFromBoxResult): EmitInput => ({
+  eventType: "invoice.funded",
+  invoiceId: r.invoiceId,
+  summary: `Invoice #${r.invoiceId} funded: a plain transfer of ${fromE7(r.fundedStroops)} to its deposit address is now locked in escrow`,
+  data: { payer: r.payer, fundedAmount: fromE7(r.fundedStroops), lockedFxRate: fromE7(r.lockedRate), method: "deposit-box", depositBox: r.depositBox, transferTxHash: r.transfer?.txHash ?? null, txHash: r.txHash },
+});
+
 export interface AppOptions {
+  /** Error reporting; the live server passes one when `SENTRY_DSN` is set. */
+  reporter?: ErrorReporter;
   webDist?: string;
   /** Path of `recovery/waybill-refund-exit.html`, served at `GET /recovery`. */
   recoveryHtml?: string;
@@ -234,6 +247,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
+  if (opts.reporter) app.use(reportFailedResponses(opts.reporter));
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -326,6 +340,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req) => service.receipt(schemas.invoiceId.parse(req.params.id))),
   );
   app.get("/api/stats", wrap(() => service.stats()));
+  app.post("/api/client-errors", rateLimit(30, 60_000), clientErrors(opts.reporter));
   app.post("/api/stats/check", writes, wrap(() => service.statsCheck()));
   app.post(
     "/api/passkey/deploy",
@@ -595,6 +610,39 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       );
     }),
   );
+  // Deposit box: an address per invoice and payer that any wallet can pay with
+  // a plain transfer. No signature and no trusted party on any of these.
+  app.get(
+    "/api/invoices/:id/deposit-box",
+    wrap(async (req) => service.depositBox(schemas.invoiceId.parse(req.params.id), schemas.boxPayer.parse(req.query).payer)),
+  );
+  app.post(
+    "/api/invoices/:id/fund-from-box",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const input = schemas.fundFromBox.parse(req.body ?? {});
+      return mutate(() => service.fundFromBox(id, input), (r) => emit(depositFundedEvent(r)));
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/refund-box",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { payer } = schemas.boxPayer.parse(req.body ?? {});
+      return mutate(
+        () => service.refundBox(id, payer),
+        (r) =>
+          emit({
+            eventType: "invoice.refunded",
+            invoiceId: id,
+            summary: `Invoice #${id}: ${fromE7(r.refundedStroops)} ${r.paySymbol} returned from its deposit address to the payer`,
+            data: { refundedAmount: fromE7(r.refundedStroops), payer: r.payer, depositBox: r.depositBox, txHash: r.txHash, method: "refund_box" },
+          }),
+      );
+    }),
+  );
   app.post(
     "/api/invoices/:id/reconcile",
     writes,
@@ -608,7 +656,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
             eventType: "invoice.reconciled",
             invoiceId: id,
             summary: `Invoice #${id} reconciled: a plain transfer of ${fromE7(r.fundedStroops)} to its W... address is now locked in escrow`,
-            data: { mode: r.mode, payer: r.payer, fundedAmount: fromE7(r.fundedStroops), fundingMethod: r.fundingMethod, muxedAddress: r.muxedAddress, transferTxHash: r.transfer?.txHash ?? null, txHash: r.txHash },
+            data: { payer: r.payer, fundedAmount: fromE7(r.fundedStroops), fundingMethod: r.fundingMethod, muxedAddress: r.muxedAddress, transferTxHash: r.txRef, txHash: r.txHash },
           }),
       );
     }),
@@ -830,7 +878,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }
     // RPC and Horizon clients throw plain objects; never answer "[object Object]".
     const message = errorMessage(err);
-    console.error(`[api] upstream error: ${message}`);
+    // Reported with its stack by reportFailedResponses, so a plain log line is enough here.
+    res.locals.error = err;
+    console.log(`[api] upstream error: ${message}`);
     res.status(502).json({ error: message, code: "UpstreamError" });
   });
   return app;

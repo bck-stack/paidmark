@@ -1,15 +1,23 @@
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import type { Deployment } from "@waybill/sdk";
-import { createApp, createStateCache } from "./app.js";
+import { errorMessage, type Deployment } from "@waybill/sdk";
+import { createApp, createStateCache, depositFundedEvent } from "./app.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
+import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
 import { LiveService } from "./service.js";
 import { telegramConfigFromEnv } from "./telegram.js";
 import { webhookHubFromEnv } from "./webhooks.js";
 
+let startupReporter: ErrorReporter | undefined;
+
 async function main(): Promise<void> {
   loadDotEnv();
+  const reporter = reporterFromEnv(process.env);
+  if (reporter) {
+    reportProcessErrors(reporter);
+    startupReporter = reporter;
+  }
   const deploymentPath = process.env.WAYBILL_DEPLOYMENTS ?? join(REPO_ROOT, "deployments", "testnet.json");
   const deployment = JSON.parse(readFileSync(deploymentPath, "utf8")) as Deployment;
   const service = new LiveService({
@@ -45,6 +53,7 @@ async function main(): Promise<void> {
     webDist: process.env.WAYBILL_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
     recoveryHtml: process.env.WAYBILL_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "waybill-refund-exit.html"),
     telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret, publicOrigin: telegram.publicOrigin },
+    reporter,
     stateCache,
     webhooks: webhooks.hub,
     proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
@@ -53,6 +62,20 @@ async function main(): Promise<void> {
   console.log(
     `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}, Mini App origin ${telegram.publicOrigin ?? "from each request"}`,
   );
+  // Locks deposits whose payer closed the page after sending.
+  let sweeping = false;
+  setInterval(() => {
+    if (sweeping) return;
+    sweeping = true;
+    service
+      .sweepDepositBoxes((r) => {
+        stateCache.invalidate();
+        void webhooks.hub.emit(depositFundedEvent(r));
+        console.log(`[api] deposit box of invoice #${r.invoiceId} locked into escrow (${r.txHash})`);
+      })
+      .catch((e: unknown) => console.warn(`[api] deposit box sweep failed: ${errorMessage(e)}`))
+      .finally(() => (sweeping = false));
+  }, 20_000);
   // PORT=0 picks a free ephemeral port; the log line reports the real one.
   const port = Number(process.env.PORT ?? 8788);
   const host = process.env.HOST ?? "0.0.0.0";
@@ -64,5 +87,5 @@ async function main(): Promise<void> {
 
 main().catch((e: unknown) => {
   console.error("[api] failed to start:", e instanceof Error ? e.message : e);
-  process.exit(1);
+  void (startupReporter?.flush() ?? Promise.resolve()).finally(() => process.exit(1));
 });

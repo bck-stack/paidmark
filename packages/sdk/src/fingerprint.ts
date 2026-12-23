@@ -212,6 +212,7 @@ export interface HeartbeatCheck {
  * Oracle prices read through `waybill-fx-guard.health`: Reflector crypto
  * XLM and USDC, the real EUR/USD rate of the Reflector fiat feed, and the
  * RedStone second source for XLM and USDC (`"0"` when it has no price).
+ * `chainlink_eur_usd_e7` is absent from runs recorded before the EUR check.
  */
 export interface ReflectorSnapshot {
   eur_usd_e7: string;
@@ -222,6 +223,7 @@ export interface ReflectorSnapshot {
   stale: boolean;
   redstone_xlm_usd_e7: string;
   redstone_usdc_usd_e7: string;
+  chainlink_eur_usd_e7?: string;
   diverged: boolean;
 }
 
@@ -269,6 +271,7 @@ export function reflectorFingerprint(r: ReflectorSnapshot): Promise<string> {
     stale: r.stale,
     redstone_xlm_usd_e7: r.redstone_xlm_usd_e7,
     redstone_usdc_usd_e7: r.redstone_usdc_usd_e7,
+    ...(r.chainlink_eur_usd_e7 === undefined ? {} : { chainlink_eur_usd_e7: r.chainlink_eur_usd_e7 }),
     diverged: r.diverged,
   });
 }

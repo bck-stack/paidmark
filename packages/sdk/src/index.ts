@@ -1,6 +1,7 @@
 export * from "./bytes.js";
 export * from "./webauthn.js";
 export * from "./muxed-core.js";
+export * from "./deposit-box.js";
 export * from "./muxed.js";
 export * from "./fx.js";
 export * from "./bookkeeping.js";

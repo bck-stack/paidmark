@@ -6,10 +6,10 @@ import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
 
 const SCOPE: { feature: string; testnet: string; mainnet: string }[] = [
-  { feature: "Contracts", testnet: "All 4 Waybill contracts deployed and exercised (this page)", mainnet: "Not deployed. Needs an external audit first." },
-  { feature: "FX oracles", testnet: "Reflector crypto feed (XLM, USDC) and Reflector fiat feed (real EUR/USD), cross-checked against the RedStone adapter (OracleDivergence #33 beyond 200 bps)", mainnet: "Same SEP-40 and RedStone interfaces; Mainnet oracle ids would be configured by the admin" },
+  { feature: "Contracts", testnet: "All 5 Waybill contracts deployed and exercised (this page)", mainnet: "Not deployed. Needs an external audit first." },
+  { feature: "FX oracles", testnet: "Reflector crypto feed (XLM, USDC) and Reflector fiat feed (real EUR/USD), cross-checked against Chainlink (EUR) and RedStone (XLM, USDC); OracleDivergence #33 beyond 200 bps", mainnet: "Same SEP-40, Chainlink and RedStone interfaces; Mainnet oracle ids would be configured by the admin" },
   { feature: "Settlement assets", testnet: "Circle Testnet USDC (default rail) and native XLM end to end: live SDEX top-up (Proofs #12, #13 and #16), USDC showcase invoice left Funded", mainnet: "Circle USDC and EURC SACs would be registered by the admin" },
-  { feature: "Rate moves and stray deposits", testnet: "A drafted invoice can be requoted by its creator (Proof #18); a direct deposit no invoice holds goes back to its sender (Proof #17)", mainnet: "Same contract calls; the arbiter needs an event archive older than 7 days" },
+  { feature: "Rate moves and stray deposits", testnet: "A drafted invoice can be requoted by its creator (Proof #18); a plain transfer to the payer's deposit address funds the invoice or goes back to the payer without any trusted party; a transfer to the shared W... address goes back through the arbiter (Proof #17)", mainnet: "Same contract calls; the arbiter, needed only for transfers to W..., needs an event archive older than 7 days" },
   { feature: "Seller identity", testnet: "Invoices issued and cancelled by the studio's own passkey smart account as on-chain creator (Proof #15); quick demos use the relayer", mainnet: "Same contract calls; the relayer path would be removed or rate limited per studio" },
   { feature: "Passkeys", testnet: "WebAuthn ES256 and WebCrypto P-256, verified by secp256r1_verify, RP ID hash pinned per account", mainnet: "Identical contract code; production needs a hosted relying party domain" },
   { feature: "Gas sponsor", testnet: "Friendbot-funded sponsor and relayer, per-IP rate limits", mainnet: "Needs a funded sponsor, abuse controls and fee budgets" },

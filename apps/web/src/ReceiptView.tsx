@@ -4,7 +4,7 @@ import { api, explorerContract, type AppState, type ReceiptInfo } from "./api";
 import { accountNames } from "./accounts";
 import { PageShell } from "./components/Header";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, TxLink } from "./components/ui";
-import { currencyLabel, pct, usd } from "./format";
+import { currencyLabel, fundingLabel, pct, usd } from "./format";
 import { useMode } from "./mode";
 import { verifyReceiptIntegrity, type ReceiptVerdict } from "./receiptVerify";
 import { STATUS_LABEL, download, receiptLink } from "./receipts";
@@ -131,7 +131,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
             <KV k="Escrow contract" v={<a className="mono text-[12px] text-cobalt hover:underline" href={explorerContract(r.escrowContractId)} target="_blank" rel="noreferrer">{r.escrowContractId.slice(0, 6)}...{r.escrowContractId.slice(-6)}</a>} />
             <KV k="Network" v="Stellar Testnet (Protocol 30)" />
             <KV k="Payer" v={r.payer ? <AddressLink address={r.payer} /> : "none"} />
-            <KV k="Funding" v={r.fundingMethod === "DirectReconcile" ? "plain transfer, reconciled" : "deposit_for_invoice to W..."} />
+            <KV k="Funding" v={fundingLabel(r.fundingMethod)} />
             <KV k="Funded ledger" v={r.fundedLedger.toLocaleString("en-US")} />
             <KV k="Funded stroops" v={r.fundedStroops} />
             <KV k="Released / refunded" v={`${r.releasedStroops} / ${r.refundedStroops}`} />

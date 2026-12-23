@@ -1,6 +1,6 @@
 /**
  * Ceiling on invoices the Testnet demo sponsor pays for. `fund-demo` (the
- * demo payer passkey), the `simulate-external` reconcile (the server-held
+ * demo payer passkey), the `demo-wallet` deposit (the server-held
  * external wallet) and sponsor top-ups for a visitor's own passkey all spend
  * the sponsor's Testnet funds, so they only run for invoices of at most
  * 50 EUR or 55 USD. Larger invoices still work when the payer brings its own

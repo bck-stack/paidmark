@@ -1,17 +1,21 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { deriveDepositBoxAddress } from "@waybill/sdk/browser";
 import type { InvoiceView } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
-import { DEMO_PAYER, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
+import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
 import type { WalletRecord } from "./wallet";
 
 vi.mock("./wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
 
 const tx = { txHash: TX, ledger: 1, explorerUrl: "x", cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: "G", feeSponsoredStroops: 1, userFeeStroops: 0 };
 
-function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null) {
+const EXTERNAL = "GB3KJPLFUYN5VL6R3GU3EGCGVCKFDSD7BEDX42HWG5BWFKB3KQGJJRMA";
+const locked = (inv: InvoiceView, payer: string, fundingMethod: string) => ({ invoiceId: Number(inv.id), payer, transfer: null, txHash: TX, tx, fundedStroops: "929146430", fundingMethod, lockedRate: "1" });
+
+function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null, box: () => unknown = () => ({})) {
   const calls = mockFetch({
     [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv, inv.status === "Draft" ? { liveQuote: quote(inv.pay_symbol), txs: { funding: null, releases: {} } } : {}),
     "GET /api/quote\\?.*": () => quote(inv.pay_symbol),
@@ -20,18 +24,9 @@ function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null) {
     [`POST /api/invoices/${inv.id}/release/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "release_milestone", expiresAtLedger: 1 }),
     [`POST /api/invoices/${inv.id}/release/submit`]: () => ({ txHash: TX, tx, result: { milestone_index: 0 } }),
     [`POST /api/invoices/${inv.id}/release`]: () => ({ txHash: TX, tx, receipt: { milestone_index: 0 } }),
-    [`POST /api/invoices/${inv.id}/reconcile`]: (b) => ({
-      mode: (b as { mode: string }).mode,
-      invoiceId: Number(inv.id),
-      muxedAddress: inv.muxedAddress,
-      payer: (b as { payer?: string }).payer ?? inv.payer,
-      transfer: null,
-      txHash: TX,
-      tx,
-      fundedStroops: "929146430",
-      fundingMethod: "DirectReconcile",
-      lockedRate: "1",
-    }),
+    [`POST /api/invoices/${inv.id}/reconcile`]: (b) => locked(inv, (b as { payer: string }).payer, "DirectReconcile"),
+    [`GET /api/invoices/${inv.id}/deposit-box\\?payer=.*`]: () => box(),
+    [`POST /api/invoices/${inv.id}/fund-from-box`]: (b) => locked(inv, (b as { payer?: string }).payer ?? EXTERNAL, "DepositBox"),
   });
   render(
     <ModeProvider>
@@ -63,9 +58,10 @@ describe("ClientCheckout", () => {
     expect((await screen.findByTestId("checkout-quote")).textContent).toContain("USDC");
   });
 
-  it("returns an unallocated deposit to the account that sent it", async () => {
+  it("returns a stray deposit: the payer's deposit address first, then the shared W... address", async () => {
     const inv = makeInvoice();
     const calls = mockFetch({
+      [`POST /api/invoices/${inv.id}/refund-box`]: () => ({ __status: 409, error: "empty", code: "NothingToRefund" }),
       [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv),
       "GET /api/quote\\?.*": () => quote(inv.pay_symbol),
       [`POST /api/invoices/${inv.id}/refund-unallocated`]: () => ({ refundedStroops: "12500000", txRef: TX, refKind: "transfer", txHash: TX, tx, paySymbol: "USDC" }),
@@ -81,7 +77,10 @@ describe("ClientCheckout", () => {
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     expect((await screen.findByTestId("return-deposit-result")).textContent).toContain("1.2500000 USDC");
-    expect(calls.find((c) => c.method === "POST")).toMatchObject({ path: `/api/invoices/${inv.id}/refund-unallocated`, body: { payer: DEMO_PAYER } });
+    expect(calls.filter((c) => c.method === "POST").map((c) => [c.path, c.body])).toEqual([
+      [`/api/invoices/${inv.id}/refund-box`, { payer: DEMO_PAYER }],
+      [`/api/invoices/${inv.id}/refund-unallocated`, { payer: DEMO_PAYER }],
+    ]);
   });
 
   it("states the 0-stroops-stranded scope precisely", async () => {
@@ -96,7 +95,7 @@ describe("ClientCheckout", () => {
     await screen.findByTestId("pay-options");
     expect(screen.getByTestId("checkout-status").textContent).toBe("Awaiting Payment");
     expect(screen.getByTestId("checkout-pay-demo").textContent).toBe("Pay Gaslessly on Testnet (Demo Payer)");
-    expect(screen.getByTestId("pay-mode-external").textContent).toBe("External Wallet (Varial / Freighter / SEP-0007)");
+    expect(screen.getByTestId("pay-mode-external").textContent).toBe("Any Stellar Wallet");
     expect(screen.getByText(/Amount due now/).textContent).toContain("XLM");
   });
 
@@ -188,46 +187,77 @@ describe("ClientCheckout signer labels and Be the Client", () => {
   });
 });
 
-describe("ClientCheckout external wallet: copyable stellar CLI transfer", () => {
-  const draft = () => makeInvoice({ id: "1040", status: "Draft", pay_symbol: "XLM", payer: null, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0" });
-
-  it("renders a memo-less stellar contract invoke transfer to the W... address with the SAC id and stroops", async () => {
-    const inv = draft();
-    renderCheckout(inv);
+describe("ClientCheckout: pay from any wallet through the deposit address", () => {
+  const PAYER = "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE";
+  const draft = (over: Partial<InvoiceView> = {}) =>
+    makeInvoice({ id: "1040", status: "Draft", pay_symbol: "XLM", payer: null, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0", ...over });
+  const addressOf = (inv: InvoiceView) => deriveDepositBoxAddress({ escrowContractId: ESCROW, invoiceId: inv.id, payer: PAYER, networkPassphrase: "Test SDF Network ; September 2015" });
+  const open = async () => {
     fireEvent.click(await screen.findByTestId("pay-mode-external"));
-    const cmd = screen.getByTestId("cli-command").textContent!;
-    expect(cmd).toBe(
+    fireEvent.change(screen.getByTestId("deposit-payer"), { target: { value: PAYER } });
+    return screen.findByTestId("deposit-address");
+  };
+
+  it("derives the address in the browser once the payer is named, without a memo", async () => {
+    const inv = draft();
+    const address = await addressOf(inv);
+    renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "0", dueStroops: "929146430", fundable: false, refundable: false }));
+    fireEvent.click(await screen.findByTestId("pay-mode-external"));
+    expect(screen.queryByTestId("deposit-address")).toBeNull();
+    expect((await open()).textContent).toBe(address);
+    expect(screen.getByTestId("cli-command").textContent).toBe(
       [
         `stellar contract invoke --id ${XLM_SAC} --source-account <YOUR_TESTNET_ACCOUNT> \\`,
         `  --rpc-url https://soroban-testnet.stellar.org --network-passphrase "Test SDF Network ; September 2015" \\`,
-        `  --send=yes -- transfer --from <YOUR_TESTNET_ACCOUNT> --to ${inv.muxedAddress} --amount 929146430`,
+        `  --send=yes -- transfer --from <YOUR_TESTNET_ACCOUNT> --to ${address} --amount 929146430`,
       ].join("\n"),
     );
-    expect(cmd).toMatch(/--to W[A-Z2-7]{68} /);
-    expect(cmd).not.toMatch(/memo/i);
-    expect(screen.getByTestId("cli-copy").textContent).toBe("Copy CLI Command");
-    expect(screen.getByTestId("cli-panel").textContent).toContain("click Reconcile Already-Sent Deposit to lock it into invoice #1040");
+    expect(screen.getByTestId("sep7-open").getAttribute("href")).not.toMatch(/memo/i);
+    expect(screen.getByTestId("deposit-status").textContent).toContain("Waiting for your payment");
   });
 
-  it("an unbound invoice reconciles an already-sent CLI transfer once the sending account is entered", async () => {
-    const calls = renderCheckout(draft());
-    fireEvent.click(await screen.findByTestId("pay-mode-external"));
-    const reconcile = screen.getByTestId("sep7-reconcile") as HTMLButtonElement;
-    expect(reconcile.disabled).toBe(true);
-    const sender = "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE";
-    fireEvent.change(screen.getByTestId("cli-sender"), { target: { value: sender } });
-    expect(reconcile.disabled).toBe(false);
-    fireEvent.click(reconcile);
+  it("locks the payment by itself when the money covers the invoice, exactly once", async () => {
+    const inv = draft();
+    const address = await addressOf(inv);
+    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "929146430", dueStroops: "929146430", fundable: true, refundable: false }));
+    await open();
     await screen.findByTestId("reconcile-result");
-    const post = calls.find((c) => c.method === "POST")!;
-    expect(post.path).toBe("/api/invoices/1040/reconcile");
-    expect(post.body).toEqual({ mode: "already-sent", payer: sender });
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => [c.path, c.body])).toEqual([["/api/invoices/1040/fund-from-box", { mode: "already-sent", payer: PAYER }]]);
+  });
+
+  it("says how much is missing after a partial payment", async () => {
+    const inv = draft();
+    const address = await addressOf(inv);
+    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "900000000", dueStroops: "929146430", fundable: false, refundable: false }));
+    await open();
+    await waitFor(() => expect(screen.getByTestId("deposit-status").textContent).toContain("2.9146 XLM is still missing"));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("warns instead of showing an address when the server names a different one", async () => {
+    renderCheckout(draft(), null, () => ({ invoiceId: 1040, payer: PAYER, address: ESCROW, paySymbol: "XLM", balanceStroops: "0", dueStroops: "1", fundable: false, refundable: false }));
+    await open().catch(() => undefined);
+    await screen.findByText(/different deposit address than this browser computed/);
+    expect(screen.queryByTestId("deposit-address")).toBeNull();
+  });
+
+  it("matches a transfer to the shared W... address through the arbiter", async () => {
+    const inv = draft();
+    const address = await addressOf(inv);
+    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "0", dueStroops: "929146430", fundable: false, refundable: false }));
+    await open();
+    fireEvent.click(screen.getByTestId("sep7-reconcile"));
+    await screen.findByTestId("reconcile-result");
+    const sent = calls.find((c) => c.method === "POST")!;
+    expect([sent.path, sent.body]).toEqual(["/api/invoices/1040/reconcile", { payer: PAYER }]);
   });
 
   it("a USDC invoice's CLI command uses the USDC SAC", async () => {
-    const inv = makeInvoice({ id: "1041", status: "Draft", payer: null, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0" });
-    renderCheckout(inv);
-    fireEvent.click(await screen.findByTestId("pay-mode-external"));
+    const inv = draft({ id: "1041", ...{ pay_symbol: "USDC", pay_token: makeInvoice().pay_token } });
+    const address = await addressOf(inv);
+    renderCheckout(inv, null, () => ({ invoiceId: 1041, payer: PAYER, address, paySymbol: "USDC", balanceStroops: "0", dueStroops: "107074000", fundable: false, refundable: false }));
+    await open();
     expect(screen.getByTestId("cli-command").textContent).toContain(`--id ${inv.pay_token} `);
     expect(screen.getByTestId("cli-command").textContent).toContain("--amount 107074000");
   });
