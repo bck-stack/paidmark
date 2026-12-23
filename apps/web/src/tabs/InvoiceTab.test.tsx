@@ -10,7 +10,7 @@ vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
 const tx = { txHash: TX, ledger: 1, explorerUrl: "x", cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: "G", feeSponsoredStroops: 1, userFeeStroops: 0 };
 const PREPARE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
-function renderTab(withWallet: boolean) {
+function renderTab(withWallet: boolean, openPasskeyTab = vi.fn()) {
   const calls = mockFetch({
     "GET /api/quote\\?.*": (_b, path) => quote(new URLSearchParams(path.split("?")[1]).get("pay") ?? "USDC"),
     "POST /api/invoices/create": () => ({ invoiceId: 1060, muxedAddress: "WRELAYER", txHash: TX, tx, quote: quote(), cancelCode: "d".repeat(32) }),
@@ -28,7 +28,7 @@ function renderTab(withWallet: boolean) {
   const onCreated = vi.fn();
   render(
     <ModeProvider>
-      <InvoiceTab state={makeState()} wallet={withWallet ? makeWallet() : null} onCreated={onCreated} openInvoice={vi.fn()} />
+      <InvoiceTab state={makeState()} wallet={withWallet ? makeWallet() : null} onCreated={onCreated} openInvoice={vi.fn()} openPasskeyTab={openPasskeyTab} />
     </ModeProvider>,
   );
   return { calls, onCreated };
@@ -107,5 +107,32 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(screen.getByTestId("cancel-code").textContent).toContain("d".repeat(32));
     expect(calls.some((c) => c.path === "/api/invoices/prepare-create")).toBe(false);
     expect(window.localStorage.getItem("waybill.cancelCodes")).toContain("1060");
+  });
+});
+
+describe("InvoiceTab Be the Client and demo cap", () => {
+  it("without a passkey, Be the Client switches to tab 1", () => {
+    const openPasskeyTab = vi.fn();
+    renderTab(false, openPasskeyTab);
+    expect(screen.getByTestId("be-the-client-title").textContent).toBe("Try with your own Passkey (Be the Client)");
+    expect(screen.queryByTestId("be-client-usdc")).toBeNull();
+    fireEvent.click(screen.getByTestId("be-client-create-passkey"));
+    expect(openPasskeyTab).toHaveBeenCalledOnce();
+  });
+
+  it("with a passkey, Be the Client creates a 2 EUR -> XLM invoice bound to my passkey", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { calls } = renderTab(true);
+    fireEvent.click(screen.getByTestId("be-client-xlm"));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/invoices/create")).toBe(true));
+    expect(calls.find((c) => c.path === "/api/invoices/create")!.body).toMatchObject({ amount: "2", currency: "EUR", pay: "XLM", payer: MY_PASSKEY });
+    await waitFor(() => expect(consoleError.mock.calls.some((c) => /navigation/.test(String(c[0])))).toBe(true));
+  });
+
+  it("warns above the 50 EUR demo payer cap", async () => {
+    renderTab(false);
+    expect(screen.queryByTestId("demo-cap-note")).toBeNull();
+    fireEvent.change(screen.getByDisplayValue("10"), { target: { value: "60" } });
+    expect((await screen.findByTestId("demo-cap-note")).textContent).toContain("up to 50 EUR (55 USD)");
   });
 });

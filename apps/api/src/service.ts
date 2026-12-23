@@ -64,6 +64,7 @@ import {
   type WebAuthnSigDataJson,
   type xdr,
 } from "@waybill/sdk";
+import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { findInvoiceTransfers } from "./transfers.js";
 import { amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
@@ -965,9 +966,11 @@ export class LiveService implements ApiService {
   }
 
   async fundDemo(id: number) {
-    const demo = await this.ensureDemoPayer();
     const inv = await this.readInvoice(id);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
+    // Checked before the demo payer is set up or topped up, so an oversized invoice costs the sponsor nothing.
+    assertDemoFundingCap(inv);
+    const demo = await this.ensureDemoPayer();
     if (inv.payer && inv.payer !== demo.account) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}; pay with that passkey instead`, "Unauthorized");
     }
@@ -1002,7 +1005,16 @@ export class LiveService implements ApiService {
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (inv.payer && inv.payer !== payer) throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}`, "Unauthorized");
     const amount = BigInt((await this.liveQuote(id)).pay_amount_stroops);
-    await this.ensureSettlementFunds(payer, inv, amount);
+    if (withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
+      await this.ensureSettlementFunds(payer, inv, amount);
+    } else if ((await this.chain.tokenBalance(inv.pay_token, payer)) < amount) {
+      // The sponsor only tops up passkeys for invoices within the demo ceiling.
+      throw new HttpError(
+        400,
+        `Demo sponsor top-ups are capped at 50 EUR (55 USD); add ${inv.pay_symbol} to ${payer} yourself to pay this larger invoice`,
+        "DemoAmountLimitExceeded",
+      );
+    }
     const w = deriveInvoiceAddress(this.escrowId(), id);
     return this.prepare("fund", id, payer, "deposit_for_invoice", [scv.address(payer), scv.address(w), scv.i128(amount)], amount);
   }
@@ -1179,6 +1191,7 @@ export class LiveService implements ApiService {
       if (inv.pay_symbol !== "XLM") {
         throw new HttpError(409, `invoice ${id} settles in ${inv.pay_symbol}; the demo external wallet only holds Testnet XLM`, "InsufficientUsdc");
       }
+      assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet and reconcile the deposit");
       const ext = await this.ensureExternalWallet();
       const send = async (amount: bigint) => {
         const bal = await this.xlmBalance(extPub);

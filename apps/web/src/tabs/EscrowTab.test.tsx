@@ -130,3 +130,32 @@ describe("EscrowTab milestone review and showcase", () => {
     await waitFor(() => expect(screen.getByTestId("milestones")).toBeTruthy());
   });
 });
+
+describe("EscrowTab honest release labels", () => {
+  it("a demo-payer invoice releases 'as Demo Client' with the server test key", async () => {
+    renderTab(makeInvoice({ id: "1037" }));
+    const button = await screen.findByTestId("release-0");
+    expect(button.textContent).toBe("Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)");
+    expect(screen.getByTestId("release-signer-note").textContent).toContain("lives on the server, so the server signs the approval, not your device");
+  });
+
+  it("an invoice paid by my passkey releases 'with My Passkey' and signs in this browser", async () => {
+    const inv = makeInvoice({ id: "1038", payer: MY_PASSKEY });
+    const calls = mockFetch({
+      "GET /api/invoices/1038": () => makeDetail(inv),
+      "POST /api/invoices/1038/release/prepare": () => ({ requestId: PREPARE_ID, challengeHex32: "33".repeat(32), signer: MY_PASSKEY, action: "release_milestone", expiresAtLedger: 1 }),
+      "POST /api/invoices/1038/release/submit": () => ({ txHash: TX, tx, result: { milestone_index: 0 } }),
+    });
+    render(
+      <ModeProvider>
+        <EscrowTab state={makeState([inv])} wallet={makeWallet()} selected={1038} onSelect={vi.fn()} onChanged={vi.fn()} />
+      </ModeProvider>,
+    );
+    const button = await screen.findByTestId("release-0");
+    expect(button.textContent).toBe("Approve & Release Milestone with My Passkey (0 XLM Fee)");
+    expect(screen.getByTestId("release-signer-note").textContent).toContain("no server holds it");
+    fireEvent.click(button);
+    await screen.findByTestId("release-result");
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/invoices/1038/release/prepare", "/api/invoices/1038/release/submit"]);
+  });
+});

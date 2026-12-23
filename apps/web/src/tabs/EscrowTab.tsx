@@ -8,6 +8,7 @@ import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { cpu, currencyLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
+import { ownKeyDescription, releaseLabel, releaseSignerOf } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
 
 const SPLIT_COLORS = ["#047857", "#1D4ED8", "#B45309", "#6B7280", "#111827"];
@@ -111,13 +112,7 @@ export function EscrowTab({
   const inv = detail?.invoice;
   const demoAccount = state?.demoPayer.account ?? state?.deployment.accounts.demoPayerPasskeyAccount ?? null;
   const externalAccount = state?.externalWallet?.account ?? null;
-  const signerKind: "wallet" | "demo" | null = !inv?.payer
-    ? null
-    : wallet && inv.payer === wallet.meta.accountAddress
-      ? "wallet"
-      : inv.payer === demoAccount || inv.payer === externalAccount
-        ? "demo"
-        : null;
+  const signerKind = releaseSignerOf(inv?.payer ?? null, wallet, demoAccount, externalAccount);
 
   const release = async (idx: number) => {
     if (!inv) return;
@@ -489,7 +484,7 @@ export function EscrowTab({
                         <Badge tone="forest">Released</Badge>
                       ) : canRelease ? (
                         <Button variant="cobalt" onClick={() => release(idx)} busy={busy === `release-${idx}`} disabled={signerKind === null || busy !== null} testId={`release-${idx}`}>
-                          Approve & Release with Passkey (Gasless Fee-Bump)
+                          {releaseLabel(signerKind)}
                         </Button>
                       ) : (
                         <Badge tone="ochre">Awaiting funding</Badge>
@@ -508,8 +503,19 @@ export function EscrowTab({
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (
                 <p className="mt-2 text-[12px] text-ochre">The payer passkey for this invoice is not in this browser, so release is disabled.</p>
               )}
-              {signerKind === "demo" && inv.status !== "Completed" && (
-                <p className="mt-2 text-[12px] text-ink-faint">Payer is the demo payer passkey account; the API signs its WebAuthn assertion with the server-held Testnet key.</p>
+              {signerKind === "demo" && inv.status !== "Completed" && inv.status !== "Refunded" && (
+                <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
+                  {plain
+                    ? "Demo client: this invoice was paid by a Waybill test key that lives on the server, so the server signs the approval, not your device. Reviewers without a device can try it right away; create an invoice for your own passkey in tab 2 to approve with your own device."
+                    : inv.payer === externalAccount
+                      ? "Payer is the server-held Testnet external wallet (G...); the API signs release_milestone with that test key."
+                      : "Payer is the demo payer passkey account; the API signs its WebAuthn assertion with the server-held Testnet P-256 key, not your device."}
+                </p>
+              )}
+              {signerKind === "wallet" && wallet && inv.status !== "Completed" && inv.status !== "Refunded" && (
+                <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
+                  Releases are signed by {ownKeyDescription(wallet, plain)}, created in this browser; no server holds it.
+                </p>
               )}
               {lastTx && (
                 <div className="mt-3 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="release-result">

@@ -1,9 +1,14 @@
+import { useState } from "react";
 import { TESTNET_USDC_ISSUER, buildSep0007PayUri, stroopsToSep7Amount } from "@waybill/sdk/browser";
 import type { InvoiceView } from "../api";
 import { Qr } from "./Qr";
 import { Badge, Button, CopyButton, short } from "./ui";
 
 const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
+/** Placeholder for the sender: a `stellar keys` identity name (or address) on Testnet. */
+export const CLI_ACCOUNT_PLACEHOLDER = "<YOUR_TESTNET_ACCOUNT>";
+const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 export type ReconcileMode = "simulate-external" | "already-sent";
 
@@ -21,8 +26,22 @@ export function invoicePayUri(inv: InvoiceView, dueStroops: string): string {
 }
 
 /**
+ * Memo-less `stellar` CLI transfer to the invoice's W... address: a SAC
+ * `transfer` on the invoice's settlement token (XLM or USDC) for
+ * `amountStroops`. `stellar` CLI 30 accepts a muxed `W...` destination.
+ */
+export function invoiceCliCommand(inv: Pick<InvoiceView, "pay_token" | "muxedAddress">, amountStroops: string, account: string = CLI_ACCOUNT_PLACEHOLDER): string {
+  return [
+    `stellar contract invoke --id ${inv.pay_token} --source-account ${account} \\`,
+    `  --rpc-url ${TESTNET_RPC_URL} --network-passphrase "${TESTNET_PASSPHRASE}" \\`,
+    `  --send=yes -- transfer --from ${account} --to ${inv.muxedAddress} --amount ${amountStroops}`,
+  ].join("\n");
+}
+
+/**
  * External wallet checkout: SEP-0007 QR and deep link to the invoice's W...
- * address, plus reconciliation of the plain transfer into the escrow.
+ * address, a copyable `stellar` CLI transfer, plus reconciliation of the
+ * plain transfer into the escrow.
  */
 export function ExternalWalletPay({
   inv,
@@ -30,6 +49,7 @@ export function ExternalWalletPay({
   externalAccount,
   busy,
   withinGuard,
+  withinDemoCap = true,
   onReconcile,
 }: {
   inv: InvoiceView;
@@ -37,8 +57,11 @@ export function ExternalWalletPay({
   externalAccount: string | null;
   busy: string | null;
   withinGuard: boolean;
-  onReconcile: (mode: ReconcileMode) => void;
+  /** False above the 50 EUR / 55 USD demo funding cap: the simulated external wallet will not pay. */
+  withinDemoCap?: boolean;
+  onReconcile: (mode: ReconcileMode, payer?: string) => void;
 }) {
+  const [sender, setSender] = useState("");
   let uri: string | null = null;
   let uriError: string | null = null;
   try {
@@ -49,8 +72,10 @@ export function ExternalWalletPay({
   const amount = uri ? stroopsToSep7Amount(dueStroops) : "0";
   const xlm = inv.pay_symbol === "XLM";
   const boundToOther = !!inv.payer && inv.payer !== externalAccount;
-  const canSimulate = xlm && !boundToOther && !!externalAccount;
-  const canReconcileSent = !!inv.payer;
+  const canSimulate = xlm && !boundToOther && !!externalAccount && withinDemoCap;
+  const senderValid = ACCOUNT_RE.test(sender.trim());
+  const canReconcileSent = !!inv.payer || senderValid;
+  const cli = invoiceCliCommand(inv, dueStroops);
 
   return (
     <div className="rounded-lg border border-line p-4" data-testid="sep7-panel">
@@ -106,6 +131,36 @@ export function ExternalWalletPay({
         </>
       )}
 
+      <div className="mt-3 border-t border-line pt-3" data-testid="cli-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">Or send it with the stellar CLI (no memo)</p>
+          <CopyButton text={cli} label="Copy CLI Command" testId="cli-copy" />
+        </div>
+        <pre className="mono mt-2 rounded-lg border border-line bg-paper px-3 py-2 text-[11px] whitespace-pre-wrap break-all text-ink-soft" data-testid="cli-command">
+          {cli}
+        </pre>
+        <p className="mt-2 text-[12px] text-ink-faint">
+          Replace <span className="mono">{CLI_ACCOUNT_PLACEHOLDER}</span> with a funded Testnet identity (for example from{" "}
+          <span className="mono">stellar keys generate --fund</span>){xlm ? "" : ` that holds Testnet ${inv.pay_symbol} on a trustline to the Circle issuer`}. The amount is{" "}
+          {dueStroops} stroops ({amount} {inv.pay_symbol}) at the live quote. After the transfer lands, click Reconcile Already-Sent Deposit to lock it into invoice #{inv.id};
+          no memo is ever needed.
+        </p>
+        {!inv.payer && (
+          <label className="mt-2 block text-[12px] font-semibold text-ink-soft">
+            Sending account (G... or C...), so the arbiter can find your transfer
+            <input
+              className="mono mt-1 block w-full min-w-0 rounded-lg border border-line bg-white px-3 py-2 text-[12px] font-normal text-ink"
+              value={sender}
+              onChange={(e) => setSender(e.target.value.trim())}
+              placeholder="GABC..."
+              spellCheck={false}
+              autoComplete="off"
+              data-testid="cli-sender"
+            />
+          </label>
+        )}
+      </div>
+
       <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-3">
         <Button
           variant="forest"
@@ -118,7 +173,7 @@ export function ExternalWalletPay({
         </Button>
         <Button
           variant="secondary"
-          onClick={() => onReconcile("already-sent")}
+          onClick={() => onReconcile("already-sent", inv.payer ? undefined : sender.trim())}
           busy={busy === "already-sent"}
           disabled={!canReconcileSent || busy !== null}
           testId="sep7-reconcile"
@@ -134,20 +189,22 @@ export function ExternalWalletPay({
           </li>
         )}
         {!xlm && <li>The demo external wallet only holds Testnet XLM; pay this {inv.pay_symbol} invoice from your own wallet.</li>}
+        {xlm && !withinDemoCap && <li>The demo external wallet only pays invoices up to 50 EUR (55 USD); send this one from your own wallet or the CLI.</li>}
         {boundToOther && (
           <li>
             This invoice is bound to payer <span className="mono">{short(inv.payer!, 4, 4)}</span>, so only that wallet can send its deposit.
           </li>
         )}
-        {canReconcileSent ? (
+        {inv.payer ? (
           <li>
             Reconcile Already-Sent Deposit: the escrow arbiter (this API's sponsor) first finds the payer's transfer event to this W... address, then signs{" "}
             <span className="mono">reconcile_direct_muxed_deposit</span> with that transfer's tx hash, which can be used once. The refund can only return to the bound payer.
           </li>
         ) : (
           <li>
-            No payer is bound yet. Only the escrow arbiter can lock a plain transfer into an invoice, and only after it checks the transfer event (sender, amount and this
-            invoice's muxed id), so nobody else can claim the deposit or redirect its refund.
+            No payer is bound yet. Enter the account you sent from: only the escrow arbiter can lock a plain transfer into an invoice, and only after it checks the transfer
+            event (sender, amount and this invoice's muxed id), so nobody else can claim the deposit or redirect its refund. That account becomes the payer and receives any
+            refund.
           </li>
         )}
       </ul>

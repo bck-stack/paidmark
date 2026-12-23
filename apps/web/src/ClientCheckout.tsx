@@ -8,8 +8,9 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@waybill/sdk/browser";
-import { api, freshDemoInvoice, openFreshDemoInvoice, type AppState, type InvoiceDetail, type PayAsset, type ReconcileResult, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type ReconcileResult, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
+import { BeTheClient } from "./components/BeTheClient";
 import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -18,6 +19,7 @@ import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
 import { cpu, currencyLabel, pct, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
+import { ownKeyDescription, releaseLabel, releaseSignerOf } from "./signer";
 import { signChallenge, type WalletRecord } from "./wallet";
 
 const STATUS_TONE = {
@@ -97,13 +99,9 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const settled = inv.status === "Completed" || inv.status === "PartiallyReleased";
   const canDemoPay = isDraft && (!inv.payer || inv.payer === demoAccount);
   const canWalletPay = isDraft && !!wallet && (!inv.payer || inv.payer === wallet.meta.accountAddress);
-  const releaseSigner: "wallet" | "demo" | null = !inv.payer
-    ? null
-    : wallet && inv.payer === wallet.meta.accountAddress
-      ? "wallet"
-      : inv.payer === demoAccount || inv.payer === externalAccount
-        ? "demo"
-        : null;
+  const releaseSigner = releaseSignerOf(inv.payer, wallet, demoAccount, externalAccount);
+  const paidByExternalDemo = !!externalAccount && inv.payer === externalAccount;
+  const demoPayable = withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7);
   const nextMilestone = inv.released.findIndex((r) => !r);
   const txByMilestone = releaseTxs(detail, sessionTxs);
   const fundingTx = detail.txs?.funding ?? null;
@@ -151,11 +149,11 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
       setBusy(null);
     }
   };
-  const reconcile = async (mode: ReconcileMode) => {
+  const reconcile = async (mode: ReconcileMode, payer?: string) => {
     setBusy(mode);
     setError(null);
     try {
-      const r = await api.reconcile(Number(inv.id), mode);
+      const r = await api.reconcile(Number(inv.id), mode, payer);
       setLastReconcile(r);
       setLastTx(null);
       await load();
@@ -207,9 +205,12 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
       {!exhausted && inv.payer !== null && inv.payer === demoAccount && (
         <div className="mb-4 rounded-xl border border-line bg-paper p-4 text-[13px] text-ink-soft" data-testid="showcase-note">
           {mode === "plain"
-            ? `Invoice #${inv.id} is a showcase invoice paid by Waybill's Testnet demo passkey, so you can try a gas-free approval right away without a wallet. To use your own fingerprint or face unlock, create a passkey in tab 1 of the app and pay an invoice with it. Once every milestone is paid out, this page offers a fresh live demo invoice.`
-            : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so judges without a wallet can test gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey account to create and pay with your own biometrics. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
+            ? `Invoice #${inv.id} is a showcase invoice paid by Waybill's Testnet demo key, which lives on the server, so you can try a gas-free approval right away without a wallet. To approve with your own fingerprint or face unlock instead, use "Be the Client" below. Once every milestone is paid out, this page offers a fresh live demo invoice.`
+            : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so reviewers without a device can test gasless approval immediately. "Be the Client" below creates an invoice bound to your own browser WebAuthn passkey account, so you fund and release it with your own key. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
         </div>
+      )}
+      {inv.payer !== null && inv.payer === demoAccount && (
+        <BeTheClient wallet={wallet} createPasskeyHref={withMode("/?tab=passkey", mode)} className="mb-4" />
       )}
       <article className="overflow-hidden rounded-xl border border-line bg-white shadow-sm" data-testid="checkout-view">
         <div className="border-b border-line px-6 py-5">
@@ -365,7 +366,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
               {payMode === "passkey" ? (
                 <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
                   {canDemoPay && (
-                    <Button variant="forest" onClick={payDemo} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="checkout-pay-demo">
+                    <Button variant="forest" onClick={payDemo} busy={busy === "Paid"} disabled={busy !== null || !withinGuard || !demoPayable} testId="checkout-pay-demo">
                       Pay Gaslessly on Testnet (Demo Payer)
                     </Button>
                   )}
@@ -374,24 +375,41 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                       Pay with my Passkey (Gasless)
                     </Button>
                   )}
+                  {canDemoPay && !demoPayable && (
+                    <p className="w-full text-[12px] text-ochre" data-testid="demo-cap-note">
+                      The demo payer only funds invoices up to 50 EUR (55 USD). Pay this one with your own passkey or an external wallet.
+                    </p>
+                  )}
                   {!canDemoPay && !canWalletPay && (
                     <p className="text-[13px] text-ochre">This invoice is bound to a payer that is not a passkey in this browser. Try the External Wallet option.</p>
                   )}
                 </div>
               ) : (
-                <ExternalWalletPay inv={inv} dueStroops={dueStroops} externalAccount={externalAccount} busy={busy} withinGuard={withinGuard} onReconcile={reconcile} />
+                <ExternalWalletPay
+                  inv={inv}
+                  dueStroops={dueStroops}
+                  externalAccount={externalAccount}
+                  busy={busy}
+                  withinGuard={withinGuard}
+                  withinDemoCap={demoPayable}
+                  onReconcile={reconcile}
+                />
               )}
             </div>
           )}
           {active && nextMilestone >= 0 && (
             <div>
               <Button variant="cobalt" onClick={release} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || releaseSigner === null} testId="checkout-release">
-                Approve & Release Milestone with Passkey (0 XLM Fee)
+                {releaseLabel(releaseSigner)}
               </Button>
-              <p className="mt-1.5 text-[12px] text-ink-faint">
+              <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="checkout-release-note">
                 {releaseSigner === null
                   ? "The payer passkey for this invoice is not in this browser."
-                  : `Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). The sponsor pays the fee through a FeeBumpTransaction.`}
+                  : releaseSigner === "wallet" && wallet
+                    ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Waybill's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
+                    : paidByExternalDemo
+                      ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
+                      : `This showcase invoice is paid by the server-held Testnet demo key, so reviewers without a device can test immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
               </p>
             </div>
           )}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@waybill/sdk/browser";
-import { api, type AppState, type TxInfo } from "../api";
+import { api, withinDemoFundingCap, type AppState, type TxInfo } from "../api";
 import { splitVaults } from "../accounts";
+import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
@@ -44,11 +45,14 @@ export function InvoiceTab(props: {
   wallet: WalletRecord | null;
   onCreated: () => void;
   openInvoice: (id: number) => void;
+  /** Switches to tab 1 so a visitor without a passkey can create one. */
+  openPasskeyTab?: () => void;
 }) {
   const [mode, setMode] = useState<"single" | "batch">("single");
   return (
     <div className="space-y-5">
       <SavingsCalculator state={props.state} />
+      <BeTheClient wallet={props.wallet} onCreatePasskey={props.openPasskeyTab} />
       <Segmented
         value={mode}
         onChange={setMode}
@@ -151,6 +155,9 @@ function SingleInvoice({
     setAmount("25");
     setPayerMode("demo");
   };
+  /** The demo payer only funds invoices up to 50 EUR / 55 USD (API: 400 DemoAmountLimitExceeded). */
+  const amountE7 = /^\d{1,9}(\.\d{1,7})?$/.test(amount) ? toE7(amount).toString() : "0";
+  const overDemoCap = payerMode === "demo" && !withinDemoFundingCap(currency === "EUR" ? "EURC" : "USDC", amountE7);
   /** The live demo buys at most 25 Testnet USDC per funding. */
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
@@ -368,7 +375,12 @@ function SingleInvoice({
             />
           </Field>
 
-          {overUsdcCap && (
+          {overDemoCap && (
+            <p className="text-[12px] text-ochre" data-testid="demo-cap-note">
+              The demo payer only funds invoices up to 50 EUR (55 USD). Lower the amount, or choose your own passkey as payer and fund it yourself.
+            </p>
+          )}
+          {overUsdcCap && !overDemoCap && (
             <p className="text-[12px] text-ochre" data-testid="usdc-cap-note">
               The live demo funds at most 25 USDC per invoice; lower the amount to pay it with the demo payer.
             </p>

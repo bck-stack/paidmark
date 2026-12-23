@@ -1,0 +1,189 @@
+import type { Server } from "node:http";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Keypair, type Deployment } from "@waybill/sdk";
+import { createApp } from "../src/app.js";
+import { DEMO_AMOUNT_LIMIT_MESSAGE, DEMO_FUNDING_CAP_E7, withinDemoFundingCap } from "../src/demo-limits.js";
+import { LiveService } from "../src/service.js";
+import { HttpError } from "../src/types.js";
+import { listen, postJson } from "./helpers.js";
+
+/** Demo sponsor abuse guard: fund-demo, simulate-external and passkey top-ups stop above 50 EUR / 55 USD. */
+
+const ESCROW = "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2";
+const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const DEMO = "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF";
+const MY_PASSKEY = "CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY";
+
+const deployment = {
+  networkPassphrase: "Test SDF Network ; September 2015",
+  rpcUrl: "https://soroban-testnet.stellar.org",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  contracts: {
+    fxGuard: { contractId: ESCROW },
+    accountFactory: { contractId: "CCMKHMRFC367TWH7EDCDQD4RP3L5JXOQMSX64LOEGYWJ2JQTKTOBGLPG" },
+    escrow: { contractId: ESCROW },
+    passkeyAccount: { wasmHash: "00" },
+  },
+  references: { nativeXlmSac: XLM_SAC, usdcSac: USDC_SAC },
+  accounts: {},
+  invoices: [],
+  proofs: [],
+} as unknown as Deployment;
+
+interface Inv {
+  currency: "EURC" | "USDC";
+  amountE7: string;
+  pay?: "XLM" | "USDC";
+  payer?: string | null;
+}
+
+const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
+  try {
+    await p;
+    return "resolved";
+  } catch (e) {
+    return e instanceof HttpError ? e.code : String(e);
+  }
+};
+
+/** LiveService with chain reads, demo payer setup, top-ups and relaying stubbed; records every side effect. */
+function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
+  const sponsor = Keypair.random();
+  const channel = Keypair.random();
+  const svc = new LiveService({ deployment, sponsorSecret: sponsor.secret(), channelSecret: channel.secret(), log: () => undefined });
+  const effects: string[] = [];
+  const pay = inv.pay ?? "XLM";
+  const chain = svc.chain as unknown as Record<string, unknown>;
+  chain.read = async (_contractId: string, method: string) => {
+    if (method === "get_invoice") {
+      return {
+        value: {
+          id: "1050",
+          status: "Draft",
+          payer: inv.payer ?? null,
+          invoice_currency: inv.currency,
+          invoice_amount_e7: inv.amountE7,
+          pay_symbol: pay,
+          pay_token: pay === "XLM" ? XLM_SAC : USDC_SAC,
+          milestones: [{ label: "a", bps: 10_000 }],
+          released: [false],
+        },
+        cpuInstructions: 1,
+      };
+    }
+    if (method === "quote_invoice") return { value: { pay_amount_stroops: "929146430" }, cpuInstructions: 1 };
+    if (method === "get_signer") return { value: { credential_id: "01", public_key: "04" }, cpuInstructions: 1 };
+    if (method === "get_config") return { value: { arbiter: sponsor.publicKey() }, cpuInstructions: 1 };
+    return { value: null, cpuInstructions: 1 };
+  };
+  chain.tokenBalance = async () => opts.payerBalance ?? 0n;
+  chain.prepareInvoke = async () => {
+    effects.push("prepareInvoke");
+    return { payload: new Uint8Array(32), validUntil: 1 };
+  };
+  const s = svc as unknown as Record<string, unknown>;
+  s.ensureDemoPayer = async () => {
+    effects.push("ensureDemoPayer");
+    return { account: DEMO, passkey: {} };
+  };
+  s.passkeySigner = () => ({});
+  s.ensureDemoPayerXlm = async () => {
+    effects.push("topUpDemoPayer");
+    return null;
+  };
+  s.ensureSettlementFunds = async () => {
+    effects.push("ensureSettlementFunds");
+    return null;
+  };
+  s.ensureExternalWallet = async () => {
+    effects.push("ensureExternalWallet");
+    return {};
+  };
+  s.topUp = async () => {
+    effects.push("topUp");
+    return "ab".repeat(32);
+  };
+  s.relay = async (_c: string, method: string) => {
+    effects.push(`relay:${method}`);
+    return { hash: "ab".repeat(32), ledger: 1, returnValue: { funded_amount: "929146430", locked_fx_rate_e7: "1" }, cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: sponsor.publicKey(), feeChargedStroops: 100, explorerUrl: "x" };
+  };
+  return { svc, effects };
+}
+
+describe("demo funding cap", () => {
+  it("is 50 EUR and 55 USD, inclusive", () => {
+    expect(DEMO_FUNDING_CAP_E7.EURC).toBe(500_000_000n);
+    expect(DEMO_FUNDING_CAP_E7.USDC).toBe(550_000_000n);
+    expect(withinDemoFundingCap("EURC", "500000000")).toBe(true);
+    expect(withinDemoFundingCap("EURC", "500000001")).toBe(false);
+    expect(withinDemoFundingCap("USDC", "550000000")).toBe(true);
+    expect(withinDemoFundingCap("USDC", "550000001")).toBe(false);
+    // Showcase and fresh demo invoices: #1003 (25 EUR), #1008 (5 EUR), 2 EUR passkey invoices.
+    for (const e7 of ["250000000", "50000000", "20000000"]) expect(withinDemoFundingCap("EURC", e7)).toBe(true);
+    expect(withinDemoFundingCap("XLM", "1")).toBe(false);
+    expect(withinDemoFundingCap("EURC", "not a number")).toBe(false);
+  });
+
+  it("fundDemo rejects a 50.01 EUR invoice with 400 DemoAmountLimitExceeded before touching the demo payer", async () => {
+    const h = harness({ currency: "EURC", amountE7: "500100000" });
+    const err = await h.svc.fundDemo(1050).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect(err).toMatchObject({ status: 400, code: "DemoAmountLimitExceeded", message: DEMO_AMOUNT_LIMIT_MESSAGE });
+    expect(h.effects).toEqual([]);
+  });
+
+  it("fundDemo rejects a 55.01 USD invoice and a 1,000,000 EUR invoice", async () => {
+    expect(await codeOf(harness({ currency: "USDC", amountE7: "550100000" }).svc.fundDemo(1050))).toBe("DemoAmountLimitExceeded");
+    expect(await codeOf(harness({ currency: "EURC", amountE7: "10000000000000" }).svc.fundDemo(1050))).toBe("DemoAmountLimitExceeded");
+  });
+
+  it("fundDemo funds invoices up to exactly 50 EUR and 55 USD", async () => {
+    for (const inv of [
+      { currency: "EURC", amountE7: "500000000" },
+      { currency: "EURC", amountE7: "250000000" },
+      { currency: "USDC", amountE7: "550000000", pay: "USDC" },
+    ] as Inv[]) {
+      const h = harness(inv);
+      const r = await h.svc.fundDemo(1050);
+      expect(r.fundedStroops).toBe("929146430");
+      expect(h.effects).toContain("ensureDemoPayer");
+      expect(h.effects.at(-1)).toBe("relay:deposit_for_invoice");
+    }
+  });
+
+  it("simulate-external reconcile refuses an XLM invoice above 50 EUR before the external wallet sends anything", async () => {
+    const h = harness({ currency: "EURC", amountE7: "600000000" });
+    expect(await codeOf(h.svc.reconcile(1050, { mode: "simulate-external" }))).toBe("DemoAmountLimitExceeded");
+    expect(h.effects).toEqual([]);
+  });
+
+  it("fundPrepare tops up my passkey only within the cap; above it the passkey must hold the funds itself", async () => {
+    const small = harness({ currency: "EURC", amountE7: "20000000" });
+    await small.svc.fundPrepare(1050, MY_PASSKEY);
+    expect(small.effects).toEqual(["ensureSettlementFunds", "prepareInvoke"]);
+
+    const big = harness({ currency: "EURC", amountE7: "1000000000" });
+    expect(await codeOf(big.svc.fundPrepare(1050, MY_PASSKEY))).toBe("DemoAmountLimitExceeded");
+    expect(big.effects).toEqual([]);
+
+    const selfFunded = harness({ currency: "EURC", amountE7: "1000000000" }, { payerBalance: 929146430n });
+    await selfFunded.svc.fundPrepare(1050, MY_PASSKEY);
+    expect(selfFunded.effects).toEqual(["prepareInvoke"]);
+  });
+});
+
+describe("POST /api/invoices/:id/fund-demo above the demo cap", () => {
+  let server: Server;
+  let base: string;
+  beforeAll(async () => {
+    ({ server, base } = await listen(createApp(harness({ currency: "EURC", amountE7: "750000000" }).svc, { writeLimitPerMinute: 1000 })));
+  });
+  afterAll(() => server.close());
+
+  it("answers HTTP 400 DemoAmountLimitExceeded with the cap message", async () => {
+    const res = await postJson(base, "/api/invoices/1050/fund-demo");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: DEMO_AMOUNT_LIMIT_MESSAGE, code: "DemoAmountLimitExceeded" });
+  });
+});

@@ -222,6 +222,45 @@ export async function openFreshDemoInvoice(pay: PayAsset = "USDC"): Promise<numb
   return c.invoiceId;
 }
 
+/**
+ * "Be the Client": a 2 EUR Draft invoice bound to the visitor's own passkey
+ * account, so funding and every release are signed by the key in this
+ * browser. 50/50 milestones, default (USDC-capable) splits.
+ */
+export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
+  return {
+    reference: pay === "USDC" ? "Be the Client (my passkey, USDC)" : "Be the Client (my passkey, XLM)",
+    currency: "EUR",
+    amount: "2",
+    pay,
+    slippageBps: 150,
+    expiryDays: 30,
+    milestones: [
+      { label: "Delivery", bps: 5000 },
+      { label: "Sign-off", bps: 5000 },
+    ],
+    payer,
+  } as const;
+}
+
+/** Creates an unfunded {@link ownPasskeyInvoice} for `payer` and returns its id; the client pays it on `/?invoice=<id>`. */
+export async function openOwnPasskeyInvoice(pay: PayAsset, payer: string): Promise<number> {
+  return (await api.createInvoice(ownPasskeyInvoice(pay, payer))).invoiceId;
+}
+
+/**
+ * Largest invoice the Testnet demo sponsor pays for (`fund-demo`, the
+ * simulated external wallet, top-ups of a visitor's passkey), in
+ * `invoice_amount_e7` per on-chain currency symbol: 50 EUR, 55 USD. Above
+ * it the API answers 400 `DemoAmountLimitExceeded`.
+ */
+export const DEMO_FUNDING_CAP_E7: Readonly<Record<string, bigint>> = { EURC: 500_000_000n, USDC: 550_000_000n };
+
+export function withinDemoFundingCap(currencySymbol: string, amountE7: string): boolean {
+  const cap = DEMO_FUNDING_CAP_E7[currencySymbol];
+  return cap !== undefined && /^\d+$/.test(amountE7) && BigInt(amountE7) <= cap;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,

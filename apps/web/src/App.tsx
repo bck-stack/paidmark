@@ -128,7 +128,7 @@ export function App() {
 
         <div className="pt-6">
           {tab === "passkey" && <PasskeyTab wallet={wallet} onWallet={setWallet} onDone={refresh} />}
-          {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={refresh} openInvoice={openInvoice} />}
+          {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={refresh} openInvoice={openInvoice} openPasskeyTab={() => setTab("passkey")} />}
           {tab === "escrow" && (
             <EscrowTab state={state} wallet={wallet} selected={selectedInvoice} onSelect={setSelectedInvoice} onChanged={refresh} />
           )}

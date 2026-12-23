@@ -239,7 +239,11 @@ async function main() {
     for (const needle of [
       "checkout-view",
       "No memo required (CAP-84)",
-      "Approve & Release Milestone with Passkey (0 XLM Fee)",
+      "Approve & Release Milestone with My Passkey (0 XLM Fee)",
+      "Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)",
+      "Try with your own Passkey (Be the Client)",
+      "Create & Open 2 EUR -> USDC Invoice for My Passkey",
+      "Copy CLI Command",
       "Open Full Studio",
       "External Wallet (Varial / Freighter / SEP-0007)",
       "Simulate External Wallet Transfer & Reconcile",

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { bytesToHex, isLowS, randomBytes, sigDataToJson } from "@waybill/sdk/browser";
 import { api, type PasskeyAccountInfo, type RotatePasskeyResult } from "../api";
+import { BE_THE_CLIENT_TITLE, BeTheClient } from "../components/BeTheClient";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, TxLink, inputClass, short } from "../components/ui";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
@@ -339,6 +340,8 @@ export function PasskeyTab({
               </div>
             )}
 
+            <BeTheClient wallet={wallet} className="mt-5" />
+
             {guardian && (
               <div className="mt-5 rounded-lg border border-ochre/30 bg-ochre-wash p-4" data-testid="recovery-panel">
                 <p className="text-[14px] font-bold">
@@ -404,7 +407,11 @@ export function PasskeyTab({
           </div>
         ) : (
           <div className="p-5 text-[13px] text-ink-faint">
-            No wallet in this browser yet. Create one on the left; it becomes the payer you can approve milestone releases with.
+            <p>No wallet in this browser yet. Create one on the left; it becomes the payer you can approve milestone releases with.</p>
+            <p className="mt-3 rounded-lg border border-cobalt/25 bg-cobalt-wash px-3 py-2 text-cobalt" data-testid="be-the-client-hint">
+              <span className="font-semibold">{BE_THE_CLIENT_TITLE}:</span> create your {plain ? "face unlock, fingerprint or Windows Hello passkey (or an instant browser key)" : "FaceID / Windows Hello / WebCrypto passkey"} on the left, then
+              open a 2 EUR invoice from here that only your own key pays and approves.
+            </p>
           </div>
         )}
       </Card>
