@@ -16,12 +16,18 @@ async function main(): Promise<void> {
     deployment,
     sponsorSecret: process.env.WAYBILL_SPONSOR_SECRET || undefined,
     channelSecret: process.env.WAYBILL_CHANNEL_SECRET || undefined,
+    arbiterSecret: process.env.WAYBILL_ARBITER_SECRET || undefined,
+    guardianSecret: process.env.WAYBILL_GUARDIAN_SECRET || undefined,
     demoPayerAccount: process.env.WAYBILL_DEMO_PAYER_ACCOUNT || undefined,
     demoPayerPasskeyB64: process.env.WAYBILL_DEMO_PAYER_PASSKEY || undefined,
     externalPayerSecret: process.env.WAYBILL_EXTERNAL_PAYER_SECRET || undefined,
     liveRunsPath: process.env.WAYBILL_LIVE_RUNS ?? join(REPO_ROOT, "deployments", "live-runs.json"),
   });
   await service.init();
+  const roles = service.roles();
+  console.log(
+    `[api] roles: fee sponsor ${roles.feeSponsor}, escrow arbiter ${roles.escrowArbiter}, recovery guardian ${roles.recoveryGuardian} (role separation ${roles.roleSeparation ? "on" : "OFF"})`,
+  );
   // Warm the /api/state cache in the background; a failed first read only
   // means the first visitor waits for a live read instead.
   const stateCache = createStateCache(service);

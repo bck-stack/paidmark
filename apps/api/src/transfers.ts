@@ -71,16 +71,59 @@ export function sumInvoiceTransfers(
   return { totalStroops: total, txHashes: [...hashes] };
 }
 
+/** One verified transfer transaction: `from` sent `amountStroops` to the invoice's W... address. */
+export interface InvoiceTransfer {
+  txHash: string;
+  ledger: number;
+  amountStroops: bigint;
+}
+
+/** Per-transaction totals sent by `from` to `escrow` for invoice `invoiceId`, oldest first. */
+export function groupInvoiceTransfers(
+  events: ContractEventLike[],
+  match: { from: string; escrow: string; invoiceId: number | string },
+): InvoiceTransfer[] {
+  const byTx = new Map<string, InvoiceTransfer>();
+  for (const e of events) {
+    const t = parseTransferEvent(e);
+    if (!t || t.from !== match.from || t.to !== match.escrow || t.toMuxedId !== String(match.invoiceId) || t.amount <= 0n) continue;
+    const row = byTx.get(t.txHash) ?? { txHash: t.txHash, ledger: t.ledger, amountStroops: 0n };
+    row.amountStroops += t.amount;
+    byTx.set(t.txHash, row);
+  }
+  return [...byTx.values()].sort((a, b) => a.ledger - b.ledger);
+}
+
+/**
+ * Accounting for `refund_unallocated_deposit`, per payer and invoice:
+ * what the payer sent to the invoice's W... address, minus what the
+ * invoice locked from that payer, minus every earlier refund (each refunded
+ * reference counts at its transfer's full amount, so the estimate can only
+ * err towards refunding less).
+ */
+export function owedToPayer(input: {
+  transfers: InvoiceTransfer[];
+  /** `funded_amount` when the invoice is funded by this payer, else 0. */
+  allocatedStroops: bigint;
+  /** Transfer hashes whose `tx_ref` (or excess reference) was already spent by a refund. */
+  refundedTxHashes: Set<string>;
+}): { sentStroops: bigint; refundedUpperStroops: bigint; owedStroops: bigint } {
+  const sent = input.transfers.reduce((a, t) => a + t.amountStroops, 0n);
+  const refunded = input.transfers.filter((t) => input.refundedTxHashes.has(t.txHash)).reduce((a, t) => a + t.amountStroops, 0n);
+  const owed = sent - input.allocatedStroops - refunded;
+  return { sentStroops: sent, refundedUpperStroops: refunded, owedStroops: owed > 0n ? owed : 0n };
+}
+
 /** Testnet RPC keeps about 7 days of events; stay inside that window. */
 const EVENT_WINDOW_LEDGERS = 100_000;
 const PAGE = 200;
 const MAX_PAGES = 10;
 
 /** Reads SAC `transfer` events from `from` to `escrow` since `startLedger`. */
-export async function findInvoiceTransfers(
+export async function readTransferEvents(
   chain: WaybillStellar,
-  q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
-): Promise<{ totalStroops: bigint; txHashes: string[] }> {
+  q: { token: string; from: string; escrow: string; startLedger: number },
+): Promise<ContractEventLike[]> {
   const latest = await chain.server.getLatestLedger();
   const startLedger = Math.max(q.startLedger, latest.sequence - EVENT_WINDOW_LEDGERS, 1);
   const filters = [
@@ -97,5 +140,20 @@ export async function findInvoiceTransfers(
     if (page.events.length < PAGE || i + 1 >= MAX_PAGES) break;
     page = await chain.server.getEvents({ filters, cursor: page.cursor, limit: PAGE });
   }
-  return sumInvoiceTransfers(events, q);
+  return events;
+}
+
+/** Per-transaction transfers from `from` to the invoice's W... address. */
+export async function listInvoiceTransfers(
+  chain: WaybillStellar,
+  q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
+): Promise<InvoiceTransfer[]> {
+  return groupInvoiceTransfers(await readTransferEvents(chain, q), q);
+}
+
+export async function findInvoiceTransfers(
+  chain: WaybillStellar,
+  q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
+): Promise<{ totalStroops: bigint; txHashes: string[] }> {
+  return sumInvoiceTransfers(await readTransferEvents(chain, q), q);
 }

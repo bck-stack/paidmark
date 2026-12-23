@@ -69,9 +69,9 @@ const receiptFixture = canonicalReceipt(
   [{ milestone_index: 0, label: "All", payout_amount: "100", payout_usd_e7: "1", locked_fx_rate_e7: "96154172", payouts: [{ recipient: G, bps: 10000, amount: "100" }], released_at: "3", released_ledger: 4 }],
   C,
 );
-const snapshotFixture = { version: "waybill-stats-v1", passkeyAccounts: 9, strandedStroops: "0", invoices: { total: 15 } };
+const snapshotFixture = { version: "waybill-stats-v2", passkeyAccounts: 9, strandedStroops: "0", invoices: { total: 15 } };
 const runBody: Omit<HeartbeatRun, "fingerprint"> = {
-  version: "waybill-heartbeat-v1",
+  version: "waybill-heartbeat-v2",
   run: 16,
   source: "api",
   network: "stellar-testnet",
@@ -116,11 +116,11 @@ const stub: ApiService = {
   }),
   deployPasskey: rec("deployPasskey", (input) => {
     const guardian = (input as { guardian?: string; enableGuardian?: boolean }).guardian ?? ((input as { enableGuardian?: boolean }).enableGuardian ? G : null);
-    return { accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian, guardianIsApiSponsor: guardian === G, recoveryCode: guardian === G ? "ab".repeat(16) : null, tx, txHash: tx.txHash, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null };
+    return { accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian, guardianIsApiGuardian: guardian === G, recoveryCode: guardian === G ? "ab".repeat(16) : null, tx, txHash: tx.txHash, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null };
   }),
   getPasskey: rec("getPasskey", (accountId) => {
     if (accountId === "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA") throw new HttpError(404, "not a passkey account", "PasskeyAccountNotFound");
-    return { accountId: accountId as string, credentialIdHex: "0102", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: "cd".repeat(32), guardian: G, guardianIsApiSponsor: true, authCount: 2, rotationCount: 0, createdLedger: 9 };
+    return { accountId: accountId as string, credentialIdHex: "0102", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: "cd".repeat(32), guardian: G, guardianIsApiGuardian: true, authCount: 2, rotationCount: 0, createdLedger: 9 };
   }),
   rotatePasskey: rec("rotatePasskey", (input) => {
     const i = input as { accountId: string; newCredentialId: string; newPublicKey: string; recoveryCode: string };
@@ -354,7 +354,7 @@ describe("CAP-71 guardian recovery endpoints", () => {
     expect(r.status).toBe(200);
     expect(calls.at(-1)?.args[0]).toEqual({ credentialIdHex: "0102", publicKeyHex65: pk, fundTestXlm: true, enableGuardian: true });
     const j = await r.json();
-    expect(j).toMatchObject({ guardian: G, guardianIsApiSponsor: true });
+    expect(j).toMatchObject({ guardian: G, guardianIsApiGuardian: true });
     expect(j.recoveryCode).toMatch(/^[0-9a-f]{32}$/);
     const explicit = await post("/api/passkey/deploy", { credentialIdHex: "0102", publicKeyHex65: pk, guardian: C });
     expect(explicit.status).toBe(200);
@@ -367,7 +367,7 @@ describe("CAP-71 guardian recovery endpoints", () => {
     const r = await get(`/api/passkey/${C}`);
     expect(r.status).toBe(200);
     expect(calls.at(-1)).toEqual({ name: "getPasskey", args: [C] });
-    expect(await r.json()).toMatchObject({ accountId: C, credentialIdHex: "0102", guardian: G, guardianIsApiSponsor: true, rotationCount: 0 });
+    expect(await r.json()).toMatchObject({ accountId: C, credentialIdHex: "0102", guardian: G, guardianIsApiGuardian: true, rotationCount: 0 });
     expect((await get(`/api/passkey/${G}`)).status).toBe(400);
     expect((await get("/api/passkey/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")).status).toBe(404);
   });

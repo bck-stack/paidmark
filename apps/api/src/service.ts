@@ -6,10 +6,18 @@
  * `FeeBumpTransaction` whose fee source is the sponsor. Passkey accounts
  * therefore never hold XLM for fees.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   STATS_VERSION,
+  CCTP_SOURCE_DOMAINS,
+  CCTP_STELLAR_TESTNET,
+  cctpAmountToStellarStroops,
+  cctpAttestationUrl,
+  contractToBytes32Hex,
+  isForwardRecipient,
+  parseCctpMessage,
+  reflectorSnapshotOf,
   canonicalJson,
   canonicalReceipt,
   fingerprintOf,
@@ -66,12 +74,19 @@ import {
 } from "@waybill/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
-import { findInvoiceTransfers } from "./transfers.js";
+import { TestAnchor, type FetchLike } from "./anchor.js";
+import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
 import { amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
   HttpError,
   type ApiService,
   type CancelResult,
+  type CctpAttestationInfo,
+  type CctpConfigInfo,
+  type CctpReceiveResult,
+  type RefundUnallocatedInput,
+  type RefundUnallocatedResult,
+  type RoleKeys,
   type CreateInvoiceInput,
   type DeployPasskeyInput,
   type DeployPasskeyResult,
@@ -117,6 +132,13 @@ const DEMO_PAYER_TARGET_XLM = "500";
 const SPONSOR_FLOOR_XLM = "1000";
 /** RP ID of server-held software passkeys; their accounts pin SHA-256 of it. */
 export const DEMO_RP_ID = "waybill.local";
+/** Domain of the single-use reference for refunding the excess of a reconciled overpayment. */
+export const EXCESS_REF_DOMAIN = "waybill-unallocated-excess-v1";
+
+/** `sha256("waybill-unallocated-excess-v1|" || tx hash)`, hex: the excess refund reference of a reconciled transfer. */
+export function excessRefFor(txHash: string): string {
+  return createHash("sha256").update(`${EXCESS_REF_DOMAIN}|${txHash.toLowerCase()}`).digest("hex");
+}
 
 interface InvoiceTxs {
   funding: string | null;
@@ -168,8 +190,13 @@ function contractErrorName(e: unknown): string {
 
 export interface LiveServiceOptions {
   deployment: Deployment;
+  /** Fee sponsor: pays every FeeBumpTransaction (and Testnet demo top-ups); holds no contract role. */
   sponsorSecret?: string;
   channelSecret?: string;
+  /** Escrow arbiter: reconcile, unallocated refunds. Ephemeral (and not the deployed arbiter) when unset. */
+  arbiterSecret?: string;
+  /** CAP-71 demo recovery guardian: `rotate_passkey` only. Ephemeral when unset. */
+  guardianSecret?: string;
   demoPayerAccount?: string;
   demoPayerPasskeyB64?: string;
   /** Testnet G... secret of the wallet that plays an external SEP-0007 payer. Ephemeral when unset. */
@@ -177,6 +204,8 @@ export interface LiveServiceOptions {
   /** `deployments/live-runs.json`, written by `scripts/run-live-heartbeat.mjs`. */
   liveRunsPath?: string;
   log?: Log;
+  /** HTTP client for the SDF Test Anchor and Circle's attestation API (tests inject a stub). */
+  fetchImpl?: FetchLike;
 }
 
 export class LiveService implements ApiService {
@@ -184,7 +213,11 @@ export class LiveService implements ApiService {
   readonly chain: WaybillStellar;
   private sponsor: Keypair;
   private channel: Keypair;
-  private readonly ephemeral: { sponsor: boolean; channel: boolean };
+  private readonly arbiter: Keypair;
+  private readonly guardian: Keypair;
+  private readonly ephemeral: { sponsor: boolean; channel: boolean; arbiter: boolean; guardian: boolean };
+  private readonly anchor: TestAnchor;
+  private readonly fetchImpl: FetchLike;
   private demo: { account: string; passkey: SoftwarePasskey } | null = null;
   private demoInit: Promise<void> | null = null;
   private readonly demoEnv: { account?: string; passkeyB64?: string };
@@ -206,9 +239,13 @@ export class LiveService implements ApiService {
     this.d = opts.deployment;
     this.liveRunsPath = opts.liveRunsPath ?? null;
     this.log = opts.log ?? ((m) => console.log(`[api] ${m}`));
-    this.ephemeral = { sponsor: !opts.sponsorSecret, channel: !opts.channelSecret };
+    this.ephemeral = { sponsor: !opts.sponsorSecret, channel: !opts.channelSecret, arbiter: !opts.arbiterSecret, guardian: !opts.guardianSecret };
     this.sponsor = opts.sponsorSecret ? Keypair.fromSecret(opts.sponsorSecret) : Keypair.random();
     this.channel = opts.channelSecret ? Keypair.fromSecret(opts.channelSecret) : Keypair.random();
+    this.arbiter = opts.arbiterSecret ? Keypair.fromSecret(opts.arbiterSecret) : Keypair.random();
+    this.guardian = opts.guardianSecret ? Keypair.fromSecret(opts.guardianSecret) : Keypair.random();
+    this.fetchImpl = opts.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.anchor = new TestAnchor(this.fetchImpl, undefined, this.d.networkPassphrase);
     this.demoEnv = { account: opts.demoPayerAccount, passkeyB64: opts.demoPayerPasskeyB64 };
     this.externalEphemeral = !opts.externalPayerSecret;
     this.external = opts.externalPayerSecret ? Keypair.fromSecret(opts.externalPayerSecret) : Keypair.random();
@@ -230,9 +267,13 @@ export class LiveService implements ApiService {
 
   /** Funds ephemeral keys via Friendbot and loads the demo payer passkey. */
   async init(): Promise<void> {
+    // The arbiter and the guardian only sign auth entries (no fees), but a
+    // G... account must exist on the ledger for its signature to verify.
     for (const [name, kp, eph] of [
-      ["sponsor", this.sponsor, this.ephemeral.sponsor],
+      ["fee sponsor", this.sponsor, this.ephemeral.sponsor],
       ["relayer channel", this.channel, this.ephemeral.channel],
+      ["escrow arbiter", this.arbiter, this.ephemeral.arbiter],
+      ["recovery guardian", this.guardian, this.ephemeral.guardian],
     ] as const) {
       if (eph || !(await this.accountExists(kp.publicKey()))) {
         await friendbotFund(kp.publicKey());
@@ -486,12 +527,30 @@ export class LiveService implements ApiService {
 
   /* ------------------------------------------------------------ */
 
+  roles(): RoleKeys {
+    const feeSponsor = this.sponsor.publicKey();
+    const escrowArbiter = this.arbiter.publicKey();
+    const recoveryGuardian = this.guardian.publicKey();
+    return {
+      roleSeparation: new Set([feeSponsor, escrowArbiter, recoveryGuardian]).size === 3,
+      feeSponsor,
+      escrowArbiter,
+      recoveryGuardian,
+      relayerChannel: this.channel.publicKey(),
+    };
+  }
+
   health(): HealthInfo {
+    const roles = this.roles();
     return {
       ok: true,
       protocolVersion: 30,
       network: "testnet",
-      sponsorPublicKey: this.sponsor.publicKey(),
+      sponsorPublicKey: roles.feeSponsor,
+      arbiterPublicKey: roles.escrowArbiter,
+      guardianPublicKey: roles.recoveryGuardian,
+      roleSeparation: roles.roleSeparation,
+      roles,
       channelPublicKey: this.channel.publicKey(),
       demoPayerAccount: this.demo?.account ?? null,
       externalWalletAccount: this.external.publicKey(),
@@ -501,8 +560,13 @@ export class LiveService implements ApiService {
         escrow: this.escrowId(),
         passkeyAccountWasmHash: this.d.contracts.passkeyAccount.wasmHash,
         reflectorOracle: this.d.references.reflectorOracle,
+        reflectorFiatOracle: this.d.references.reflectorFiatOracle,
+        redstoneAdapter: this.d.references.redstoneAdapter,
         nativeXlmSac: this.d.references.nativeXlmSac,
         usdcSac: this.d.references.usdcSac,
+        cctpTokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
+        cctpMessageTransmitter: CCTP_STELLAR_TESTNET.messageTransmitter,
+        cctpForwarder: CCTP_STELLAR_TESTNET.cctpForwarder,
       },
     };
   }
@@ -542,6 +606,7 @@ export class LiveService implements ApiService {
       this.demo ? this.xlmBalance(this.demo.account).then(String).catch(() => null) : Promise.resolve(null),
     ]);
     const { deployedAt, deployer, contracts, references, accounts, proofs, setupTransactions, config, passkeyPreview, rpIdPinning, ttl } = this.d;
+    const { roleSeparation, usdcShowcase, guardianRecovery, unallocatedRefund, requote, anchor, cctp } = this.d;
     return {
       network: "testnet",
       ledger,
@@ -553,6 +618,7 @@ export class LiveService implements ApiService {
         xlmBalance: sponsorBal,
         active: sponsorBal !== null && Number(sponsorBal) > MIN_SPONSOR_XLM,
       },
+      roles: this.roles(),
       demoPayer: { account: this.demo?.account ?? null, xlmBalanceStroops: demoBal },
       externalWallet: { account: this.external.publicKey() },
       apiCreator: this.channel.publicKey(),
@@ -568,6 +634,13 @@ export class LiveService implements ApiService {
         passkeyPreview,
         rpIdPinning,
         ttl,
+        roleSeparation,
+        usdcShowcase,
+        guardianRecovery,
+        unallocatedRefund,
+        requote,
+        anchor,
+        cctp,
         invoices: this.d.invoices,
       },
       fetchedAt: new Date().toISOString(),
@@ -620,9 +693,9 @@ export class LiveService implements ApiService {
     }
   }
 
-  /** The API sponsor's Ed25519 seed keys the guardian recovery codes. */
+  /** The recovery guardian's Ed25519 seed keys the guardian recovery codes. */
   private recoveryCode(accountId: string): string {
-    return recoveryCodeFor(this.sponsor.rawSecretKey(), accountId);
+    return recoveryCodeFor(this.guardian.rawSecretKey(), accountId);
   }
 
   async deployPasskey(input: DeployPasskeyInput): Promise<DeployPasskeyResult> {
@@ -630,8 +703,8 @@ export class LiveService implements ApiService {
     const publicKey = hexToBytes(input.publicKeyHex65);
     const pinned = input.rpId ? await rpIdHash(input.rpId) : null;
     const rpIdHashHex = pinned ? bytesToHex(pinned) : null;
-    const sponsorPub = this.sponsor.publicKey();
-    const guardian = input.guardian ?? (input.enableGuardian ? sponsorPub : null);
+    const guardianPub = this.guardian.publicKey();
+    const guardian = input.guardian ?? (input.enableGuardian ? guardianPub : null);
     const factory = this.d.contracts.accountFactory.contractId;
     const guardianArg = scv.option(guardian ? scv.address(guardian) : null);
     const rpArg = scv.option(pinned ? scv.bytes(pinned) : null);
@@ -660,7 +733,7 @@ export class LiveService implements ApiService {
         alreadyExisted: true,
         rpIdHashHex: info.rpIdHashHex,
         guardian: info.guardian,
-        guardianIsApiSponsor: info.guardianIsApiSponsor,
+        guardianIsApiGuardian: info.guardianIsApiGuardian,
         recoveryCode: null,
         tx: null,
         txHash: null,
@@ -674,13 +747,13 @@ export class LiveService implements ApiService {
     let fundingTxHash: string | null = null;
     if (input.fundTestXlm) fundingTxHash = await this.topUp(accountAddress, toE7(PASSKEY_FUND_XLM));
     this.stateCache = null;
-    const managed = guardian === sponsorPub;
+    const managed = guardian === guardianPub;
     return {
       accountAddress,
       alreadyExisted: false,
       rpIdHashHex,
       guardian,
-      guardianIsApiSponsor: managed,
+      guardianIsApiGuardian: managed,
       recoveryCode: managed ? this.recoveryCode(accountAddress) : null,
       tx: txInfo(r),
       txHash: r.hash,
@@ -711,7 +784,7 @@ export class LiveService implements ApiService {
       publicKeyHex: signer.public_key,
       rpIdHashHex: signer.rp_id_hash ?? null,
       guardian: signer.guardian ?? null,
-      guardianIsApiSponsor: signer.guardian === this.sponsor.publicKey(),
+      guardianIsApiGuardian: signer.guardian === this.guardian.publicKey(),
       authCount: Number(signer.auth_count),
       rotationCount: Number(signer.rotation_count),
       createdLedger: Number(signer.created_ledger),
@@ -720,8 +793,8 @@ export class LiveService implements ApiService {
 
   /**
    * CAP-71 guardian recovery: replaces a lost passkey on the same `C...`
-   * account. The account's own signature stays void; the API sponsor signs
-   * the auth entry as the registered delegate, and the account's
+   * account. The account's own signature stays void; the API's recovery
+   * guardian key signs the auth entry as the registered delegate, and the account's
    * `__check_auth` only accepts that for `rotate_passkey`. Relayer-sourced
    * and fee-bumped by the sponsor, so the user pays 0 XLM.
    */
@@ -730,10 +803,10 @@ export class LiveService implements ApiService {
     if (!info.guardian) {
       throw new HttpError(409, `${input.accountId} has no recovery guardian; only its current passkey can rotate it`, "NoGuardian");
     }
-    if (!info.guardianIsApiSponsor) {
-      throw new HttpError(403, `${input.accountId} is guarded by ${info.guardian}, not by this API's sponsor; that guardian must sign the rotation`, "GuardianNotManaged");
+    if (!info.guardianIsApiGuardian) {
+      throw new HttpError(403, `${input.accountId} is guarded by ${info.guardian}, not by this API's recovery guardian; that guardian must sign the rotation`, "GuardianNotManaged");
     }
-    if (!verifyRecoveryCode(this.sponsor.rawSecretKey(), input.accountId, input.recoveryCode)) {
+    if (!verifyRecoveryCode(this.guardian.rawSecretKey(), input.accountId, input.recoveryCode)) {
       throw new HttpError(403, "recovery code does not match this account", "InvalidRecoveryCode");
     }
     if (input.newRpId && info.rpIdHashHex) {
@@ -747,7 +820,7 @@ export class LiveService implements ApiService {
     if (newPublicKey === info.publicKeyHex.toLowerCase()) {
       throw new HttpError(400, "the replacement public key equals the current one", "SameKey");
     }
-    const guardianSigner: DelegatesAuthSigner = { kind: "delegates", delegates: [this.sponsor] };
+    const guardianSigner: DelegatesAuthSigner = { kind: "delegates", delegates: [this.guardian] };
     let r: InvokeResult;
     try {
       r = await this.relay(
@@ -1143,7 +1216,7 @@ export class LiveService implements ApiService {
    * Memo-less external wallet funding: a plain SAC transfer to the invoice's
    * `W...` address, locked into the invoice by
    * `reconcile_direct_muxed_deposit`. The contract only accepts that call
-   * from the escrow arbiter (this API's sponsor) with the 32-byte hash of
+   * from the escrow arbiter (this API's arbiter key) with the 32-byte hash of
    * the transfer transaction as `tx_ref`, each usable once. A contract
    * cannot see who sent a past transfer or which muxed id it carried, so the
    * arbiter checks it here first: a CAP-67 SAC `transfer` event from the
@@ -1166,14 +1239,7 @@ export class LiveService implements ApiService {
     if (input.mode === "simulate-external" && payer !== extPub) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${payer}; only that wallet can send its deposit`, "Unauthorized");
     }
-    const cfg = (await this.chain.read<{ arbiter?: string } | null>(this.escrowId(), "get_config")).value;
-    if (cfg?.arbiter !== this.sponsor.publicKey()) {
-      throw new HttpError(
-        409,
-        `the escrow arbiter is ${cfg?.arbiter ?? "not configured"}, not this API's sponsor, so this API cannot reconcile direct deposits; the arbiter must sign reconcile_direct_muxed_deposit`,
-        "ArbiterNotManaged",
-      );
-    }
+    await this.requireManagedArbiter("reconcile direct deposits", "reconcile_direct_muxed_deposit");
     const isReconciled = async (hash: string): Promise<boolean> =>
       (await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(hash))])).value != null;
 
@@ -1262,8 +1328,8 @@ export class LiveService implements ApiService {
             : "";
       throw new HttpError(422, `reconcile_direct_muxed_deposit rejected in simulation: ${rejected}${hint}`, rejected);
     }
-    // Authorized by the escrow arbiter (the sponsor); the payer never signs.
-    const signers: Record<string, AuthSigner> = { [this.sponsor.publicKey()]: this.sponsor };
+    // Authorized by the escrow arbiter key; the payer never signs.
+    const signers: Record<string, AuthSigner> = { [this.arbiter.publicKey()]: this.arbiter };
     const r = await this.relay(this.escrowId(), "reconcile_direct_muxed_deposit", argsFor(txRef), signers);
     const after = r.returnValue as InvoiceJson;
     if (!transfer) this.noteTx(id, "funding", r.hash);
@@ -1282,6 +1348,223 @@ export class LiveService implements ApiService {
       lockedRate: after.locked_fx_rate_e7,
     };
   }
+  /** 409 `ArbiterNotManaged` unless this API's arbiter key is the deployed escrow arbiter. */
+  private async requireManagedArbiter(what: string, method: string): Promise<void> {
+    const cfg = (await this.chain.read<{ arbiter?: string } | null>(this.escrowId(), "get_config")).value;
+    if (cfg?.arbiter !== this.arbiter.publicKey()) {
+      throw new HttpError(
+        409,
+        `the escrow arbiter is ${cfg?.arbiter ?? "not configured"}, not this API's arbiter key, so this API cannot ${what}; the arbiter must sign ${method}`,
+        "ArbiterNotManaged",
+      );
+    }
+  }
+
+  /**
+   * Returns a deposit sent to invoice `id`'s `W...`
+   * address that no invoice holds, to the sender the arbiter verified.
+   *
+   * The arbiter reads the payer's CAP-67 `transfer` events to this
+   * invoice's `W...` address (`to_muxed_id == id`) and owes the payer
+   * what they sent, minus what the invoice locked from them, minus earlier
+   * refunds (each counted at its transfer's full amount). It refuses while
+   * the deposit can still fund the invoice (409 `ReconcilableDeposit`).
+   * The on-chain `tx_ref` is an unspent transfer hash, or for the excess of
+   * a reconciled overpayment `sha256("waybill-unallocated-excess-v1|" || hash)`,
+   * so every reference is single use, and the contract never pays more than
+   * `balance - tracked_balance`.
+   */
+  async refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult> {
+    const inv = await this.readInvoice(id);
+    const w = deriveInvoiceAddress(this.escrowId(), id);
+    await this.requireManagedArbiter("refund unallocated deposits", "refund_unallocated_deposit");
+    const payer = input.payer;
+    let transfers;
+    try {
+      transfers = await listInvoiceTransfers(this.chain, { token: inv.pay_token, from: payer, escrow: this.escrowId(), invoiceId: id, startLedger: inv.created_ledger });
+    } catch (e) {
+      throw new HttpError(502, `could not read transfer events to verify the sender: ${errorMessage(e)}`, "UpstreamError");
+    }
+    if (transfers.length === 0) {
+      throw new HttpError(403, `no transfers from ${payer} to ${w} were found in the last ~7 days of events; the arbiter only refunds a verified sender`, "PayerNotVerified");
+    }
+    const registry = async (ref: string): Promise<string | null> => {
+      const v = (await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(ref))])).value;
+      return v == null ? null : String(v);
+    };
+    const rows = await Promise.all(
+      transfers.map(async (t) => ({ ...t, reg: await registry(t.txHash), excessRef: excessRefFor(t.txHash), excessReg: await registry(excessRefFor(t.txHash)) })),
+    );
+    const refunded = new Set(rows.filter((r) => r.reg === "0" || r.excessReg === "0").map((r) => r.txHash));
+    const allocated = inv.status !== "Draft" && inv.payer === payer ? BigInt(inv.funded_amount) : 0n;
+    const acct = owedToPayer({ transfers, allocatedStroops: allocated, refundedTxHashes: refunded });
+    if (acct.owedStroops <= 0n) {
+      throw new HttpError(409, `nothing to refund: ${payer} sent ${acct.sentStroops} stroops to ${w}, the invoice holds ${allocated} of them and ${acct.refundedUpperStroops} were refunded`, "NothingToRefund");
+    }
+    const fresh = rows.filter((r) => r.reg === null).sort((a, b) => b.ledger - a.ledger)[0];
+    const excess = rows.find((r) => r.reg === String(id) && r.excessReg === null);
+    const pick = fresh ? { ref: fresh.txHash, kind: "transfer" as const, row: fresh } : excess ? { ref: excess.excessRef, kind: "excess" as const, row: excess } : null;
+    if (!pick) throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled or refunded`, "TxAlreadyReconciled");
+    if (inv.status === "Draft" && pick.kind === "transfer" && Date.now() / 1000 <= Number(inv.expiry_ts)) {
+      const canFund = await this.chain
+        .read(this.escrowId(), "reconcile_direct_muxed_deposit", [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(pick.ref))])
+        .then(
+          () => true,
+          () => false,
+        );
+      if (canFund) {
+        throw new HttpError(409, `the deposit from ${payer} can still fund invoice ${id}; reconcile it with POST /api/invoices/${id}/reconcile instead of refunding it`, "ReconcilableDeposit");
+      }
+    }
+    const unallocated = BigInt((await this.chain.read<string>(this.escrowId(), "unallocated_balance", [scv.address(inv.pay_token)])).value ?? "0");
+    let amount = acct.owedStroops;
+    if (amount > pick.row.amountStroops) amount = pick.row.amountStroops;
+    if (amount > unallocated) amount = unallocated;
+    if (amount <= 0n) throw new HttpError(409, `the escrow holds 0 unallocated ${inv.pay_symbol}; nothing can be refunded without touching a funded invoice`, "NothingToRefund");
+    const args = [scv.address(inv.pay_token), scv.address(payer), scv.i128(amount), scv.bytes(hexToBytes(pick.ref))];
+    try {
+      await this.chain.read(this.escrowId(), "refund_unallocated_deposit", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(422, `refund_unallocated_deposit rejected in simulation: ${name}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "refund_unallocated_deposit", args, { [this.arbiter.publicKey()]: this.arbiter });
+    this.stateCache = null;
+    this.log(`arbiter refunded ${amount} unallocated stroops of invoice #${id} to ${payer} (${r.hash})`);
+    return {
+      invoiceId: id,
+      muxedAddress: w,
+      payer,
+      token: inv.pay_token,
+      paySymbol: inv.pay_symbol,
+      txRef: pick.ref,
+      refKind: pick.kind,
+      refTransferTx: pick.row.txHash,
+      sentStroops: acct.sentStroops.toString(),
+      allocatedStroops: allocated.toString(),
+      owedStroops: acct.owedStroops.toString(),
+      unallocatedBeforeStroops: unallocated.toString(),
+      refundedStroops: amount.toString(),
+      txHash: r.hash,
+      tx: txInfo(r),
+    };
+  }
+
+  /* ---------------- SDF Test Anchor (SEP-45 / SEP-24) ---------------- */
+
+  anchorInfo() {
+    return this.anchor.info("USDC");
+  }
+
+  async anchorChallenge(account: string) {
+    if (!(await this.isPasskeyAccount(account))) {
+      throw new HttpError(400, `${account} is not a deployed waybill-passkey-account; SEP-45 here signs with a passkey account`, "NotPasskeyAccount");
+    }
+    const latest = await this.chain.latestLedger();
+    return this.anchor.challenge(account, latest.sequence);
+  }
+
+  anchorToken(input: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32?: string } & WebAuthnSigDataJson) {
+    return this.anchor.token(input.account, input.authorizationEntries, input.validUntilLedger, sigDataFromJson(input), input.challengeHex32);
+  }
+
+  anchorInteractive(input: { kind: "deposit" | "withdraw"; token: string; account: string; assetCode: string; amount?: string }) {
+    return this.anchor.interactive(input.kind, input.token, input.account, input.assetCode, input.amount);
+  }
+
+  /* ---------------- Circle CCTP (domain 27) ---------------- */
+
+  private cctpCache: { at: number; value: Promise<CctpConfigInfo> } | null = null;
+
+  cctpConfig(): Promise<CctpConfigInfo> {
+    if (this.cctpCache && Date.now() - this.cctpCache.at < 60_000) return this.cctpCache.value;
+    const c = CCTP_STELLAR_TESTNET;
+    const value = (async (): Promise<CctpConfigInfo> => {
+      const live: CctpConfigInfo["live"] = { localDomain: null, messengerPaused: null, forwarderMessenger: null, forwarderTransmitter: null, reachable: false, error: null };
+      try {
+        const [domain, paused, fm, ft] = await Promise.all([
+          this.chain.read<number>(c.messageTransmitter, "get_local_domain"),
+          this.chain.read<boolean>(c.tokenMessengerMinter, "paused"),
+          this.chain.read<string>(c.cctpForwarder, "get_token_messenger_minter"),
+          this.chain.read<string>(c.cctpForwarder, "get_message_transmitter"),
+        ]);
+        Object.assign(live, { localDomain: Number(domain.value), messengerPaused: paused.value === true, forwarderMessenger: fm.value, forwarderTransmitter: ft.value });
+        live.reachable = live.localDomain === c.domain && fm.value === c.tokenMessengerMinter && ft.value === c.messageTransmitter;
+      } catch (e) {
+        live.error = errorMessage(e);
+      }
+      return {
+        domain: c.domain,
+        tokenMessengerMinter: c.tokenMessengerMinter,
+        messageTransmitter: c.messageTransmitter,
+        cctpForwarder: c.cctpForwarder,
+        cctpForwarderBytes32: contractToBytes32Hex(c.cctpForwarder),
+        attestationApi: c.attestationApi,
+        sourceDomains: CCTP_SOURCE_DOMAINS,
+        live,
+        note: "Burn with depositForBurnWithHook: destinationDomain 27, mintRecipient and destinationCaller = CctpForwarder bytes32, hookData = forwardRecipient (your C... passkey account). The forwarder cannot pay a W... invoice address directly, so the USDC lands in your passkey account and one passkey tap pays the invoice.",
+      };
+    })();
+    this.cctpCache = { at: Date.now(), value };
+    value.catch(() => {
+      this.cctpCache = null;
+    });
+    return value;
+  }
+
+  async cctpAttestation(sourceDomain: number, txHash: string): Promise<CctpAttestationInfo> {
+    let res;
+    try {
+      res = await this.fetchImpl(cctpAttestationUrl(sourceDomain, txHash), { headers: { accept: "application/json" } });
+    } catch (e) {
+      throw new HttpError(502, `Circle attestation API is unreachable: ${errorMessage(e)}`, "UpstreamError");
+    }
+    const text = await res.text();
+    let body: { messages?: { status?: string; message?: string; attestation?: string }[]; error?: string } = {};
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      /* non-JSON */
+    }
+    const messages = (body.messages ?? []).map((m) => {
+      let decoded: ReturnType<typeof parseCctpMessage> | null = null;
+      try {
+        decoded = m.message && m.message !== "0x" ? parseCctpMessage(m.message) : null;
+      } catch {
+        decoded = null;
+      }
+      const ready = m.status === "complete" && !!m.attestation && m.attestation !== "PENDING" && decoded?.destinationDomain === CCTP_STELLAR_TESTNET.domain;
+      return { status: m.status ?? null, message: m.message ?? null, attestation: m.attestation ?? null, decoded, forwardRecipient: decoded?.body?.forwardRecipient ?? null, readyToReceive: ready };
+    });
+    return { sourceDomain, txHash, status: res.status, messages, error: res.status === 200 ? null : (body.error ?? text.slice(0, 300)) };
+  }
+
+  /**
+   * Relays `CctpForwarder.mint_and_forward(message, attestation)`: Circle's
+   * attestation authorizes the mint, the forwarder sends the USDC to the
+   * `forwardRecipient` in the hook data. Fee-bumped, 0 XLM for the buyer.
+   */
+  async cctpReceive(input: { message: string; attestation: string }): Promise<CctpReceiveResult> {
+    const c = CCTP_STELLAR_TESTNET;
+    const m = parseCctpMessage(input.message);
+    const fwd = contractToBytes32Hex(c.cctpForwarder);
+    if (m.destinationDomain !== c.domain) throw new HttpError(400, `message is for domain ${m.destinationDomain}, not Stellar (27)`, "WrongDomain");
+    if (m.destinationCaller !== fwd || m.body?.mintRecipient !== fwd) {
+      throw new HttpError(400, "message does not route through the CctpForwarder (mintRecipient and destinationCaller must both be the forwarder)", "NotForwarderMessage");
+    }
+    const recipient = m.body.forwardRecipient;
+    if (!recipient || !isForwardRecipient(recipient)) throw new HttpError(400, "hook data has no valid forwardRecipient", "NoForwardRecipient");
+    const args = [scv.bytes(hexToBytes(input.message.replace(/^0x/, ""))), scv.bytes(hexToBytes(input.attestation.replace(/^0x/, "")))];
+    try {
+      await this.chain.read(c.cctpForwarder, "mint_and_forward", args);
+    } catch (e) {
+      throw new HttpError(422, `mint_and_forward rejected in simulation: ${errorMessage(e)}`, "CctpReceiveRejected");
+    }
+    const r = await this.relay(c.cctpForwarder, "mint_and_forward", args);
+    this.stateCache = null;
+    return { forwardRecipient: recipient, amountStroops: cctpAmountToStellarStroops(m.body.amount).toString(), txHash: r.hash, tx: txInfo(r) };
+  }
+
   async refund(id: number, execute: boolean, cancelCode?: string) {
     if (execute) this.requireCancelCode(id, cancelCode);
     await this.readInvoice(id);
@@ -1431,14 +1714,7 @@ export class LiveService implements ApiService {
     const minEntry = entries.reduce<(typeof entries)[number] | null>((m, e) => (!m || e.liveUntilLedger < m.liveUntilLedger ? e : m), null);
     const remaining = minEntry ? Math.max(0, minEntry.liveUntilLedger - ledger.sequence) : 0;
 
-    const reflector = {
-      eurc_usd_e7: String(fx.eurc_usd_e7),
-      usdc_usd_e7: String(fx.usdc_usd_e7),
-      xlm_usd_e7: String(fx.xlm_usd_e7),
-      oldest_timestamp: String(fx.oldest_timestamp),
-      usdc_depeg_healthy: fx.usdc_depeg_healthy === true,
-      stale: fx.stale === true,
-    };
+    const reflector = reflectorSnapshotOf(fx);
     const snapshot: StatsSnapshot = {
       version: STATS_VERSION,
       network: "stellar-testnet",
@@ -1515,12 +1791,13 @@ export class LiveService implements ApiService {
       }
     };
 
-    await run("reflector", "Reflector EURC / USDC / XLM live prices", async () => {
+    await run("reflector", "Reflector fiat EUR/USD, USDC and XLM, cross-checked against RedStone", async () => {
       const h = (await this.chain.read<FxHealthJson>(this.d.contracts.fxGuard.contractId, "health")).value;
       if (h.stale) throw new Error("oracle prices are stale");
       if (!h.usdc_depeg_healthy) throw new Error("USDC depeg guard tripped");
+      if (h.diverged) throw new Error("Reflector and RedStone diverge beyond the guard");
       const f = (v: string): string => (Number(v) / 1e7).toFixed(4);
-      return `EURC $${f(h.eurc_usd_e7)}, USDC $${f(h.usdc_usd_e7)}, XLM $${f(h.xlm_usd_e7)}, peg healthy`;
+      return `EUR/USD $${f(h.eur_usd_e7)} (fiat feed), USDC $${f(h.usdc_usd_e7)}, XLM $${f(h.xlm_usd_e7)}, peg healthy; RedStone XLM $${f(h.secondary_xlm_usd_e7)} (${h.xlm_deviation_bps} bps apart, limit ${h.max_deviation_bps})`;
     });
 
     await run("muxed", "CAP-84 W... invoice lookup", async () => {
@@ -1567,7 +1844,7 @@ export class LiveService implements ApiService {
           scv.address(this.channel.publicKey()),
           scv.option(null),
           scv.string("self-test"),
-          scv.symbol("EURC"),
+          scv.symbol("EUR"),
           scv.i128(toE7("10")),
           scv.address(this.d.references.nativeXlmSac),
           scv.symbol("XLM"),

@@ -34,7 +34,7 @@ const SECRET = "waybill-test-secret_01";
 
 const calls: { name: string; args: unknown[] }[] = [];
 const quoteFixture = {
-  invoice_currency: "EURC",
+  invoice_currency: "EUR",
   pay_symbol: "XLM",
   invoice_amount_e7: "250000000",
   invoice_usd_e7: "267550000",
@@ -52,7 +52,7 @@ function invoice(id: number, status: string) {
     creator: G,
     payer: status === "Draft" ? null : G,
     reference: id === 1777 ? `<script>alert("x")</script> & Co` : `Retainer ${id}`,
-    invoice_currency: "EURC",
+    invoice_currency: "EUR",
     invoice_amount_e7: "250000000",
     pay_token: ESCROW,
     pay_symbol: "XLM",
@@ -113,7 +113,7 @@ const stub = {
     algorithm: "SHA-256",
     sha256: "f0".repeat(32),
     snapshot: {
-      version: "waybill-stats-v1",
+      version: "waybill-stats-v2",
       network: "stellar-testnet",
       ledger: { sequence: 6390123, protocolVersion: 30 },
       contracts: { escrow: ESCROW, accountFactory: ESCROW, fxGuard: ESCROW },
@@ -123,7 +123,7 @@ const stub = {
       escrowBalance: [{ asset: "XLM", token: ESCROW, trackedStroops: "1", heldStroops: "1", unallocatedStroops: "0", strandedStroops: "0", invariantHolds: true }],
       strandedStroops: "0",
       ttl: { entries: 20, minLiveUntilLedger: 7085297, ledgersRemaining: 695174, estimatedExpiry: "2027-02-01T00:00:00Z", status: "OK" },
-      reflector: { eurc_usd_e7: "10702000", usdc_usd_e7: "9998000", xlm_usd_e7: "1113000", oldest_timestamp: "1", usdc_depeg_healthy: true, stale: false, fingerprint: "ab".repeat(32) },
+      reflector: { eur_usd_e7: "10702000", usdc_usd_e7: "9998000", xlm_usd_e7: "1113000", oldest_timestamp: "1", usdc_depeg_healthy: true, stale: false, redstone_xlm_usd_e7: "1112000", redstone_usdc_usd_e7: "9997000", diverged: false, fingerprint: "ab".repeat(32) },
     },
     heartbeat: { file: "deployments/live-runs.json", recorded: 15, session: 0, validFingerprints: 15, passing: 15, runs: [] },
     generatedAt: "2026-12-22T20:00:00.000Z",
@@ -322,7 +322,7 @@ describe("telegram commands", () => {
     expect(r.startsWith("<b>Live Reflector FX Quote</b>\n")).toBe(true);
     expect(r).toContain("<b>25.00 EUR = 240.3854309 XLM</b>");
     expect(r).toContain("Rate: <code>1 EUR = 9.6154172 XLM</code>");
-    expect(r).toContain("EURC $1.0702, XLM $0.1113");
+    expect(r).toContain("EUR $1.0702, XLM $0.1113");
     expect(r).toContain("Invoice value: $26.75");
     expect(r).toContain("FX markup: 0%");
     expect(r).toContain("Payer gas fee: 0 XLM");
@@ -408,7 +408,7 @@ describe("telegram commands", () => {
     expect(r).toContain("Total settled: <b>$123.45</b>");
     expect(r).toContain("Stranded: 0 stroops (invariant holds)");
     expect(r).toContain("TTL: OK, about 2027-02-01T00:00:00Z (695,174 ledgers left)");
-    expect(r).toContain("EURC $1.0702, USDC $0.9998, XLM $0.1113 (fresh, USDC peg healthy)");
+    expect(r).toContain("EUR/USD $1.0702, USDC $0.9998, XLM $0.1113 (fresh, USDC peg healthy, RedStone agrees)");
     expect(r).toContain("Heartbeat: 15/15 recorded runs passing, 15 valid SHA-256 fingerprints");
     expect(r).toContain(`Snapshot <code>SHA-256</code>:\n<code>${"f0".repeat(32)}</code>`);
   });

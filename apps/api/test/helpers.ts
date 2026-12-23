@@ -56,8 +56,8 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     state: async () => stateOf(1),
     quote: async () => ({}) as never,
     getInvoice: async (id) => ({ invoice: { id: String(id), status: "Funded", milestones: [{ label: "a", bps: 10000 }], released_amount: "0", pay_symbol: "XLM" } }) as never,
-    deployPasskey: async () => ({ accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian: null, guardianIsApiSponsor: false, recoveryCode: null, tx, txHash: TX_HASH, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
-    getPasskey: async (accountId) => ({ accountId, credentialIdHex: "01", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: null, guardian: G, guardianIsApiSponsor: true, authCount: 0, rotationCount: 0, createdLedger: 1 }),
+    deployPasskey: async () => ({ accountAddress: C, alreadyExisted: false, rpIdHashHex: null, guardian: null, guardianIsApiGuardian: false, recoveryCode: null, tx, txHash: TX_HASH, feeSponsoredStroops: 100, fundingTxHash: null, fundedXlm: null }),
+    getPasskey: async (accountId) => ({ accountId, credentialIdHex: "01", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: null, guardian: G, guardianIsApiGuardian: true, authCount: 0, rotationCount: 0, createdLedger: 1 }),
     rotatePasskey: async (input) => ({ txHash: TX_HASH, explorerUrl: "x", accountId: input.accountId, newCredentialId: input.newCredentialId, oldCredentialId: "01", newPublicKey: input.newPublicKey, guardian: G, rotationCount: 1, cpuInstructions: 5, feeBumped: true, tx }),
     verifyPasskey: async () => ({ verified: true, cpuInstructions: 1, method: "m", contractId: C }),
     createInvoice: async () => ({ invoiceId: 1026, muxedAddress: "WAAA", txHash: TX_HASH, tx, quote: {} as never }),
@@ -110,6 +110,14 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     receipt: async () => ({}) as never,
     stats: async () => ({}) as never,
     statsCheck: async () => ({}) as never,
+    refundUnallocated: async () => ({}) as never,
+    anchorInfo: async () => ({}) as never,
+    anchorChallenge: async () => ({}) as never,
+    anchorToken: async () => ({}) as never,
+    anchorInteractive: async () => ({}) as never,
+    cctpConfig: async () => ({}) as never,
+    cctpAttestation: async () => ({}) as never,
+    cctpReceive: async () => ({}) as never,
   };
   return { ...base, ...overrides };
 }

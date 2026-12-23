@@ -10,6 +10,9 @@ import { HttpError } from "./types.js";
 
 /** Largest `invoice_amount_e7` the sponsor funds, per on-chain invoice currency symbol. */
 export const DEMO_FUNDING_CAP_E7: Readonly<Record<string, bigint>> = {
+  /** Real EUR/USD (Reflector fiat feed), the ticker of every new EUR invoice. */
+  EUR: 500_000_000n,
+  /** Legacy ticker of EUR invoices created before the fiat feed. */
   EURC: 500_000_000n,
   USDC: 550_000_000n,
 };
@@ -17,7 +20,7 @@ export const DEMO_FUNDING_CAP_E7: Readonly<Record<string, bigint>> = {
 export const DEMO_AMOUNT_LIMIT_MESSAGE =
   "Demo payer funding is capped at 50 EUR (55 USD); pay larger invoices with your own passkey or external wallet";
 
-/** True when the sponsor may fund an invoice of `amountE7` in `currencySymbol` (`EURC` or `USDC`). */
+/** True when the sponsor may fund an invoice of `amountE7` in `currencySymbol` (`EUR`, legacy `EURC`, or `USDC`). */
 export function withinDemoFundingCap(currencySymbol: string, amountE7: string | bigint): boolean {
   const cap = DEMO_FUNDING_CAP_E7[currencySymbol];
   if (cap === undefined) return false;

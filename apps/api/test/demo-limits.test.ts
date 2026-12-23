@@ -51,7 +51,8 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
   const sponsor = Keypair.random();
   const channel = Keypair.random();
-  const svc = new LiveService({ deployment, sponsorSecret: sponsor.secret(), channelSecret: channel.secret(), log: () => undefined });
+  const arbiter = Keypair.random();
+  const svc = new LiveService({ deployment, sponsorSecret: sponsor.secret(), channelSecret: channel.secret(), arbiterSecret: arbiter.secret(), log: () => undefined });
   const effects: string[] = [];
   const pay = inv.pay ?? "XLM";
   const chain = svc.chain as unknown as Record<string, unknown>;
@@ -74,7 +75,7 @@ function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
     }
     if (method === "quote_invoice") return { value: { pay_amount_stroops: "929146430" }, cpuInstructions: 1 };
     if (method === "get_signer") return { value: { credential_id: "01", public_key: "04" }, cpuInstructions: 1 };
-    if (method === "get_config") return { value: { arbiter: sponsor.publicKey() }, cpuInstructions: 1 };
+    if (method === "get_config") return { value: { arbiter: arbiter.publicKey() }, cpuInstructions: 1 };
     return { value: null, cpuInstructions: 1 };
   };
   chain.tokenBalance = async () => opts.payerBalance ?? 0n;
@@ -114,6 +115,9 @@ function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
 describe("demo funding cap", () => {
   it("is 50 EUR and 55 USD, inclusive", () => {
     expect(DEMO_FUNDING_CAP_E7.EURC).toBe(500_000_000n);
+    expect(DEMO_FUNDING_CAP_E7.EUR).toBe(500_000_000n);
+    expect(withinDemoFundingCap("EUR", "500000000")).toBe(true);
+    expect(withinDemoFundingCap("EUR", "500000001")).toBe(false);
     expect(DEMO_FUNDING_CAP_E7.USDC).toBe(550_000_000n);
     expect(withinDemoFundingCap("EURC", "500000000")).toBe(true);
     expect(withinDemoFundingCap("EURC", "500000001")).toBe(false);

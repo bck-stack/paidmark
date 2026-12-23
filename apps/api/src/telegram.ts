@@ -386,7 +386,7 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
       `Total settled: <b>${usd(snap.totalSettledUsdE7)}</b>`,
       `Stranded: ${escapeHtml(snap.strandedStroops)} stroops${snap.escrowBalance.every((b) => b.invariantHolds) ? " (invariant holds)" : " (invariant BROKEN)"}`,
       `TTL: ${escapeHtml(snap.ttl.status)}, about ${escapeHtml(snap.ttl.estimatedExpiry)} (${snap.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left)`,
-      `Reflector: EURC ${usd(r.eurc_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)} (${r.stale ? "stale" : "fresh"}, USDC peg ${r.usdc_depeg_healthy ? "healthy" : "unhealthy"})`,
+      `Reflector: EUR/USD ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)} (${r.stale ? "stale" : "fresh"}, USDC peg ${r.usdc_depeg_healthy ? "healthy" : "unhealthy"}, RedStone ${r.diverged ? "DIVERGED" : "agrees"})`,
       `Heartbeat: ${hb.passing}/${hb.recorded} recorded runs passing, ${hb.validFingerprints} valid SHA-256 fingerprints`,
       "",
       "Snapshot <code>SHA-256</code>:",

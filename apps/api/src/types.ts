@@ -7,8 +7,10 @@ import type {
   FxQuoteJson,
   InvoiceJson,
   MilestoneReceiptJson,
+  ReflectorSnapshot,
   WebAuthnSigDataJson,
 } from "@waybill/sdk";
+import type { AnchorInfo, Sep24InteractiveResult, Sep45Challenge, Sep45TokenResult } from "./anchor.js";
 
 export class HttpError extends Error {
   constructor(
@@ -36,11 +38,34 @@ export interface InvoiceView extends InvoiceJson {
   muxedAddress: string;
 }
 
+/**
+ * The three demo keys and the relayer channel. `roleSeparation` is true
+ * when the fee sponsor, the escrow arbiter and the recovery guardian are
+ * three different keys.
+ */
+export interface RoleKeys {
+  roleSeparation: boolean;
+  /** `WAYBILL_SPONSOR_SECRET`: fee source of every FeeBumpTransaction (and the Testnet demo faucet); no contract role. */
+  feeSponsor: string;
+  /** `WAYBILL_ARBITER_SECRET`: `reconcile_direct_muxed_deposit`, `refund_unallocated_deposit`, `resolve_dispute`. */
+  escrowArbiter: string;
+  /** `WAYBILL_GUARDIAN_SECRET`: CAP-71 demo recovery guardian, `rotate_passkey` only. */
+  recoveryGuardian: string;
+  /** `WAYBILL_CHANNEL_SECRET`: inner transaction source and creator of relayer invoices. */
+  relayerChannel: string;
+}
+
 export interface HealthInfo {
   ok: true;
   protocolVersion: 30;
   network: "testnet";
   sponsorPublicKey: string;
+  /** Escrow arbiter key this API signs with (409 `ArbiterNotManaged` when it is not the deployed arbiter). */
+  arbiterPublicKey?: string;
+  /** CAP-71 recovery guardian key this API signs with. */
+  guardianPublicKey?: string;
+  roleSeparation?: boolean;
+  roles?: RoleKeys;
   channelPublicKey: string;
   demoPayerAccount: string | null;
   /** Server-held Testnet G... account that plays an external wallet in the SEP-0007 demo. */
@@ -51,8 +76,13 @@ export interface HealthInfo {
     escrow: string;
     passkeyAccountWasmHash: string;
     reflectorOracle: string;
+    reflectorFiatOracle?: string;
+    redstoneAdapter?: string;
     nativeXlmSac: string;
     usdcSac: string;
+    cctpTokenMessengerMinter?: string;
+    cctpMessageTransmitter?: string;
+    cctpForwarder?: string;
   };
 }
 
@@ -63,11 +93,33 @@ export interface StateInfo {
   stats: EscrowStatsJson;
   invoices: InvoiceView[];
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
+  roles?: RoleKeys;
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet: { account: string | null };
   /** Creator address of invoices made through this API (its relayer channel); only these can be cancelled here. */
   apiCreator: string;
-  deployment: Pick<Deployment, "deployedAt" | "deployer" | "contracts" | "references" | "accounts" | "proofs" | "setupTransactions" | "config" | "passkeyPreview" | "invoices" | "rpIdPinning" | "ttl">;
+  deployment: Pick<
+    Deployment,
+    | "deployedAt"
+    | "deployer"
+    | "contracts"
+    | "references"
+    | "accounts"
+    | "proofs"
+    | "setupTransactions"
+    | "config"
+    | "passkeyPreview"
+    | "invoices"
+    | "rpIdPinning"
+    | "ttl"
+    | "roleSeparation"
+    | "usdcShowcase"
+    | "guardianRecovery"
+    | "unallocatedRefund"
+    | "requote"
+    | "anchor"
+    | "cctp"
+  >;
   fetchedAt: string;
 }
 
@@ -195,7 +247,7 @@ export interface DeployPasskeyInput {
   publicKeyHex65: string;
   fundTestXlm: boolean;
   rpId?: string;
-  /** Attach the API sponsor as the CAP-71 recovery guardian (ignored when `guardian` is set). */
+  /** Attach the API's recovery guardian key as the CAP-71 guardian (ignored when `guardian` is set). */
   enableGuardian?: boolean;
   /** Explicit CAP-71 recovery guardian (`G...` or `C...`). */
   guardian?: string;
@@ -208,9 +260,9 @@ export interface DeployPasskeyResult {
   rpIdHashHex: string | null;
   /** Active CAP-71 recovery guardian of the account (null: none). */
   guardian: string | null;
-  /** True when the guardian is this API's sponsor, so `POST /api/passkey/rotate` can recover it. */
-  guardianIsApiSponsor: boolean;
-  /** Needed for `POST /api/passkey/rotate`; only returned for a fresh deploy with the API sponsor as guardian. */
+  /** True when the guardian is this API's recovery guardian key, so `POST /api/passkey/rotate` can recover it. */
+  guardianIsApiGuardian: boolean;
+  /** Needed for `POST /api/passkey/rotate`; only returned for a fresh deploy with the API guardian. */
   recoveryCode: string | null;
   tx: TxInfo | null;
   txHash: string | null;
@@ -226,7 +278,7 @@ export interface PasskeyAccountInfo {
   publicKeyHex: string;
   rpIdHashHex: string | null;
   guardian: string | null;
-  guardianIsApiSponsor: boolean;
+  guardianIsApiGuardian: boolean;
   authCount: number;
   rotationCount: number;
   createdLedger: number;
@@ -335,15 +387,65 @@ export interface StatsSnapshot {
     estimatedExpiry: string;
     status: "OK" | "EXPIRING" | "EXPIRED" | "UNKNOWN";
   };
-  reflector: {
-    eurc_usd_e7: string;
-    usdc_usd_e7: string;
-    xlm_usd_e7: string;
-    oldest_timestamp: string;
-    usdc_depeg_healthy: boolean;
-    stale: boolean;
-    fingerprint: string;
-  };
+  reflector: ReflectorSnapshot & { fingerprint: string };
+}
+
+export interface RefundUnallocatedInput {
+  /** The sender of the stranded transfer (`G...` or `C...`); the refund only ever goes back to it. */
+  payer: string;
+}
+
+export interface RefundUnallocatedResult {
+  invoiceId: number;
+  muxedAddress: string;
+  payer: string;
+  token: string;
+  paySymbol: string;
+  /** Hex `tx_ref` spent on-chain: the transfer's tx hash, or for an overpayment excess `sha256("waybill-unallocated-excess-v1|" || tx hash)`. */
+  txRef: string;
+  refKind: "transfer" | "excess";
+  refTransferTx: string;
+  sentStroops: string;
+  allocatedStroops: string;
+  owedStroops: string;
+  unallocatedBeforeStroops: string;
+  refundedStroops: string;
+  txHash: string;
+  tx: TxInfo;
+}
+
+export interface CctpConfigInfo {
+  domain: number;
+  tokenMessengerMinter: string;
+  messageTransmitter: string;
+  cctpForwarder: string;
+  cctpForwarderBytes32: string;
+  attestationApi: string;
+  sourceDomains: { domain: number; name: string }[];
+  live: { localDomain: number | null; messengerPaused: boolean | null; forwarderMessenger: string | null; forwarderTransmitter: string | null; reachable: boolean; error: string | null };
+  note: string;
+}
+
+export interface CctpAttestationInfo {
+  sourceDomain: number;
+  txHash: string;
+  status: number;
+  messages: {
+    status: string | null;
+    message: string | null;
+    attestation: string | null;
+    decoded: unknown;
+    forwardRecipient: string | null;
+    readyToReceive: boolean;
+  }[];
+  error: string | null;
+}
+
+export interface CctpReceiveResult {
+  forwardRecipient: string;
+  amountStroops: string;
+  txHash: string;
+  tx: TxInfo;
 }
 
 export interface StatsInfo {
@@ -400,4 +502,13 @@ export interface ApiService {
   receipt(id: number): Promise<ReceiptInfo>;
   stats(): Promise<StatsInfo>;
   statsCheck(): Promise<HeartbeatRun>;
+  /** Arbiter-signed `refund_unallocated_deposit` of a verified, unallocated W... transfer back to its sender. */
+  refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult>;
+  anchorInfo(): Promise<AnchorInfo>;
+  anchorChallenge(account: string): Promise<Sep45Challenge>;
+  anchorToken(input: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32?: string } & WebAuthnSigDataJson): Promise<Sep45TokenResult>;
+  anchorInteractive(input: { kind: "deposit" | "withdraw"; token: string; account: string; assetCode: string; amount?: string }): Promise<Sep24InteractiveResult>;
+  cctpConfig(): Promise<CctpConfigInfo>;
+  cctpAttestation(sourceDomain: number, txHash: string): Promise<CctpAttestationInfo>;
+  cctpReceive(input: { message: string; attestation: string }): Promise<CctpReceiveResult>;
 }

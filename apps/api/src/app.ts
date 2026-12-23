@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml } from "@waybill/sdk";
+import { EMBED_SCRIPT_PATH, StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml, waybillButtonScript } from "@waybill/sdk";
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
 import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
@@ -103,6 +103,28 @@ export const schemas = {
     signatureHeader: z.string().max(256),
   }),
   webhookTest: z.object({ invoiceId: z.number().int().min(1).max(2 ** 32).default(1003) }),
+  refundUnallocated: z.object({ payer: address }),
+  anchorChallenge: z.object({ account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
+  anchorToken: z.object({
+    account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+    authorizationEntries: z.string().min(16).max(16_384).regex(/^[A-Za-z0-9+/=]+$/, "must be base64 XDR"),
+    validUntilLedger: z.number().int().min(1).max(2 ** 32 - 1),
+    challengeHex32: hex(32).optional(),
+    ...sigShape,
+  }),
+  anchorInteractive: z.object({
+    kind: z.enum(["deposit", "withdraw"]),
+    token: z.string().min(16).max(4096).regex(/^[A-Za-z0-9._-]+$/, "must be a JWT"),
+    account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+    assetCode: z.enum(["USDC"]).default("USDC"),
+    amount: z.string().regex(/^\d{1,6}(\.\d{1,7})?$/).optional(),
+  }),
+  cctpDomain: z.coerce.number().int().min(0).max(100),
+  cctpTxHash: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/, "must be a 32-byte hex transaction hash"),
+  cctpReceive: z.object({
+    message: z.string().regex(/^(0x)?[0-9a-fA-F]+$/).min(300).max(8192),
+    attestation: z.string().regex(/^(0x)?[0-9a-fA-F]+$/).min(130).max(8192),
+  }),
 };
 
 /** `create_invoice` signed by the seller's own passkey account (`creatorAccount` becomes the on-chain creator). */
@@ -551,7 +573,67 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       );
     }),
   );
+  // The arbiter returns a verified, unallocated W...
+  // deposit (unreconcilable after a large FX move or expiry, or the excess
+  // of an overpayment) to its sender, never touching a funded invoice.
+  app.post(
+    "/api/invoices/:id/refund-unallocated",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const input = schemas.refundUnallocated.parse(req.body ?? {});
+      return mutate(
+        () => service.refundUnallocated(id, input),
+        (r) =>
+          emit({
+            eventType: "invoice.refunded",
+            invoiceId: id,
+            summary: `Invoice #${id}: ${fromE7(r.refundedStroops)} ${r.paySymbol} of unallocated deposit returned to its sender`,
+            data: { refundedAmount: fromE7(r.refundedStroops), payer: r.payer, txRef: r.txRef, refKind: r.refKind, txHash: r.txHash, method: "refund_unallocated_deposit" },
+          }),
+      );
+    }),
+  );
   app.post("/api/self-test", writes, wrap(() => service.selfTest()));
+
+  // SDF Test Anchor rail: SEP-45 contract-account auth, SEP-24 USDC deposit and withdrawal.
+  app.get("/api/anchor/info", wrap(() => service.anchorInfo()));
+  app.post(
+    "/api/anchor/sep45/challenge",
+    writes,
+    wrap(async (req) => service.anchorChallenge(schemas.anchorChallenge.parse(req.body ?? {}).account)),
+  );
+  app.post(
+    "/api/anchor/sep45/token",
+    writes,
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return service.anchorToken(schemas.anchorToken.parse(req.body ?? {}));
+    }),
+  );
+  app.post(
+    "/api/anchor/sep24/interactive",
+    writes,
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return service.anchorInteractive(schemas.anchorInteractive.parse(req.body ?? {}));
+    }),
+  );
+
+  // Circle CCTP V2 rail into a Stellar passkey account (domain 27).
+  app.get("/api/cctp/config", wrap(() => service.cctpConfig()));
+  app.get(
+    "/api/cctp/attestation/:domain/:txHash",
+    wrap(async (req) => service.cctpAttestation(schemas.cctpDomain.parse(req.params.domain), schemas.cctpTxHash.parse(req.params.txHash))),
+  );
+  app.post(
+    "/api/cctp/receive",
+    writes,
+    wrap(async (req) => {
+      const input = schemas.cctpReceive.parse(req.body ?? {});
+      return mutate(() => service.cctpReceive(input));
+    }),
+  );
 
   // Signed webhooks: recent events, HMAC verification and a synthetic test event.
   app.get("/api/webhooks/events", (_req, res) => {
@@ -607,6 +689,16 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
 
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "not found" });
+  });
+
+  // Embeddable "Pay with Waybill" button: a 0-dependency script that any
+  // site can load; it only renders a link to /?invoice=<id>.
+  const buttonJs = waybillButtonScript();
+  app.get(EMBED_SCRIPT_PATH, (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.type("application/javascript; charset=utf-8").send(buttonJs);
   });
 
   // Offline refund exit page. It carries its own `default-src 'none'` CSP

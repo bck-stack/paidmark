@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, scValToNative, scv, type Deployment, type xdr } from "@waybill/sdk";
 import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
-import { LiveService } from "../src/service.js";
-import { parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
+import { LiveService, excessRefFor } from "../src/service.js";
+import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
 import { HttpError } from "../src/types.js";
 import {
   DEMO_USDC_CAP_STROOPS,
@@ -195,10 +195,22 @@ interface Read {
   args: xdr.ScVal[];
 }
 
-function harness(signer: { guardian: string | null; rp_id_hash?: string | null }, opts: { arbiter?: string; reconciled?: string[] } = {}) {
+function harness(
+  signer: { guardian: string | null; rp_id_hash?: string | null },
+  opts: { arbiter?: string; reconciled?: string[]; refunded?: string[]; unallocated?: string; reconcileOk?: boolean } = {},
+) {
   const sponsor = Keypair.random();
   const channel = Keypair.random();
-  const svc = new LiveService({ deployment, sponsorSecret: sponsor.secret(), channelSecret: channel.secret(), log: () => undefined });
+  const arbiter = Keypair.random();
+  const guardian = Keypair.random();
+  const svc = new LiveService({
+    deployment,
+    sponsorSecret: sponsor.secret(),
+    channelSecret: channel.secret(),
+    arbiterSecret: arbiter.secret(),
+    guardianSecret: guardian.secret(),
+    log: () => undefined,
+  });
   const relayed: Relayed[] = [];
   const reads: Read[] = [];
   const s = svc as unknown as Record<string, unknown>;
@@ -210,64 +222,106 @@ function harness(signer: { guardian: string | null; rp_id_hash?: string | null }
   (svc.chain as unknown as Record<string, unknown>).read = async (contractId: string, method: string, args: xdr.ScVal[] = []) => {
     reads.push({ contractId, method, args });
     if (method === "get_account") return { value: null, cpuInstructions: 1 };
-    if (method === "get_config") return { value: { admin: "G", fx_guard: ESCROW, arbiter: opts.arbiter ?? sponsor.publicKey() }, cpuInstructions: 1 };
+    if (method === "get_config") return { value: { admin: "G", fx_guard: ESCROW, arbiter: opts.arbiter ?? arbiter.publicKey() }, cpuInstructions: 1 };
     if (method === "get_reconciled_tx") {
       const hex = Buffer.from(scValToNative(args[0]!) as Uint8Array).toString("hex");
-      return { value: opts.reconciled?.includes(hex) ? 1010 : null, cpuInstructions: 1 };
+      return { value: opts.reconciled?.includes(hex) ? 1010 : opts.refunded?.includes(hex) ? 0 : null, cpuInstructions: 1 };
+    }
+    if (method === "unallocated_balance") return { value: opts.unallocated ?? "0", cpuInstructions: 1 };
+    if (method === "reconcile_direct_muxed_deposit" && opts.reconcileOk === false) {
+      const { WaybillContractError } = await import("@waybill/sdk");
+      throw new WaybillContractError("HostError: Error(Contract, #15)");
     }
     if (method === "get_signer") {
       return {
-        value: { credential_id: "0102", public_key: "04" + "ab".repeat(64), rp_id_hash: signer.rp_id_hash ?? null, guardian: signer.guardian === "SPONSOR" ? sponsor.publicKey() : signer.guardian, auth_count: 0, rotation_count: 0, created_ledger: 5 },
+        value: { credential_id: "0102", public_key: "04" + "ab".repeat(64), rp_id_hash: signer.rp_id_hash ?? null, guardian: signer.guardian === "GUARDIAN" ? guardian.publicKey() : signer.guardian === "SPONSOR" ? sponsor.publicKey() : signer.guardian, auth_count: 0, rotation_count: 0, created_ledger: 5 },
         cpuInstructions: 1,
       };
     }
     return { value: null, cpuInstructions: 1 };
   };
-  return { svc, sponsor, channel, relayed, reads, s };
+  return { svc, sponsor, channel, arbiter, guardian, relayed, reads, s };
 }
+
+describe("LiveService 3-key role separation", () => {
+  it("reports three distinct keys: fee sponsor, escrow arbiter and recovery guardian", () => {
+    const h = harness({ guardian: null });
+    const hl = h.svc.health();
+    expect(hl.roleSeparation).toBe(true);
+    expect(hl.roles).toEqual({
+      roleSeparation: true,
+      feeSponsor: h.sponsor.publicKey(),
+      escrowArbiter: h.arbiter.publicKey(),
+      recoveryGuardian: h.guardian.publicKey(),
+      relayerChannel: h.channel.publicKey(),
+    });
+    expect(hl.sponsorPublicKey).toBe(h.sponsor.publicKey());
+    expect(hl.arbiterPublicKey).toBe(h.arbiter.publicKey());
+    expect(hl.guardianPublicKey).toBe(h.guardian.publicKey());
+  });
+
+  it("flags a collapsed setup where one key plays every role", () => {
+    const one = Keypair.random().secret();
+    const svc = new LiveService({ deployment, sponsorSecret: one, arbiterSecret: one, guardianSecret: one, log: () => undefined });
+    expect(svc.health().roleSeparation).toBe(false);
+  });
+
+  it("the sponsor is neither guardian nor arbiter: a sponsor-guarded account is GuardianNotManaged and a sponsor-keyed code is rejected", async () => {
+    const h = harness({ guardian: "SPONSOR" });
+    const base = { accountId: ACCOUNT, newCredentialId: "a1", newPublicKey: "04" + "cd".repeat(64) };
+    expect(await codeOf(h.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(h.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
+    const g = harness({ guardian: "GUARDIAN" });
+    expect(await codeOf(g.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(g.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("InvalidRecoveryCode");
+    const asSponsor = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
+    asSponsor.s.readInvoice = async () => ({ id: "1010", payer: Keypair.random().publicKey(), status: "Draft" });
+    expect(await codeOf(asSponsor.svc.reconcile(1010, { mode: "already-sent" }))).toBe("ArbiterNotManaged");
+    expect([...h.relayed, ...g.relayed, ...asSponsor.relayed]).toHaveLength(0);
+  });
+});
 
 describe("LiveService CAP-71 guardian recovery", () => {
   const newPk = "04" + "cd".repeat(64);
 
-  it("deploys with the API sponsor as guardian and returns a recovery code that unlocks rotate_passkey", async () => {
-    const h = harness({ guardian: "SPONSOR" });
+  it("deploys with the API recovery guardian (not the sponsor) and returns a recovery code that unlocks rotate_passkey", async () => {
+    const h = harness({ guardian: "GUARDIAN" });
     const dep = await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false, enableGuardian: true });
-    expect(dep).toMatchObject({ accountAddress: ACCOUNT, guardian: h.sponsor.publicKey(), guardianIsApiSponsor: true });
+    expect(dep).toMatchObject({ accountAddress: ACCOUNT, guardian: h.guardian.publicKey(), guardianIsApiGuardian: true });
+    expect(dep.guardian).not.toBe(h.sponsor.publicKey());
     expect(dep.recoveryCode).toMatch(/^[0-9a-f]{32}$/);
     expect(h.relayed[0]?.method).toBe("deploy_passkey_account");
 
     const r = await h.svc.rotatePasskey({ accountId: ACCOUNT, newCredentialId: "A1B2", newPublicKey: newPk, recoveryCode: dep.recoveryCode! });
-    expect(r).toMatchObject({ accountId: ACCOUNT, newCredentialId: "a1b2", oldCredentialId: "0102", guardian: h.sponsor.publicKey(), rotationCount: 1, feeBumped: true });
+    expect(r).toMatchObject({ accountId: ACCOUNT, newCredentialId: "a1b2", oldCredentialId: "0102", guardian: h.guardian.publicKey(), rotationCount: 1, feeBumped: true });
     const call = h.relayed.at(-1)!;
     expect(call.contractId).toBe(ACCOUNT);
     expect(call.method).toBe("rotate_passkey");
     // Authorized by the guardian through CAP-71 delegation, not by a passkey.
     const auth = call.signers[ACCOUNT] as { kind: string; delegates: Keypair[] };
     expect(auth.kind).toBe("delegates");
-    expect(auth.delegates.map((d) => d.publicKey())).toEqual([h.sponsor.publicKey()]);
+    expect(auth.delegates.map((d) => d.publicKey())).toEqual([h.guardian.publicKey()]);
   });
 
   it("deploys without a guardian unless asked, and never hands out a recovery code then", async () => {
     const h = harness({ guardian: null });
     const dep = await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false });
-    expect(dep).toMatchObject({ guardian: null, guardianIsApiSponsor: false, recoveryCode: null });
+    expect(dep).toMatchObject({ guardian: null, guardianIsApiGuardian: false, recoveryCode: null });
   });
 
   it("never returns a recovery code for an account that already existed", async () => {
-    const h = harness({ guardian: "SPONSOR" });
+    const h = harness({ guardian: "GUARDIAN" });
     const read = (h.svc.chain as unknown as Record<string, (id: string, m: string) => Promise<unknown>>).read!;
     (h.svc.chain as unknown as Record<string, unknown>).read = async (id: string, m: string) => (m === "get_account" ? { value: ACCOUNT, cpuInstructions: 1 } : read(id, m));
     const dep = await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false, enableGuardian: true });
-    expect(dep).toMatchObject({ alreadyExisted: true, guardianIsApiSponsor: true, recoveryCode: null });
+    expect(dep).toMatchObject({ alreadyExisted: true, guardianIsApiGuardian: true, recoveryCode: null });
     expect(h.relayed).toHaveLength(0);
   });
 
   it("looks accounts up by (credential_id, public_key, guardian, rp_id_hash), matching the factory salt", async () => {
-    const h = harness({ guardian: "SPONSOR" });
+    const h = harness({ guardian: "GUARDIAN" });
     await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false, enableGuardian: true, rpId: "localhost" });
     const lookup = h.reads.find((r) => r.method === "get_account")!;
     expect(lookup.args).toHaveLength(4);
-    expect(scValToNative(lookup.args[2]!)).toBe(h.sponsor.publicKey());
+    expect(scValToNative(lookup.args[2]!)).toBe(h.guardian.publicKey());
     // sha256("localhost")
     expect(Buffer.from(scValToNative(lookup.args[3]!) as Uint8Array).toString("hex")).toBe("49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763");
     expect(h.relayed[0]?.method).toBe("deploy_passkey_account");
@@ -290,10 +344,10 @@ describe("LiveService CAP-71 guardian recovery", () => {
   });
 
   it("refuses rotation with a wrong code, without a guardian, with a foreign guardian or a different RP ID", async () => {
-    const ok = harness({ guardian: "SPONSOR", rp_id_hash: "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763" });
+    const ok = harness({ guardian: "GUARDIAN", rp_id_hash: "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763" });
     const base = { accountId: ACCOUNT, newCredentialId: "a1", newPublicKey: newPk };
     expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: "0".repeat(32) }))).toBe("InvalidRecoveryCode");
-    const code = recoveryCodeFor(ok.sponsor.rawSecretKey(), ACCOUNT);
+    const code = recoveryCodeFor(ok.guardian.rawSecretKey(), ACCOUNT);
     expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: code, newRpId: "waybill-login.evil" }))).toBe("RpIdMismatch");
     expect(await codeOf(ok.svc.rotatePasskey({ ...base, newPublicKey: "04" + "ab".repeat(64), recoveryCode: code }))).toBe("SameKey");
     expect(ok.relayed).toHaveLength(0);
@@ -303,7 +357,7 @@ describe("LiveService CAP-71 guardian recovery", () => {
     const none = harness({ guardian: null });
     expect(await codeOf(none.svc.rotatePasskey({ ...base, recoveryCode: code }))).toBe("NoGuardian");
     const foreign = harness({ guardian: Keypair.random().publicKey() });
-    expect(await codeOf(foreign.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(foreign.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
+    expect(await codeOf(foreign.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(foreign.guardian.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
   });
 });
 
@@ -355,7 +409,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     expect(h.relayed).toHaveLength(0);
   });
 
-  it("signs as the escrow arbiter (sponsor) with the verified transfer's hash as tx_ref, for any creator", async () => {
+  it("signs as the escrow arbiter key (not the sponsor) with the verified transfer's hash as tx_ref, for any creator", async () => {
     const h = harness({ guardian: null });
     const payer = Keypair.random().publicKey();
     h.s.readInvoice = async () => invoice({ creator: Keypair.random().publicKey() });
@@ -366,7 +420,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     expect(r.txRef).toBe("cd".repeat(32));
     const call = h.relayed.at(-1)!;
     expect(call.method).toBe("reconcile_direct_muxed_deposit");
-    expect(Object.keys(call.signers)).toEqual([h.sponsor.publicKey()]);
+    expect(Object.keys(call.signers)).toEqual([h.arbiter.publicKey()]);
     const sim = h.reads.find((x) => x.method === "reconcile_direct_muxed_deposit")!;
     expect(sim.args).toHaveLength(3);
     expect(Buffer.from(scValToNative(sim.args[2]!) as Uint8Array).toString("hex")).toBe("cd".repeat(32));
@@ -389,7 +443,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     expect(all.relayed).toHaveLength(0);
   });
 
-  it("refuses with ArbiterNotManaged when the escrow arbiter is not this API's sponsor", async () => {
+  it("refuses with ArbiterNotManaged when the escrow arbiter is not this API's arbiter key", async () => {
     const h = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
     h.s.readInvoice = async () => invoice({ payer: Keypair.random().publicKey() });
     expect(await codeOf(h.svc.reconcile(1010, { mode: "already-sent" }))).toBe("ArbiterNotManaged");
@@ -455,6 +509,121 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     expect(c.cancelCode).toMatch(/^[0-9a-f]{32}$/);
     expect(c.cancelCode).not.toBe(recoveryCodeFor(h.channel.rawSecretKey(), "1012"));
     expect(c.cancelCode).not.toBe(deriveCancelCode(h.sponsor.rawSecretKey(), 1012));
+  });
+});
+
+describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => {
+  const payer = Keypair.random().publicKey();
+  const t1 = "a1".repeat(32);
+  const t2 = "b2".repeat(32);
+  const events = (rows: [string, bigint, number][]) => ({
+    getLatestLedger: async () => ({ sequence: 500 }),
+    getEvents: async () => ({
+      events: rows.map(([txHash, amount, ledger]) => ({
+        topic: [scv.symbol("transfer"), scv.address(payer), scv.address(ESCROW), scv.string("native")],
+        value: scv.struct({ amount: scv.i128(amount), to_muxed_id: scv.u64(1010n) }),
+        txHash,
+        ledger,
+      })),
+      cursor: "",
+    }),
+  });
+  const draft = (over: Record<string, unknown> = {}) => ({
+    id: "1010",
+    creator: "",
+    payer,
+    status: "Draft",
+    pay_symbol: "XLM",
+    pay_token: ACCOUNT,
+    created_ledger: 100,
+    funded_amount: "0",
+    expiry_ts: "1",
+    ...over,
+  });
+
+  it("groups transfers per transaction and owes sent - allocated - refunded", () => {
+    const ev = (txHash: string, amount: bigint, ledger: number): ContractEventLike => ({
+      topic: [scv.symbol("transfer"), scv.address(payer), scv.address(ESCROW), scv.string("native")],
+      value: scv.struct({ amount: scv.i128(amount), to_muxed_id: scv.u64(1010n) }),
+      txHash,
+      ledger,
+    });
+    const rows = groupInvoiceTransfers([ev(t2, 30n, 12), ev(t1, 50n, 10), ev(t1, 20n, 10)], { from: payer, escrow: ESCROW, invoiceId: 1010 });
+    expect(rows).toEqual([
+      { txHash: t1, ledger: 10, amountStroops: 70n },
+      { txHash: t2, ledger: 12, amountStroops: 30n },
+    ]);
+    expect(owedToPayer({ transfers: rows, allocatedStroops: 60n, refundedTxHashes: new Set() }).owedStroops).toBe(40n);
+    expect(owedToPayer({ transfers: rows, allocatedStroops: 60n, refundedTxHashes: new Set([t2]) }).owedStroops).toBe(10n);
+    expect(owedToPayer({ transfers: rows, allocatedStroops: 100n, refundedTxHashes: new Set() }).owedStroops).toBe(0n);
+    expect(excessRefFor(t1)).toMatch(/^[0-9a-f]{64}$/);
+    expect(excessRefFor(t1)).not.toBe(t1);
+  });
+
+  it("refunds an expired Draft's stranded transfer in full, signed by the arbiter, with its tx hash as tx_ref", async () => {
+    const h = harness({ guardian: null }, { unallocated: "5000" });
+    h.s.readInvoice = async () => draft();
+    (h.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    const r = await h.svc.refundUnallocated(1010, { payer });
+    expect(r).toMatchObject({ refundedStroops: "700", txRef: t1, refKind: "transfer", sentStroops: "700", allocatedStroops: "0", owedStroops: "700" });
+    const call = h.relayed.at(-1)!;
+    expect(call.method).toBe("refund_unallocated_deposit");
+    expect(Object.keys(call.signers)).toEqual([h.arbiter.publicKey()]);
+  });
+
+  it("refunds only the excess of a reconciled overpayment, under its derived single-use reference", async () => {
+    const h = harness({ guardian: null }, { unallocated: "250", reconciled: [t1] });
+    h.s.readInvoice = async () => draft({ status: "Funded", funded_amount: "1000" });
+    (h.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 1250n, 120]]);
+    const r = await h.svc.refundUnallocated(1010, { payer });
+    expect(r).toMatchObject({ refundedStroops: "250", txRef: excessRefFor(t1), refKind: "excess", refTransferTx: t1 });
+  });
+
+  it("never refunds more than the unallocated balance, nor anything once the payer is made whole", async () => {
+    const capped = harness({ guardian: null }, { unallocated: "300" });
+    capped.s.readInvoice = async () => draft();
+    (capped.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect((await capped.svc.refundUnallocated(1010, { payer })).refundedStroops).toBe("300");
+
+    const whole = harness({ guardian: null }, { unallocated: "999", refunded: [t1] });
+    whole.s.readInvoice = async () => draft();
+    (whole.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect(await codeOf(whole.svc.refundUnallocated(1010, { payer }))).toBe("NothingToRefund");
+
+    const funded = harness({ guardian: null }, { unallocated: "999" });
+    funded.s.readInvoice = async () => draft({ status: "Funded", funded_amount: "700", funding_method: "MuxedDeposit" });
+    (funded.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect(await codeOf(funded.svc.refundUnallocated(1010, { payer }))).toBe("NothingToRefund");
+
+    const empty = harness({ guardian: null }, { unallocated: "0" });
+    empty.s.readInvoice = async () => draft();
+    (empty.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect(await codeOf(empty.svc.refundUnallocated(1010, { payer }))).toBe("NothingToRefund");
+    expect([...whole.relayed, ...funded.relayed, ...empty.relayed]).toHaveLength(0);
+  });
+
+  it("refuses while the deposit can still fund an open Draft, and refunds it once reconcile fails", async () => {
+    const open = harness({ guardian: null }, { unallocated: "700" });
+    open.s.readInvoice = async () => draft({ expiry_ts: String(Math.floor(Date.now() / 1000) + 86_400) });
+    (open.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect(await codeOf(open.svc.refundUnallocated(1010, { payer }))).toBe("ReconcilableDeposit");
+    expect(open.relayed).toHaveLength(0);
+
+    const moved = harness({ guardian: null }, { unallocated: "700", reconcileOk: false });
+    moved.s.readInvoice = async () => draft({ expiry_ts: String(Math.floor(Date.now() / 1000) + 86_400) });
+    (moved.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
+    expect((await moved.svc.refundUnallocated(1010, { payer })).refundedStroops).toBe("700");
+  });
+
+  it("refuses an unverified sender and a foreign arbiter", async () => {
+    const h = harness({ guardian: null }, { unallocated: "700" });
+    h.s.readInvoice = async () => draft();
+    (h.svc.chain as unknown as Record<string, unknown>).server = events([]);
+    expect(await codeOf(h.svc.refundUnallocated(1010, { payer }))).toBe("PayerNotVerified");
+    const foreign = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
+    foreign.s.readInvoice = async () => draft();
+    expect(await codeOf(foreign.svc.refundUnallocated(1010, { payer }))).toBe("ArbiterNotManaged");
+    expect([...h.relayed, ...foreign.relayed]).toHaveLength(0);
   });
 });
 
