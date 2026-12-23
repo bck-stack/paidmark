@@ -243,7 +243,10 @@ export class LiveService implements ApiService {
   private readonly external: Keypair;
   private readonly externalEphemeral: boolean;
   private externalReady: Promise<void> | null = null;
+  /** Transactions with the relayer channel as their source. */
   private readonly lock = new Mutex();
+  /** Transactions with the sponsor as their source (test money), so they can share a ledger with the relayer's. */
+  private readonly sponsorLock = new Mutex();
   private readonly pending = new Map<string, Pending>();
   private stateCache: { at: number; value: Promise<StateInfo> } | null = null;
   private readonly log: Log;
@@ -377,7 +380,7 @@ export class LiveService implements ApiService {
   /** Sends Testnet XLM settlement funds (not fees) from the sponsor. */
   private async topUp(to: string, amount: bigint): Promise<string> {
     await this.ensureSponsorXlm(amount);
-    const r = await this.lock.run(() => this.chain.transfer(TESTNET.nativeSac, this.sponsor, to, amount));
+    const r = await this.sponsorLock.run(() => this.chain.transfer(TESTNET.nativeSac, this.sponsor, to, amount));
     return r.hash;
   }
 
@@ -498,9 +501,9 @@ export class LiveService implements ApiService {
     return line ? amountToStroops(line.balance) : null;
   }
 
-  /** Signs and submits a classic transaction of `source` under the relayer lock. */
+  /** Signs and submits a classic transaction of `source`, in line with that account's other transactions. */
   private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder): Promise<string> {
-    return this.lock.run(async () => {
+    return (source === this.sponsor ? this.sponsorLock : this.lock).run(async () => {
       const acct = await this.horizon().loadAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
       tx.sign(source);
@@ -558,7 +561,7 @@ export class LiveService implements ApiService {
       );
       this.log(`sponsor bought ${destAmount} Testnet USDC on the SDEX for at most ${sendMax} XLM (${hash})`);
     }
-    const r = await this.lock.run(() => this.chain.transfer(this.d.references.usdcSac, this.sponsor, holder, need));
+    const r = await this.sponsorLock.run(() => this.chain.transfer(this.d.references.usdcSac, this.sponsor, holder, need));
     this.log(`sent ${stroopsToAmount(need)} Testnet USDC to ${holder} (${r.hash})`);
     return r.hash;
   }
@@ -755,9 +758,11 @@ export class LiveService implements ApiService {
     const rpArg = scv.option(pinned ? scv.bytes(pinned) : null);
     // The factory salt binds credential id, public key, guardian and RP ID
     // hash, so a lookup only matches an account deployed with all four.
-    const existing = (
-      await this.chain.read<string | null>(factory, "get_account", [scv.bytes(credentialId), scv.bytes(publicKey), guardianArg, rpArg])
-    ).value;
+    const identity = [scv.bytes(credentialId), scv.bytes(publicKey), guardianArg, rpArg];
+    const [existing, predicted] = await Promise.all([
+      this.chain.read<string | null>(factory, "get_account", identity).then((r) => r.value),
+      this.chain.read<string>(factory, "predict_address", identity).then((r) => r.value),
+    ]);
     if (existing) {
       const info = await this.getPasskey(existing);
       // Defense in depth: refuse to hand back an account whose on-chain
@@ -787,10 +792,14 @@ export class LiveService implements ApiService {
         fundedXlm: null,
       };
     }
-    const r = await this.relay(factory, "deploy_passkey_account", [scv.bytes(credentialId), scv.bytes(publicKey), guardianArg, rpArg]);
+    // The address is known before the account exists and can already hold tokens, so
+    // the test money travels in the same ledger as the deployment.
+    const [r, money] = await Promise.all([
+      this.relay(factory, "deploy_passkey_account", identity),
+      this.startingMoney(predicted, input),
+    ]);
     const accountAddress = r.returnValue as string;
-    let fundingTxHash: string | null = null;
-    if (input.fundTestXlm) fundingTxHash = await this.topUp(accountAddress, toE7(PASSKEY_FUND_XLM));
+    if (accountAddress !== predicted) throw new Error(`factory deployed ${accountAddress}, not the predicted ${predicted}`);
     this.stateCache = null;
     const managed = guardian === guardianPub;
     return {
@@ -803,9 +812,29 @@ export class LiveService implements ApiService {
       tx: txInfo(r),
       txHash: r.hash,
       feeSponsoredStroops: r.feeChargedStroops,
-      fundingTxHash,
-      fundedXlm: input.fundTestXlm ? PASSKEY_FUND_XLM : null,
+      fundingTxHash: money.txHash,
+      fundedXlm: money.xlm,
     };
+  }
+
+  /**
+   * Test money of a new account: what the open invoice `payInvoiceId` costs, so its payment can
+   * follow at once, or else Testnet XLM. A failed invoice top-up is left to `fundPrepare`.
+   */
+  private async startingMoney(account: string, input: DeployPasskeyInput): Promise<{ txHash: string | null; xlm: string | null }> {
+    if (input.payInvoiceId !== undefined) {
+      try {
+        const [inv, quote] = await Promise.all([this.readInvoice(input.payInvoiceId), this.liveQuote(input.payInvoiceId)]);
+        if (inv.status === "Draft" && !inv.payer && withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
+          // The rate may move before the payment is signed; 2% more keeps the balance sufficient.
+          return { txHash: await this.ensureSettlementFunds(account, inv, (BigInt(quote.pay_amount_stroops) * 102n) / 100n), xlm: null };
+        }
+      } catch (e) {
+        this.log(`test money for invoice ${input.payInvoiceId} not sent with the new account: ${errorMessage(e)}`);
+        return { txHash: null, xlm: null };
+      }
+    }
+    return input.fundTestXlm ? { txHash: await this.topUp(account, toE7(PASSKEY_FUND_XLM)), xlm: PASSKEY_FUND_XLM } : { txHash: null, xlm: null };
   }
 
   async getPasskey(accountId: string): Promise<PasskeyAccountInfo> {

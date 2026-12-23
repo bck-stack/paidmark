@@ -50,6 +50,8 @@ export const schemas = {
     credentialIdHex: hex().refine((s) => s.length >= 2 && s.length <= 2046, "must be 1 to 1023 bytes"),
     publicKeyHex65: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)"),
     fundTestXlm: z.boolean().default(true),
+    /** Open invoice the new account is about to pay: the account starts with its amount instead of XLM. */
+    payInvoiceId: z.number().int().min(1).max(2 ** 32).optional(),
     rpId: rpId.optional(),
     /** Attach the API's guardian key as the CAP-71 recovery guardian. */
     enableGuardian: z.boolean().optional(),

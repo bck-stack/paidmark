@@ -247,7 +247,7 @@ describe("ClientCheckout: first-time client", () => {
     });
     fireEvent.click(button);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", true);
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", true, 1040);
     expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress });
     expect(onWallet).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
@@ -262,7 +262,7 @@ describe("ClientCheckout: first-time client", () => {
     expect(button.textContent).toBe("Pay with a New Passkey in This Browser");
     fireEvent.click(button);
     expect(await screen.findByText(/SlippageExceeded/)).toBeTruthy();
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", true);
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", true, 1040);
     expect(onWallet).toHaveBeenCalledTimes(1);
   });
 

@@ -227,6 +227,7 @@ function harness(
       const hex = Buffer.from(scValToNative(args[0]!) as Uint8Array).toString("hex");
       return { value: opts.reconciled?.includes(hex) ? 1010 : opts.refunded?.includes(hex) ? 0 : null, cpuInstructions: 1 };
     }
+    if (method === "predict_address") return { value: ACCOUNT, cpuInstructions: 1 };
     if (method === "unallocated_balance") return { value: opts.unallocated ?? "0", cpuInstructions: 1 };
     if (method === "reconcile_direct_muxed_deposit" && opts.reconcileOk === false) {
       const { WaybillContractError } = await import("@waybill/sdk");
@@ -299,6 +300,33 @@ describe("LiveService CAP-71 guardian recovery", () => {
     const auth = call.signers[ACCOUNT] as { kind: string; delegates: Keypair[] };
     expect(auth.kind).toBe("delegates");
     expect(auth.delegates.map((d) => d.publicKey())).toEqual([h.guardian.publicKey()]);
+  });
+
+  it("sends the invoice's test money while the account is still being deployed, and falls back to XLM", async () => {
+    const req = { credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: true, payInvoiceId: 1040 };
+    const draft = { id: "1040", status: "Draft", payer: null, invoice_currency: "EURC", invoice_amount_e7: "20000000", pay_symbol: "USDC" };
+    const open = (inv: Record<string, unknown>) => {
+      const h = harness({ guardian: null });
+      const sent: unknown[][] = [];
+      let moneySent!: () => void;
+      const money = new Promise<void>((r) => (moneySent = r));
+      const relay = h.s.relay as (...a: unknown[]) => Promise<unknown>;
+      // The deployment confirms only after the money left: a serial flow would never finish.
+      h.s.relay = async (...a: unknown[]) => (await money, relay(...a));
+      h.s.readInvoice = async () => inv;
+      h.s.liveQuote = async () => ({ pay_amount_stroops: "20000000" });
+      h.s.ensureSettlementFunds = async (to: string, _i: unknown, amount: bigint) => (sent.push(["USDC", to, amount]), moneySent(), "aa");
+      h.s.topUp = async (to: string) => (sent.push(["XLM", to]), moneySent(), "bb");
+      return { svc: h.svc, sent };
+    };
+    const first = open(draft);
+    expect(await first.svc.deployPasskey(req)).toMatchObject({ accountAddress: ACCOUNT, fundingTxHash: "aa", fundedXlm: null });
+    expect(first.sent).toEqual([["USDC", ACCOUNT, 20_400_000n]]);
+    for (const other of [{ ...draft, status: "Funded" }, { ...draft, payer: ACCOUNT }, { ...draft, invoice_amount_e7: "500000001" }]) {
+      const h = open(other);
+      expect((await h.svc.deployPasskey(req)).fundingTxHash).toBe("bb");
+      expect(h.sent).toEqual([["XLM", ACCOUNT]]);
+    }
   });
 
   it("deploys without a guardian unless asked, and never hands out a recovery code then", async () => {

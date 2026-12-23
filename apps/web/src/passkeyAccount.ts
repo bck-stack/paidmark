@@ -6,13 +6,15 @@ import { createBiometricPasskey, createInstantPasskey, saveWallet, toMeta, type 
  * Makes a passkey on this device, deploys its smart account through the
  * sponsor and saves the record in this browser. `biometric` asks the device
  * (face, fingerprint, Windows Hello); `instant` keeps a WebCrypto key here.
+ * With `payInvoiceId` the account starts with the test money for that invoice.
  */
-export async function createPasskeyAccount(kind: "biometric" | "instant", enableGuardian: boolean): Promise<WalletRecord> {
+export async function createPasskeyAccount(kind: "biometric" | "instant", enableGuardian: boolean, payInvoiceId?: number): Promise<WalletRecord> {
   const pk: NewPasskey = kind === "biometric" ? await createBiometricPasskey() : await createInstantPasskey();
   const r = await api.deployPasskey({
     credentialIdHex: bytesToHex(pk.credentialId),
     publicKeyHex65: bytesToHex(pk.publicKey),
     fundTestXlm: true,
+    payInvoiceId,
     // Pin the account to this relying party: assertions made for any
     // other origin are rejected on-chain with RpIdMismatch.
     rpId: pk.rpId,

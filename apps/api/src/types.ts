@@ -293,6 +293,8 @@ export interface DeployPasskeyInput {
   credentialIdHex: string;
   publicKeyHex65: string;
   fundTestXlm: boolean;
+  /** Open invoice this new account is about to pay: its amount is sent as test money instead of the XLM. */
+  payInvoiceId?: number;
   rpId?: string;
   /** Attach the API's recovery guardian key as the CAP-71 guardian (ignored when `guardian` is set). */
   enableGuardian?: boolean;

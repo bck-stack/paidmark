@@ -197,7 +197,7 @@ export function ClientCheckout({
     run("Paid", async () => {
       try {
         setStep("Opening your account. The network fee is covered.");
-        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", true);
+        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", true, Number(inv.id));
         onWallet(rec);
         setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
         return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true))).tx;
