@@ -15,7 +15,7 @@ export * from "./errors.js";
 export * from "./cctp.js";
 export * from "./anchor.js";
 export * from "./embed.js";
-export * from "./rpc-busy.js";
+export * from "./rpc-retry.js";
 export * from "./stellar.js";
 export { Keypair, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
 export { Asset, Horizon, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
