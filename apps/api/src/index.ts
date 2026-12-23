@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { errorMessage, type Deployment } from "@waybill/sdk";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
@@ -8,6 +8,10 @@ import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./moni
 import { LiveService } from "./service.js";
 import { telegramConfigFromEnv } from "./telegram.js";
 import { webhookHubFromEnv } from "./webhooks.js";
+
+// Node gives each address of a host 250 ms to connect. A distant host that needs longer fails with
+// a bare "fetch failed" when the container has no IPv6 route to fall back on.
+setDefaultAutoSelectFamilyAttemptTimeout(2_500);
 
 let startupReporter: ErrorReporter | undefined;
 

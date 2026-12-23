@@ -52,8 +52,6 @@ export function InvoiceTab(props: {
   const [mode, setMode] = useState<"single" | "batch">("single");
   return (
     <div className="space-y-5">
-      <SavingsCalculator state={props.state} />
-      <BeTheClient wallet={props.wallet} onCreatePasskey={props.openPasskeyTab} />
       <Segmented
         value={mode}
         onChange={setMode}
@@ -64,6 +62,8 @@ export function InvoiceTab(props: {
         ]}
       />
       {mode === "single" ? <SingleInvoice {...props} /> : <PayrollBatch state={props.state} onCreated={props.onCreated} />}
+      <BeTheClient wallet={props.wallet} onCreatePasskey={props.openPasskeyTab} />
+      <SavingsCalculator state={props.state} />
     </div>
   );
 }
