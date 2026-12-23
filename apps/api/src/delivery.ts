@@ -1,0 +1,526 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { dirname } from "node:path";
+import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, signPayload, type WebhookEventType } from "./webhooks.js";
+
+/**
+ * Delivery of invoice events to the server of the studio that issued the
+ * invoice.
+ *
+ * The queue is the ledger. Every event is read from the escrow contract's own
+ * events and gets an id derived from its place on the ledger, so a restart of
+ * this process, or of the studio's server, loses nothing: what was not
+ * acknowledged is read again and sent again under the same id. Delivery is
+ * therefore at least once, and a receiver drops a repeat by its id. Events of
+ * one invoice arrive in order; an unreachable server holds back only its own.
+ */
+export const DELIVERY_ATTEMPT_HEADER = "X-Waybill-Attempt";
+export const DEMO_STUDIO = "demo-studio";
+/** Waits between tries, in ms; the last one repeats until `GIVE_UP_AFTER_MS`. */
+export const RETRY_MS = [5_000, 15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000] as const;
+export const DEMO_RETRY_MS = [3_000, 5_000, 8_000, 10_000] as const;
+export const GIVE_UP_AFTER_MS = 72 * 3_600_000;
+/** The RPC serves about seven days of events; an invoice older than that is not scanned any more. */
+export const WATCH_MS = 7 * 24 * 3_600_000;
+const SEND_TIMEOUT_MS = 8_000;
+/** RPC nodes behind one address are a few ledgers apart, so every scan starts a little before the last one ended. */
+const SCAN_OVERLAP_LEDGERS = 6;
+
+/** One event of the escrow contract as the RPC returned it, decoded. */
+export interface LedgerEvent {
+  /** RPC event id: ledger, transaction and event order. Unique and stable. */
+  id: string;
+  ledger: number;
+  closedAt: string;
+  txHash: string;
+  /** Contract event name, for example `milestone_released`. */
+  name: string;
+  invoiceId: number;
+  data: Record<string, unknown>;
+}
+
+export interface DeliveryStore {
+  list(prefix: string): Promise<{ key: string; value: unknown }[]>;
+  put(key: string, value: unknown): Promise<void>;
+}
+
+/** Keeps everything in this process; used by tests and when no store is configured. */
+export class MemoryStore implements DeliveryStore {
+  protected readonly map = new Map<string, unknown>();
+  async list(prefix: string) {
+    return [...this.map].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) }));
+  }
+  async put(key: string, value: unknown) {
+    this.map.set(key, structuredClone(value));
+  }
+}
+
+/** One JSON file, replaced as a whole on every write, so a crash leaves the old or the new one. */
+export class FileStore extends MemoryStore {
+  constructor(private readonly path: string) {
+    super();
+    try {
+      for (const [k, v] of Object.entries(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)) this.map.set(k, v);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+  override async put(key: string, value: unknown) {
+    await super.put(key, value);
+    mkdirSync(dirname(this.path), { recursive: true });
+    writeFileSync(`${this.path}.tmp`, JSON.stringify(Object.fromEntries(this.map)));
+    renameSync(`${this.path}.tmp`, this.path);
+  }
+}
+
+/** Remote key-value store for a host without a disk: `GET ?prefix=` lists, `PUT ?key=` writes. */
+export class HttpStore implements DeliveryStore {
+  constructor(
+    private readonly url: string,
+    private readonly token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+  private async call(query: string, init: RequestInit = {}): Promise<Response> {
+    const res = await this.fetchImpl(`${this.url}?${query}`, {
+      ...init,
+      headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`delivery store answered HTTP ${res.status}`);
+    return res;
+  }
+  async list(prefix: string) {
+    return (await (await this.call(`prefix=${encodeURIComponent(prefix)}`)).json()) as { key: string; value: unknown }[];
+  }
+  async put(key: string, value: unknown) {
+    await this.call(`key=${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify(value) });
+  }
+}
+
+const RESERVED = new BlockList();
+for (const [net, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) RESERVED.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const) RESERVED.addSubnet(net, bits, "ipv6");
+const GLOBAL_V6 = new BlockList();
+GLOBAL_V6.addSubnet("2000::", 3, "ipv6");
+
+/** True for an address on the public internet; private, local and reserved ranges are not. */
+export function isPublicAddress(ip: string): boolean {
+  const family = isIP(ip);
+  if (family === 4) return !RESERVED.check(ip, "ipv4");
+  if (family === 6) return GLOBAL_V6.check(ip, "ipv6") && !RESERVED.check(ip, "ipv6");
+  return false;
+}
+
+/** Reason why `raw` cannot receive webhooks, or null. The address behind the name is checked on every connection. */
+export function endpointProblem(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return "must be a full address such as https://studio.example/webhooks";
+  }
+  if (u.protocol !== "https:") return "must start with https://";
+  if (u.username || u.password) return "must not contain a user name or password";
+  if (u.port) return "must use the standard https port";
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) || !host.includes(".") || /(^|\.)(localhost|local|internal|test|invalid)$/i.test(host)) return "must be a public host name";
+  return null;
+}
+
+export interface SendResult {
+  /** HTTP status, or null when no answer came. */
+  status: number | null;
+  error: string | null;
+}
+export type Send = (url: string, headers: Record<string, string>, body: string) => Promise<SendResult>;
+
+type Lookup = (host: string, opts: { all: true }, cb: (err: Error | null, addrs: LookupAddress[]) => void) => void;
+
+/**
+ * POSTs `body` without following redirects. `https` goes to public addresses
+ * only: the check sits in the connection's own name lookup, so a name that
+ * changes its address between a check and the connection gains nothing.
+ */
+export function makeSender(resolve: Lookup = dnsLookup as Lookup): Send {
+  return (url, headers, body) =>
+    new Promise((done) => {
+      const u = new URL(url);
+      const local = u.protocol === "http:";
+      const req = (local ? httpRequest : httpsRequest)(
+        u,
+        {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+          timeout: SEND_TIMEOUT_MS,
+          ...(local
+            ? {}
+            : {
+                lookup: ((host, opts, cb) =>
+                  resolve(host, { all: true }, (err, addrs) => {
+                    if (err) return cb(err, []);
+                    if (addrs.length === 0 || !addrs.every((a) => isPublicAddress(a.address))) return cb(new Error("the host is not a public address"), []);
+                    if (opts.all) cb(null, addrs);
+                    else cb(null, addrs[0]!.address, addrs[0]!.family);
+                  })) satisfies LookupFunction,
+              }),
+        },
+        (res) => {
+          res.destroy();
+          done({ status: res.statusCode ?? null, error: null });
+        },
+      );
+      const giveUp = setTimeout(() => req.destroy(new Error(`no answer in ${SEND_TIMEOUT_MS / 1000} seconds`)), SEND_TIMEOUT_MS);
+      req.on("close", () => clearTimeout(giveUp));
+      req.on("timeout", () => req.destroy(new Error(`no answer in ${SEND_TIMEOUT_MS / 1000} seconds`)));
+      req.on("error", (e: NodeJS.ErrnoException) => done({ status: null, error: e.message || e.code || "connection failed" }));
+      req.end(body);
+    });
+}
+
+export interface Delivery {
+  id: string;
+  type: WebhookEventType;
+  ledger: number;
+  txHash: string;
+  payloadJson: string;
+  attempts: number;
+  lastStatus: number | null;
+  lastError: string | null;
+  firstTriedAt: number | null;
+  nextAttemptAt: number | null;
+  deliveredAt: number | null;
+  /** True after `GIVE_UP_AFTER_MS`; `retry` starts it again. */
+  stopped: boolean;
+}
+
+export interface Subscription {
+  invoiceId: number;
+  url: string;
+  fromLedger: number;
+  createdAt: number;
+  milestones: number;
+  releasedCount: number;
+  closed: boolean;
+  events: Delivery[];
+}
+
+const EVENT_TYPE: Record<string, WebhookEventType> = {
+  invoice_created: "invoice.created",
+  invoice_requoted: "invoice.requoted",
+  invoice_funded: "invoice.funded",
+  deposit_box_funded: "invoice.funded",
+  direct_deposit_reconciled: "invoice.reconciled",
+  milestone_delivered: "milestone.delivered",
+  milestone_dispute_opened: "milestone.disputed",
+  milestone_dispute_resolved: "milestone.dispute_resolved",
+  milestone_released: "milestone.released",
+  invoice_refunded: "invoice.refunded",
+};
+
+const SUMMARY: Record<string, string> = {
+  "invoice.created": "created",
+  "invoice.requoted": "requoted at the live rate",
+  "invoice.funded": "paid into escrow",
+  "invoice.reconciled": "paid by a plain transfer, now in escrow",
+  "milestone.delivered": "work delivered, review started",
+  "milestone.disputed": "milestone disputed by the client",
+  "milestone.dispute_resolved": "dispute resolved",
+  "milestone.released": "milestone approved and paid out",
+  "invoice.completed": "completed, every milestone paid out",
+  "invoice.refunded": "refunded to the client",
+};
+
+/** JSON form of a decoded contract value: big integers become strings, bytes become hex. */
+function plain(v: unknown): unknown {
+  if (typeof v === "bigint") return v.toString();
+  if (v instanceof Uint8Array) return Buffer.from(v).toString("hex");
+  if (Array.isArray(v)) return v.map(plain);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]));
+  return v;
+}
+
+export interface DeliveryEngineOptions {
+  store: DeliveryStore;
+  /** Signing key of the API; every endpoint gets a secret of its own derived from it. */
+  key: Buffer;
+  readEvents: (startLedger: number) => Promise<{ events: LedgerEvent[]; scannedTo: number }>;
+  send?: Send;
+  /** Address of the built-in demo studio's receiver for an invoice. */
+  demoUrl?: (invoiceId: number) => string;
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+export class DeliveryEngine {
+  private readonly subs = new Map<number, Subscription>();
+  private readonly send: Send;
+  private readonly now: () => number;
+  private readonly log: (line: string) => void;
+  private scannedTo = 0;
+  private failedScans = 0;
+  private scanning: Promise<void> | null = null;
+  private readonly sending = new Set<number>();
+  private readonly writes = new Map<number, Promise<void>>();
+  private again = false;
+  private timers = new Set<NodeJS.Timeout>();
+
+  constructor(private readonly o: DeliveryEngineOptions) {
+    this.send = o.send ?? makeSender();
+    this.now = o.now ?? Date.now;
+    this.log = o.log ?? ((l) => console.log(`[delivery] ${l}`));
+  }
+
+  /** Loads the subscriptions of earlier runs. The next `tick` reads the ledger again from the oldest open invoice. */
+  async load(): Promise<number> {
+    for (const { value } of await this.o.store.list("sub:")) {
+      const s = value as Subscription;
+      if (!this.subs.has(s.invoiceId)) this.subs.set(s.invoiceId, s);
+    }
+    this.scannedTo = 0;
+    return this.subs.size;
+  }
+
+  secretFor(invoiceId: number, url: string): string {
+    return `whsec_${createHmac("sha256", this.o.key).update(`endpoint-v1:${invoiceId}:${url}`).digest("hex")}`;
+  }
+
+  async subscribe(input: { invoiceId: number; url: string; fromLedger: number; milestones: number }): Promise<{ endpoint: string; signingSecret: string }> {
+    if (input.url !== DEMO_STUDIO) {
+      const problem = endpointProblem(input.url);
+      if (problem) throw new Error(`webhook address ${problem}`);
+    }
+    const s: Subscription = { ...input, createdAt: this.now(), releasedCount: 0, closed: false, events: [] };
+    this.subs.set(s.invoiceId, s);
+    // The creation event is a ledger or two behind the last scan.
+    this.scannedTo = Math.min(this.scannedTo || input.fromLedger, input.fromLedger);
+    await this.save(s);
+    this.nudge();
+    return { endpoint: this.describeEndpoint(s), signingSecret: this.secretFor(s.invoiceId, s.url) };
+  }
+
+  /** Scans soon, and twice more: the RPC shows a transaction's events a moment after it is confirmed. */
+  nudge(): void {
+    for (const ms of [0, 1_500, 4_000]) this.at(ms);
+  }
+
+  private at(ms: number): void {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      void this.tick();
+    }, ms);
+    t.unref?.();
+    this.timers.add(t);
+  }
+
+  close(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+  }
+
+  /** One round: read new ledger events, then send what is due. A slow server holds up nobody else's events. */
+  async tick(): Promise<void> {
+    await this.scanOnce();
+    await Promise.all([...this.subs.values()].map((s) => this.deliver(s)));
+  }
+
+  /** Calls that arrive during a scan share one more scan after it. */
+  private scanOnce(): Promise<void> {
+    if (this.scanning) {
+      this.again = true;
+      return this.scanning;
+    }
+    this.scanning = (async () => {
+      do {
+        this.again = false;
+        try {
+          await this.scan();
+          this.failedScans = 0;
+        } catch (e) {
+          // Nothing is lost: the next round starts at the same ledger. Three in a row is an outage.
+          const line = `the ledger could not be read (${++this.failedScans} in a row): ${e instanceof Error ? e.message : String(e)}`;
+          if (this.failedScans >= 3) console.warn(`[delivery] ${line}`);
+          else this.log(line);
+        }
+      } while (this.again);
+      this.scanning = null;
+    })();
+    return this.scanning;
+  }
+
+  private watched(s: Subscription): boolean {
+    return !s.closed && this.now() - s.createdAt < WATCH_MS;
+  }
+
+  private async scan(): Promise<void> {
+    const open = [...this.subs.values()].filter((s) => this.watched(s));
+    if (open.length === 0) return;
+    const oldest = Math.min(...open.map((s) => s.fromLedger));
+    const start = this.scannedTo ? Math.max(oldest, this.scannedTo - SCAN_OVERLAP_LEDGERS) : oldest;
+    const { events, scannedTo } = await this.o.readEvents(start);
+    const changed = new Set<Subscription>();
+    for (const e of events) {
+      const s = this.subs.get(e.invoiceId);
+      const type = EVENT_TYPE[e.name];
+      if (!s || !type || s.closed) continue;
+      if (this.add(s, e, type, e.id)) {
+        changed.add(s);
+        if (type === "milestone.released" && ++s.releasedCount >= s.milestones) this.add(s, e, "invoice.completed", `${e.id}:completed`);
+      }
+    }
+    // Later than the adds: a crash in between reads the same ledgers again.
+    for (const s of changed) await this.save(s);
+    this.scannedTo = Math.max(this.scannedTo, scannedTo);
+  }
+
+  private add(s: Subscription, e: LedgerEvent, type: WebhookEventType, source: string): boolean {
+    const id = `evt_${createHash("sha256").update(source).digest("hex").slice(0, 24)}`;
+    if (s.events.some((x) => x.id === id)) return false;
+    const payloadJson = JSON.stringify({
+      id,
+      type,
+      created: Math.floor(Date.parse(e.closedAt) / 1000),
+      livemode: false,
+      network: "stellar-testnet",
+      test: false,
+      data: { invoiceId: s.invoiceId, summary: `Invoice #${s.invoiceId} ${SUMMARY[type]}`, txHash: e.txHash, ledger: e.ledger, ...(plain(e.data) as object) },
+    });
+    s.events.push({ id, type, ledger: e.ledger, txHash: e.txHash, payloadJson, attempts: 0, lastStatus: null, lastError: null, firstTriedAt: null, nextAttemptAt: this.now(), deliveredAt: null, stopped: false });
+    return true;
+  }
+
+  private async deliver(s: Subscription): Promise<void> {
+    if (this.sending.has(s.invoiceId)) return;
+    this.sending.add(s.invoiceId);
+    try {
+      await this.sendDue(s);
+    } finally {
+      this.sending.delete(s.invoiceId);
+    }
+  }
+
+  private async sendDue(s: Subscription): Promise<void> {
+    for (;;) {
+      const d = s.events.find((x) => x.deliveredAt === null);
+      if (!d || d.stopped || (d.nextAttemptAt ?? 0) > this.now()) break;
+      const demo = s.url === DEMO_STUDIO;
+      const url = demo ? this.o.demoUrl?.(s.invoiceId) : s.url;
+      if (!url) break;
+      d.attempts++;
+      d.firstTriedAt ??= this.now();
+      const r = await this.send(
+        url,
+        {
+          [WEBHOOK_SIGNATURE_HEADER]: signPayload(Buffer.from(this.secretFor(s.invoiceId, s.url), "utf8"), d.payloadJson),
+          [WEBHOOK_EVENT_HEADER]: d.type,
+          [DELIVERY_ATTEMPT_HEADER]: String(d.attempts),
+        },
+        d.payloadJson,
+      );
+      d.lastStatus = r.status;
+      d.lastError = r.error;
+      if (r.status !== null && r.status >= 200 && r.status < 300) {
+        d.deliveredAt = this.now();
+        d.nextAttemptAt = null;
+        if (d.type === "invoice.completed" || d.type === "invoice.refunded") s.closed = true;
+      } else if (this.now() - d.firstTriedAt > GIVE_UP_AFTER_MS) {
+        d.stopped = true;
+        d.nextAttemptAt = null;
+      } else {
+        const waits: readonly number[] = demo ? DEMO_RETRY_MS : RETRY_MS;
+        const wait = waits[Math.min(d.attempts, waits.length) - 1]!;
+        d.nextAttemptAt = this.now() + wait;
+        this.at(wait + 20);
+      }
+      this.log(`invoice #${s.invoiceId} ${d.type} try ${d.attempts}: ${r.status ?? r.error}`);
+      await this.save(s);
+      if (d.deliveredAt === null) break;
+    }
+  }
+
+  /** Sends what is waiting now instead of at its next turn, and starts what had stopped. */
+  async retry(invoiceId: number): Promise<void> {
+    const s = this.subs.get(invoiceId);
+    if (!s) return;
+    for (const d of s.events) {
+      if (d.deliveredAt !== null) continue;
+      if (d.stopped) d.firstTriedAt = null;
+      d.stopped = false;
+      d.nextAttemptAt = this.now();
+    }
+    await this.tick();
+  }
+
+  /** Writes of one invoice go out one after the other, each with the newest state. */
+  private save(s: Subscription): Promise<void> {
+    const write = (this.writes.get(s.invoiceId) ?? Promise.resolve()).then(async () => {
+      try {
+        await this.o.store.put(`sub:${s.invoiceId}`, s);
+      } catch (e) {
+        console.warn(`[delivery] invoice #${s.invoiceId} could not be stored: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (this.writes.get(s.invoiceId) === write) this.writes.delete(s.invoiceId);
+    });
+    this.writes.set(s.invoiceId, write);
+    return write;
+  }
+
+  private describeEndpoint(s: Subscription): string {
+    return s.url === DEMO_STUDIO ? DEMO_STUDIO : new URL(s.url).host;
+  }
+
+  /** What anyone may see about an invoice's notifications: the host, never the full address or the secret. */
+  status(invoiceId: number) {
+    const s = this.subs.get(invoiceId);
+    if (!s) return null;
+    return {
+      invoiceId,
+      endpoint: this.describeEndpoint(s),
+      demo: s.url === DEMO_STUDIO,
+      closed: s.closed,
+      events: s.events.map((d) => ({
+        id: d.id,
+        type: d.type,
+        ledger: d.ledger,
+        txHash: d.txHash,
+        attempts: d.attempts,
+        lastStatus: d.lastStatus,
+        lastError: d.lastError,
+        nextAttemptAt: d.nextAttemptAt === null ? null : new Date(d.nextAttemptAt).toISOString(),
+        deliveredAt: d.deliveredAt === null ? null : new Date(d.deliveredAt).toISOString(),
+        stopped: d.stopped,
+      })),
+    };
+  }
+}
+
+/**
+ * The key that endpoint secrets are derived from. It has to outlive the
+ * process, or a restart would invalidate every studio's secret: without a
+ * configured one, a random key is made once and kept in the store.
+ */
+export async function deliveryKey(store: DeliveryStore, configured: string | undefined): Promise<Buffer> {
+  if (configured) return Buffer.from(configured, "utf8");
+  const kept = (await store.list("key:delivery"))[0]?.value;
+  if (typeof kept === "string") return Buffer.from(kept, "hex");
+  const key = randomBytes(32);
+  await store.put("key:delivery", key.toString("hex"));
+  return key;
+}
+
+export type DeliveryStatus = NonNullable<ReturnType<DeliveryEngine["status"]>>;
+
+/** Picks the store from the environment: a remote one, a file, or memory only. */
+export function deliveryStoreFromEnv(env: NodeJS.ProcessEnv, defaultFile: string): { store: DeliveryStore; kind: string } {
+  const url = env.WAYBILL_STORE_URL?.trim();
+  const token = env.WAYBILL_STORE_TOKEN?.trim();
+  if (url && token) return { store: new HttpStore(url, token), kind: "remote" };
+  return { store: new FileStore(env.WAYBILL_STORE_FILE?.trim() || defaultFile), kind: "file" };
+}

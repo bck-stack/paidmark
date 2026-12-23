@@ -4,6 +4,8 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { EMBED_SCRIPT_PATH, StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml, waybillButtonScript } from "@waybill/sdk";
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
+import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
+import type { DemoStudio } from "./demo-studio.js";
 import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
@@ -38,6 +40,17 @@ const sigShape = {
   authenticatorDataHex: hex().refine((s) => s.length >= 74 && s.length <= 2048, "must be 37 to 1024 bytes"),
   clientDataJsonBase64: z.string().min(16).max(1400).regex(/^[A-Za-z0-9+/=_-]+$/, "must be base64"),
 };
+
+/** Where the studio's server wants to hear about the invoice: an https address, or the built-in demo studio. */
+const webhookUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .superRefine((s, ctx) => {
+    const problem = s === DEMO_STUDIO ? null : endpointProblem(s);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+  })
+  .optional();
 
 export const schemas = {
   quote: z.object({
@@ -88,9 +101,13 @@ export const schemas = {
       .max(5),
     splits: z.array(z.object({ recipient: address, bps: z.number().int().min(1).max(10_000) })).min(1).max(5).optional(),
     payer: address.nullable().optional(),
+    webhookUrl,
   }),
+  studioSwitch: z.object({ online: z.boolean() }),
+  studioFile: z.coerce.number().int().min(0).max(4),
   fundPrepare: z.object({ payer: address }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
+  sellerSubmitCreate: z.object({ prepareId: z.string().uuid(), ...sigShape, webhookUrl }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
   milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
@@ -142,7 +159,7 @@ export const schemas = {
 };
 
 /** `create_invoice` signed by the seller's own passkey account (`creatorAccount` becomes the on-chain creator). */
-export const prepareCreateSchema = schemas.createInvoice.extend({
+export const prepareCreateSchema = schemas.createInvoice.omit({ webhookUrl: true }).extend({
   creatorAccount: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
 });
 
@@ -234,6 +251,10 @@ export interface AppOptions {
   stateCache?: SwrCache<StateInfo>;
   /** Signed webhook hub; an ephemeral-key hub is created when omitted. */
   webhooks?: WebhookHub;
+  /** Sends invoice events to the studio's server. Without it, `webhookUrl` is refused. */
+  delivery?: DeliveryEngine;
+  /** The demo studio behind `webhookUrl: "demo-studio"`. */
+  demoStudio?: DemoStudio;
   /** Recorded Testnet proof transactions, listed by the discovery endpoints. */
   proofs?: DiscoveryProof[];
   /** Recorded showcase invoices (#1003, the USDC showcase), listed by the discovery endpoints. */
@@ -274,6 +295,15 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       console.warn(`[api] webhook emit failed: ${errorMessage(e)}`);
     }
   };
+  const delivery = opts.delivery;
+  const studio = opts.demoStudio;
+  const wantDelivery = (url: string | undefined): void => {
+    if (url && !delivery) throw new HttpError(409, "this server does not send webhooks", "WebhooksOff");
+  };
+  /** Subscribes the studio's server to a new invoice. The signing secret goes to the creator, once. */
+  const subscribe = async (invoiceId: number, url: string | undefined, fromLedger: number, milestones: number) =>
+    url && delivery ? delivery.subscribe({ invoiceId, url, fromLedger, milestones }) : null;
+
   /**
    * Runs a chain mutation, drops the cached state (even on failure, since a
    * failed call may still have landed a top-up or partial write), then emits
@@ -286,6 +316,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     } finally {
       stateCache.invalidate();
     }
+    delivery?.nudge();
     if (after) {
       try {
         await after(result);
@@ -378,9 +409,13 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/create",
     writes,
     wrap(async (req) => {
-      const input = schemas.createInvoice.parse(req.body);
+      const { webhookUrl: url, ...input } = schemas.createInvoice.parse(req.body);
+      wantDelivery(url);
       return mutate(
-        () => service.createInvoice(input),
+        async () => {
+          const r = await service.createInvoice(input);
+          return { ...r, webhook: await subscribe(r.invoiceId, url, r.tx.ledger, input.milestones.length) };
+        },
         (r) =>
           emit({
             eventType: "invoice.created",
@@ -403,9 +438,14 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/submit-create",
     writes,
     wrap(async (req) => {
-      const b = schemas.sellerSubmit.parse(req.body);
+      const { webhookUrl: url, ...b } = schemas.sellerSubmitCreate.parse(req.body);
+      wantDelivery(url);
       return mutate(
-        () => service.submitCreate(b.prepareId, b),
+        async () => {
+          const r = await service.submitCreate(b.prepareId, b);
+          const milestones = url ? (await service.getInvoice(r.invoiceId)).invoice.milestones.length : 0;
+          return { ...r, webhook: await subscribe(r.invoiceId, url, r.tx.ledger, milestones) };
+        },
         (r) =>
           emit({
             eventType: "invoice.created",
@@ -749,6 +789,60 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req) => {
       const input = schemas.cctpReceive.parse(req.body ?? {});
       return mutate(() => service.cctpReceive(input));
+    }),
+  );
+
+  // What the studio's server has been told about an invoice, and the demo studio's switch.
+  const notifications = (id: number) => {
+    const status = delivery?.status(id) ?? null;
+    return { delivery: status, studio: status?.demo && studio ? studio.status(id) : null };
+  };
+  const demoInvoice = (id: number) => {
+    if (!studio || !delivery?.status(id)?.demo) throw new HttpError(404, `invoice ${id} does not report to the demo studio`, "NoDemoStudio");
+    return studio;
+  };
+  app.get("/api/invoices/:id/notifications", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(notifications(schemas.invoiceId.parse(req.params.id)));
+  });
+  app.post(
+    "/api/invoices/:id/notifications/retry",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      await delivery?.retry(id);
+      return notifications(id);
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/studio",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { online } = schemas.studioSwitch.parse(req.body ?? {});
+      await demoInvoice(id).setOnline(id, online);
+      if (online) await delivery!.retry(id);
+      return notifications(id);
+    }),
+  );
+  app.get("/api/invoices/:id/studio/files/:idx", (req, res) => {
+    const id = schemas.invoiceId.parse(req.params.id);
+    const file = demoInvoice(id).file(id, schemas.studioFile.parse(req.params.idx));
+    if (!file) throw new HttpError(403, "the studio has not been told that this milestone was paid", "FileLocked");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.type("image/svg+xml").send(file);
+  });
+
+  // The books, recomputed from the contract's own storage.
+  const auditCache = new SwrCache(() => service.audit(), {
+    ttlMs: 60_000,
+    onBackgroundError: (e) => console.warn(`[api] audit refresh failed: ${errorMessage(e)}`),
+  });
+  app.get(
+    "/api/audit",
+    wrap(async (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return (await auditCache.get()).value;
     }),
   );
 

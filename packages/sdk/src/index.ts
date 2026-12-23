@@ -17,6 +17,8 @@ export * from "./anchor.js";
 export * from "./embed.js";
 export * from "./rpc-retry.js";
 export * from "./stellar.js";
+export * from "./events.js";
+export * from "./audit.js";
 export { Keypair, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
 export { Asset, Horizon, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 export { Address, SorobanDataBuilder, authorizeEntry, rpc } from "@stellar/stellar-sdk";

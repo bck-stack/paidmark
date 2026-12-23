@@ -122,6 +122,7 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     selfTest: async () => ({ pass: true, passed: 5, total: 5, elapsedMs: 1, xlmSpent: "0", checks: [] }),
     receipt: async () => ({}) as never,
     stats: async () => ({}) as never,
+    audit: async () => ({ ok: true, ledger: 1, escrow: C, invoices: [], tokens: [], checks: 0 }),
     statsCheck: async () => ({}) as never,
     refundUnallocated: async () => ({}) as never,
     anchorInfo: async () => ({}) as never,

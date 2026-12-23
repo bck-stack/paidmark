@@ -17,3 +17,4 @@ export * from "./cctp.js";
 export * from "./anchor.js";
 export * from "./embed.js";
 export type * from "./deployment.js";
+export type * from "./audit.js";

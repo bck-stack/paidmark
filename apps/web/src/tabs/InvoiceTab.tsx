@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@waybill/sdk/browser";
-import { api, withinDemoFundingCap, type AppState, type TxInfo } from "../api";
+import { DEMO_STUDIO, api, withinDemoFundingCap, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { splitVaults } from "../accounts";
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
@@ -29,6 +29,7 @@ interface Created {
   txHash: string;
   /** Per-invoice cancel code, also saved in this browser (`waybill.cancelCodes`); relayer-issued invoices only. */
   cancelCode?: string;
+  webhook?: IssuedWebhook | null;
   quote: FxQuoteJson;
   pay: string;
   currency: string;
@@ -97,6 +98,7 @@ function SingleInvoice({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [webhookUrl, setWebhookUrl] = useState("");
   const [created, setCreated] = useState<Created | null>(null);
   const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null } | null>(null);
 
@@ -184,7 +186,7 @@ function SingleInvoice({
     setError(null);
     setFunded(null);
     try {
-      const r = await api.createInvoice(invoiceBody());
+      const r = await api.createInvoice({ ...invoiceBody(), webhookUrl: webhookUrl.trim() || DEMO_STUDIO });
       setCreated({ ...r, pay, currency, amount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
       onCreated();
     } catch (e) {
@@ -206,8 +208,8 @@ function SingleInvoice({
     try {
       const prep = await api.prepareCreate({ ...invoiceBody(), creatorAccount: wallet.meta.accountAddress });
       const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
-      const r = await api.submitCreate({ prepareId: prep.prepareId, ...sigDataToJson(sig) });
-      setCreated({ invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
+      const r = await api.submitCreate({ prepareId: prep.prepareId, webhookUrl: webhookUrl.trim() || DEMO_STUDIO, ...sigDataToJson(sig) });
+      setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
       onCreated();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -374,6 +376,10 @@ function SingleInvoice({
             />
           </Field>
 
+          <Field label="Tell my server (optional)" hint="A signed message for every step: paid, milestone released, refunded. Left empty, the demo studio's server on the payment page gets them.">
+            <input className={inputClass} type="url" value={webhookUrl} maxLength={500} placeholder="https://your-studio.example/webhooks" onChange={(e) => setWebhookUrl(e.target.value)} data-testid="webhook-url" />
+          </Field>
+
           {overDemoCap && (
             <p className="text-[12px] text-ochre" data-testid="demo-cap-note">
               The demo payer only funds invoices up to 50 EUR (55 USD). Lower the amount, or choose your own passkey as payer and fund it yourself.
@@ -485,6 +491,17 @@ function SingleInvoice({
                         </span>
                       }
                     />
+                    {created.webhook && created.webhook.endpoint !== DEMO_STUDIO && (
+                      <KV
+                        k={`Signing secret for ${created.webhook.endpoint} (shown once)`}
+                        v={
+                          <span className="inline-flex flex-wrap items-center gap-2" data-testid="webhook-secret">
+                            <span className="num break-all font-mono text-[12px]">{created.webhook.signingSecret}</span>
+                            <CopyButton text={created.webhook.signingSecret} />
+                          </span>
+                        }
+                      />
+                    )}
                     {created.cancelCode && (
                       <KV
                         k={plain ? "Cancel code (saved in this browser)" : "cancelCode (localStorage)"}

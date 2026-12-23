@@ -78,7 +78,8 @@ describe("agent and integrator discovery", () => {
     expect(j.api.routes.every((x: { url: string }) => x.url.startsWith("https://waybill-pay.onrender.com/"))).toBe(true);
     expect(j.api.routes.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["/api/state", "/api/invoices", "/api/webhooks/events", "/api/webhooks/verify", "/api/webhooks/test", "/api/passkey/:accountId", "/api/passkey/rotate", "/api/invoices/:id/cancel"]));
     expect(j.webhooks).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Waybill-Signature-256", keyFingerprint: hub.fingerprint });
-    expect(j.webhooks.eventTypes).toHaveLength(7);
+    expect(j.webhooks.eventTypes).toHaveLength(10);
+    expect(j.webhooks.subscribe).toContain("webhookUrl");
     expect(j.telegram).toMatchObject({
       handle: "@waybill_pay_bot",
       url: "https://t.me/waybill_pay_bot",

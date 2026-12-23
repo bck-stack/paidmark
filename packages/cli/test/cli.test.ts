@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { WaybillContractError, bytesEqual, scValToNative, verifyAssertionLocally, type Deployment, type xdr } from "@waybill/sdk";
-import { HELP, cmdAddress, cmdInvoice, cmdQuote, cmdStatus, cmdVerifyPasskey, parseArgs, type Chain } from "../src/commands.js";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cmdVerifyDeployment } from "../src/deployment-check.js";
+import { HELP, cmdAddress, cmdAudit, cmdInvoice, cmdQuote, cmdStatus, cmdVerifyPasskey, parseArgs, type Chain } from "../src/commands.js";
 
 const ESCROW = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const FX = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
@@ -101,7 +106,7 @@ describe("argument parsing", () => {
   });
 
   it("documents every command", () => {
-    for (const c of ["status", "quote", "address", "invoice", "verify-passkey"]) expect(HELP).toContain(c);
+    for (const c of ["status", "quote", "address", "invoice", "verify-passkey", "audit", "verify-deployment"]) expect(HELP).toContain(c);
   });
 });
 
@@ -164,5 +169,46 @@ describe("commands", () => {
     expect(calls.filter((c) => c.endsWith(".verify_assertion"))).toHaveLength(2);
     expect(out.join("\n")).toContain("RP ID waybill.local pinned): true");
     expect(out.join("\n")).toContain("rejected with RpIdMismatch");
+  });
+});
+
+describe("checks that need no key", () => {
+  const books = (balance: string): Chain => ({
+    latestLedger: async () => ({ sequence: 7, protocolVersion: 30 }),
+    async read<T>(_id: string, method: string) {
+      const value: Record<string, unknown> = {
+        list_invoice_ids: ["1001"],
+        get_invoice: { id: "1001", status: "Funded", pay_symbol: "USDC", pay_token: FX, milestones: [{ label: "a", bps: 10000 }], released: [false], splits: [], funded_amount: "50000000", released_amount: "0", refunded_amount: "0" },
+        get_receipts: [],
+        tracked_balance: "50000000",
+        balance,
+      };
+      return { value: value[method] as T, cpuInstructions: 1 };
+    },
+  });
+
+  it("audit passes on matching books and fails when the contract owns less than it owes", async () => {
+    const out: string[] = [];
+    expect(await cmdAudit(books("50000000"), deployment, (l) => out.push(l))).toBe(true);
+    expect(out.at(-1)).toContain("The books add up: 1 invoices");
+    expect(await cmdAudit(books("49999999"), deployment, (l) => out.push(l))).toBe(false);
+    expect(out.join("\n")).toContain("MISMATCH USDC");
+  });
+
+  it("verify-deployment compares ledger, record and local build", async () => {
+    const code = new TextEncoder().encode("wasm");
+    const wasmHash = createHash("sha256").update(code).digest("hex");
+    const d = { network: "testnet", contracts: Object.fromEntries(["fxGuard", "accountFactory", "escrow", "passkeyAccount", "depositBox"].map((k) => [k, { wasmHash }])) } as unknown as Deployment;
+    const server = { getContractWasmByContractId: async () => code, getContractWasmByHash: async () => code };
+    const out: string[] = [];
+    expect(await cmdVerifyDeployment(server, d, {}, (l) => out.push(l))).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), "wasm-"));
+    try {
+      for (const n of ["fx_guard", "account_factory", "escrow", "passkey_account", "deposit_box"]) writeFileSync(join(dir, `waybill_${n}.wasm`), n === "escrow" ? "other" : "wasm");
+      expect(await cmdVerifyDeployment(server, d, { "wasm-dir": dir }, (l) => out.push(l))).toBe(false);
+      expect(out.filter((l) => l.startsWith("MISMATCH"))).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

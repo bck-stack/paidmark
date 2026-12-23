@@ -2,6 +2,7 @@
 import { WaybillStellar, describeContractError } from "@waybill/sdk";
 import {
   HELP,
+  cmdAudit,
   cmdAddress,
   cmdInvoice,
   cmdQuote,
@@ -11,6 +12,7 @@ import {
   loadDeployment,
   parseArgs,
 } from "./commands.js";
+import { cmdVerifyDeployment } from "./deployment-check.js";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -36,6 +38,12 @@ async function main(): Promise<void> {
       return;
     case "verify-passkey":
       await cmdVerifyPasskey(chain, deployment, print);
+      return;
+    case "audit":
+      if (!(await cmdAudit(chain, deployment, print, json))) process.exitCode = 1;
+      return;
+    case "verify-deployment":
+      if (!(await cmdVerifyDeployment(chain.server, deployment, args.flags, print))) process.exitCode = 1;
       return;
     default:
       print(`unknown command: ${args.command}\n`);

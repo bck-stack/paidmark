@@ -3,6 +3,8 @@ import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node
 import { join } from "node:path";
 import { errorMessage, type Deployment } from "@waybill/sdk";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
+import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv } from "./delivery.js";
+import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
 import { LiveService } from "./service.js";
@@ -51,6 +53,26 @@ async function main(): Promise<void> {
   console.log(
     `[api] Signed webhooks: HMAC-SHA256, ${webhooks.hub.keySource} key, fingerprint ${webhooks.hub.fingerprint}`,
   );
+  // Studios are told about their invoices from the ledger's events, also after a restart.
+  const { store, kind } = deliveryStoreFromEnv(process.env, join(REPO_ROOT, ".data", "deliveries.json"));
+  let studioUrl: (id: number) => string = () => "";
+  const delivery = new DeliveryEngine({
+    store,
+    key: await deliveryKey(store, process.env.WAYBILL_WEBHOOK_SECRET?.trim()),
+    readEvents: (from) => service.invoiceEvents(from),
+    demoUrl: (id) => studioUrl(id),
+  });
+  const demoStudio = new DemoStudio(store, (id) => delivery.secretFor(id, DEMO_STUDIO));
+  studioUrl = (await serveDemoStudio(demoStudio)).url;
+  try {
+    const [open] = await Promise.all([delivery.load(), demoStudio.load()]);
+    console.log(`[api] Webhook delivery: ${kind} store, ${open} invoices report to a studio's server`);
+  } catch (e) {
+    console.warn(`[api] webhook deliveries of earlier runs could not be loaded: ${errorMessage(e)}`);
+  }
+  void delivery.tick();
+  setInterval(() => void delivery.tick(), 15_000);
+
   const telegram = telegramConfigFromEnv(process.env);
   for (const w of telegram.warnings) console.warn(`[api] ${w}`);
   const app = createApp(service, {
@@ -60,6 +82,8 @@ async function main(): Promise<void> {
     reporter,
     stateCache,
     webhooks: webhooks.hub,
+    delivery,
+    demoStudio,
     proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
     showcaseInvoices: deployment.invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, expectedStatus: i.expectedStatus, payAsset: i.payAsset })),
   });

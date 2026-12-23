@@ -8,8 +8,11 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { readInvoiceEvents } from "./ledger-events.js";
 import {
   STATS_VERSION,
+  auditEscrow,
+  type AuditReport,
   CCTP_FINALITY,
   CCTP_SOURCE_DOMAINS,
   CCTP_STELLAR_TESTNET,
@@ -2076,6 +2079,17 @@ export class LiveService implements ApiService {
   }
 
   /** One live read-only heartbeat run (0 XLM), kept in memory and listed by `stats()`. */
+  async audit(): Promise<AuditReport> {
+    const report = await auditEscrow(this.chain, this.escrowId());
+    if (!report.ok) console.error(`[api] the escrow's books do not add up at ledger ${report.ledger}`);
+    return report;
+  }
+
+  /** Events of the escrow contract since `startLedger`. */
+  invoiceEvents(startLedger: number) {
+    return readInvoiceEvents(this.chain, this.escrowId(), startLedger);
+  }
+
   async statsCheck(): Promise<HeartbeatRun> {
     const run = await runLiveHeartbeat({
       chain: this.chain,

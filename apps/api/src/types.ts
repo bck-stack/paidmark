@@ -1,4 +1,5 @@
 import type {
+  AuditReport,
   CctpSourceChain,
   CanonicalReceipt,
   HeartbeatRun,
@@ -573,6 +574,8 @@ export interface ApiService {
   selfTest(): Promise<SelfTestResult>;
   receipt(id: number): Promise<ReceiptInfo>;
   stats(): Promise<StatsInfo>;
+  /** Every invoice and token balance of the escrow, recomputed from its own storage. */
+  audit(): Promise<AuditReport>;
   statsCheck(): Promise<HeartbeatRun>;
   /** Arbiter-signed `refund_unallocated_deposit` of a verified, unallocated W... transfer back to its sender. */
   refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult>;

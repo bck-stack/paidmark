@@ -105,8 +105,8 @@ describe("WebhookHub", () => {
     expect(webhookHubFromEnv({}).hub.keySource).toBe("ephemeral");
   });
 
-  it("supports exactly the seven invoice event types", () => {
-    expect(WEBHOOK_EVENT_TYPES).toEqual(["invoice.created", "invoice.requoted", "invoice.funded", "milestone.released", "invoice.completed", "invoice.refunded", "invoice.reconciled"]);
+  it("supports exactly the ten invoice event types", () => {
+    expect(WEBHOOK_EVENT_TYPES).toEqual(["invoice.created", "invoice.requoted", "invoice.funded", "milestone.released", "invoice.completed", "invoice.refunded", "invoice.reconciled", "milestone.delivered", "milestone.disputed", "milestone.dispute_resolved"]);
   });
 });
 
@@ -174,7 +174,7 @@ describe("webhook routes", () => {
     expect(j).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Waybill-Signature-256", keySource: "env", keyFingerprint: hub.fingerprint, maxEvents: 50 });
     expect(j.count).toBe(j.events.length);
     expect(j.events[0].eventType).toBe("invoice.funded");
-    expect(j.eventTypes).toHaveLength(7);
+    expect(j.eventTypes).toHaveLength(10);
   });
 
   it("POST /api/webhooks/verify accepts the exact bytes and rejects a 1-byte tamper or a wrong signature", async () => {

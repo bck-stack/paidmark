@@ -9,7 +9,7 @@
  * `to_muxed_id` in the data map), adding up to the live quote, and passes
  * one of their tx hashes on-chain as the single-use `tx_ref`.
  */
-import { scValToNative, scv, type WaybillStellar, type xdr } from "@waybill/sdk";
+import { readContractEvents, scValToNative, scv, type WaybillStellar, type xdr } from "@waybill/sdk";
 
 export interface ContractEventLike {
   topic: xdr.ScVal[];
@@ -114,18 +114,11 @@ export function owedToPayer(input: {
   return { sentStroops: sent, refundedUpperStroops: refunded, owedStroops: owed > 0n ? owed : 0n };
 }
 
-/** Testnet RPC keeps about 7 days of events; stay inside that window. */
-const EVENT_WINDOW_LEDGERS = 100_000;
-const PAGE = 200;
-const MAX_PAGES = 10;
-
-/** Reads SAC `transfer` events from `from` to `escrow` since `startLedger`. */
+/** Reads SAC `transfer` events from `from` to `escrow` since `startLedger`, as far back as the RPC keeps them. */
 export async function readTransferEvents(
   chain: WaybillStellar,
   q: { token: string; from: string; escrow: string; startLedger: number },
 ): Promise<ContractEventLike[]> {
-  const latest = await chain.server.getLatestLedger();
-  const startLedger = Math.max(q.startLedger, latest.sequence - EVENT_WINDOW_LEDGERS, 1);
   const filters = [
     {
       type: "contract" as const,
@@ -133,14 +126,7 @@ export async function readTransferEvents(
       topics: [[scv.symbol("transfer").toXDR("base64"), scv.address(q.from).toXDR("base64"), scv.address(q.escrow).toXDR("base64"), "*"]],
     },
   ];
-  const events: ContractEventLike[] = [];
-  let page = await chain.server.getEvents({ filters, startLedger, limit: PAGE });
-  for (let i = 0; ; i++) {
-    events.push(...page.events);
-    if (page.events.length < PAGE || i + 1 >= MAX_PAGES) break;
-    page = await chain.server.getEvents({ filters, cursor: page.cursor, limit: PAGE });
-  }
-  return events;
+  return (await readContractEvents(chain.server, { filters, startLedger: q.startLedger })).events;
 }
 
 /** Per-transaction transfers from `from` to the invoice's W... address. */

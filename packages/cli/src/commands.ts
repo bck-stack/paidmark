@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   CURRENCY_SYMBOL,
+  auditEscrow,
   buildWebAuthnSigScVal,
   bytesToHex,
   createSoftwarePasskey,
@@ -109,9 +110,12 @@ Commands:
   address <invoiceId>                     Derive and verify the CAP-84 W... deposit address
   invoice <invoiceId>                     Live invoice, milestones and receipts
   verify-passkey                          New P-256 passkey, W3C assertion, on-chain verify
+  audit                                   Recompute every invoice from its receipts and compare with the escrow's balance (exit 1 on a mismatch)
+  verify-deployment                       Hash the code on the ledger and compare it with this repository (exit 1 on a mismatch)
 
 Flags:
   --deployments <path>                    Path to deployments/testnet.json
+  --wasm-dir <path>                       verify-deployment: also compare with the Wasm files built here
   --json                                  Print raw JSON`;
 
 export async function cmdStatus(chain: Chain, d: Deployment, print: Print, json = false): Promise<void> {
@@ -188,6 +192,22 @@ export async function cmdInvoice(chain: Chain, d: Deployment, invoiceId: string 
     print(`  receipt m${r.milestone_index}: ${fromE7(r.payout_amount, 7)} ${inv.pay_symbol} at ledger ${r.released_ledger}`);
   }
   return inv;
+}
+
+/** Prints the audit of the whole escrow; returns whether the books add up. Needs no key. */
+export async function cmdAudit(chain: Chain, d: Deployment, print: Print, json = false): Promise<boolean> {
+  const r = await auditEscrow(chain, d.contracts.escrow.contractId);
+  if (json) {
+    print(JSON.stringify(r, null, 2));
+    return r.ok;
+  }
+  for (const i of r.invoices) for (const p of i.problems) print(`MISMATCH invoice #${i.id}: ${p}`);
+  for (const t of r.tokens) {
+    print(`${t.symbol.padEnd(5)} owed to invoices ${fromE7(t.held, 7)}  tracked ${fromE7(t.tracked, 7)}  held by the contract ${fromE7(t.balance, 7)}`);
+    for (const p of t.problems) print(`MISMATCH ${t.symbol}: ${p}`);
+  }
+  print(`${r.ok ? "The books add up" : "The books DO NOT add up"}: ${r.invoices.length} invoices, ${r.checks} comparisons at ledger ${r.ledger}`);
+  return r.ok;
 }
 
 export async function cmdVerifyPasskey(

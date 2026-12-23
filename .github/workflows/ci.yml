@@ -27,7 +27,10 @@ jobs:
             | sudo tar -xz -C /usr/local/bin stellar
           stellar --version
       - name: Build Wasm
-        run: stellar contract build
+        run: |
+          rustc --version
+          stellar contract build
+          sha256sum target/wasm32v1-none/release/*.wasm
 
   typescript:
     runs-on: ubuntu-latest

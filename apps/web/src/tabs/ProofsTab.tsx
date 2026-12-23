@@ -1,6 +1,7 @@
 import type { AppState } from "../api";
 import { explorerContract } from "../api";
 import { AddressLink, Badge, Card, CardHeader, RecoveryDownload, TxLink } from "../components/ui";
+import { BooksCheck } from "../components/BooksCheck";
 import { SignedWebhooksCard } from "../components/SignedWebhooksCard";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
@@ -190,6 +191,8 @@ export function ProofsTab({ state }: { state: AppState | null }) {
           </p>
         </div>
       </Card>
+
+      <BooksCheck />
 
       <SignedWebhooksCard refreshKey={state.fetchedAt} />
 

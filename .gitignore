@@ -15,6 +15,7 @@ apps/web/dist/
 
 # Local only notes
 _local_only/
+.data/
 
 # OS and editor files
 .DS_Store

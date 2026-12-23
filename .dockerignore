@@ -5,4 +5,5 @@ target
 .env
 .env.*
 _local_only
+.data
 **/test_snapshots

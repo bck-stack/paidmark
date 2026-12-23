@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
- * Signed invoice webhooks. Every event body is canonical JSON and is signed
+ * Signing of invoice webhooks, and a feed of the latest ones for the proofs
+ * page. `delivery.ts` sends them to a studio's server. Every event body is
+ * canonical JSON and is signed
  * with HMAC-SHA256 over its exact UTF-8 bytes. The signature travels in
  * `X-Waybill-Signature-256: sha256=<hex>`, so a receiver verifies the raw body
  * it got before parsing it. The body carries its own `created` timestamp for
@@ -25,6 +27,9 @@ export const WEBHOOK_EVENT_TYPES = [
   "invoice.completed",
   "invoice.refunded",
   "invoice.reconciled",
+  "milestone.delivered",
+  "milestone.disputed",
+  "milestone.dispute_resolved",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];

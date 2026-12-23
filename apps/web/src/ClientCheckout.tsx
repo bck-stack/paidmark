@@ -17,6 +17,7 @@ import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
 import { ReturnDeposit } from "./components/ReturnDeposit";
+import { StudioServer } from "./components/StudioServer";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
 import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
@@ -434,6 +435,8 @@ export function ClientCheckout({
           )}
           <ErrorNote error={error} />
         </section>
+
+        <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} />
 
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="min-w-0">

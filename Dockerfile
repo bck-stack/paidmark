@@ -21,5 +21,6 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=8788 HOST=0.0.0.0
 COPY --from=build /app /app
 EXPOSE 8788
+RUN mkdir -p .data && chown node .data
 USER node
 CMD ["node", "apps/api/dist/index.js"]

@@ -401,7 +401,7 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     ...over,
   });
   const transferEvents = (from: string, txHashes: string[], muxedId = 1010n) => ({
-    getLatestLedger: async () => ({ sequence: 500 }),
+    getHealth: async () => ({ oldestLedger: 1, latestLedger: 500 }),
     getEvents: async () => ({
       events: txHashes.map((txHash) => ({
         topic: [scv.symbol("transfer"), scv.address(from), scv.address(ESCROW), scv.string("native")],
@@ -409,7 +409,8 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
         txHash,
         ledger: 120,
       })),
-      cursor: "",
+      cursor: String(500n << 32n),
+      latestLedger: 500,
     }),
   });
 
@@ -545,7 +546,7 @@ describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => 
   const t1 = "a1".repeat(32);
   const t2 = "b2".repeat(32);
   const events = (rows: [string, bigint, number][]) => ({
-    getLatestLedger: async () => ({ sequence: 500 }),
+    getHealth: async () => ({ oldestLedger: 1, latestLedger: 500 }),
     getEvents: async () => ({
       events: rows.map(([txHash, amount, ledger]) => ({
         topic: [scv.symbol("transfer"), scv.address(payer), scv.address(ESCROW), scv.string("native")],
@@ -553,7 +554,8 @@ describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => 
         txHash,
         ledger,
       })),
-      cursor: "",
+      cursor: String(500n << 32n),
+      latestLedger: 500,
     }),
   });
   const draft = (over: Record<string, unknown> = {}) => ({

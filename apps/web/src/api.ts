@@ -1,4 +1,5 @@
 import type {
+  AuditReport,
   CanonicalReceipt,
   HeartbeatRun,
   Deployment,
@@ -12,6 +13,8 @@ import type {
   WebAuthnSigDataJson,
 } from "@waybill/sdk/browser";
 import { errorMessage } from "@waybill/sdk/browser";
+
+export type { AuditReport };
 
 export interface TxInfo {
   txHash: string;
@@ -238,6 +241,33 @@ export interface RotatePasskeyResult {
   tx: TxInfo;
 }
 
+/** Where an invoice's events go. The signing secret is shown once, to the creator. */
+export interface IssuedWebhook {
+  endpoint: string;
+  signingSecret: string;
+}
+
+export interface NotifiedEvent {
+  id: string;
+  type: string;
+  ledger: number;
+  txHash: string;
+  attempts: number;
+  lastStatus: number | null;
+  lastError: string | null;
+  nextAttemptAt: string | null;
+  deliveredAt: string | null;
+  stopped: boolean;
+}
+
+export interface Notifications {
+  delivery: { invoiceId: number; endpoint: string; demo: boolean; closed: boolean; events: NotifiedEvent[] } | null;
+  studio: { online: boolean; backAt: string | null; turnedAway: number; received: number; repeats: number; started: boolean; files: number[] } | null;
+}
+
+/** `webhookUrl` of the studio whose server is part of the demo. */
+export const DEMO_STUDIO = "demo-studio";
+
 /** Settlement assets a fresh demo invoice can use. */
 export type PayAsset = "XLM" | "USDC";
 
@@ -258,6 +288,7 @@ export function freshDemoInvoice(pay: PayAsset = "USDC") {
       { label: "Delivery", bps: 5000 },
       { label: "Sign-off", bps: 5000 },
     ],
+    webhookUrl: DEMO_STUDIO,
   } as const;
 }
 
@@ -289,6 +320,7 @@ export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
       { label: "Sign-off", bps: 5000 },
     ],
     payer,
+    webhookUrl: DEMO_STUDIO,
   } as const;
 }
 
@@ -447,7 +479,7 @@ export const api = {
   verifyPasskey: (body: { accountAddress: string; challengeHex32: string } & WebAuthnSigDataJson) =>
     call<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>("POST", "/api/passkey/verify", body),
   createInvoice: async (body: unknown) => {
-    const r = await call<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode?: string }>(
+    const r = await call<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode?: string; webhook?: IssuedWebhook | null }>(
       "POST",
       "/api/invoices/create",
       body,
@@ -456,6 +488,10 @@ export const api = {
     if (r.cancelCode) saveCancelCode(r.invoiceId, r.cancelCode);
     return r;
   },
+  notifications: (id: number) => call<Notifications>("GET", `/api/invoices/${id}/notifications`),
+  notificationsRetry: (id: number) => call<Notifications>("POST", `/api/invoices/${id}/notifications/retry`),
+  studioSwitch: (id: number, online: boolean) => call<Notifications>("POST", `/api/invoices/${id}/studio`, { online }),
+  audit: () => call<AuditReport>("GET", "/api/audit"),
   fundDemo: (id: number) =>
     call<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>(
       "POST",
@@ -488,8 +524,8 @@ export const api = {
     }),
   /** Passkey seller identity: `create_invoice` challenge with the seller's own `C...` account as creator. */
   prepareCreate: (body: Record<string, unknown> & { creatorAccount: string }) => call<SellerPrepareInfo>("POST", "/api/invoices/prepare-create", body),
-  submitCreate: (body: { prepareId: string } & WebAuthnSigDataJson) =>
-    call<{ invoiceId: number; muxedAddress: string; creator: string; txHash: string; tx: TxInfo; quote: FxQuoteJson }>("POST", "/api/invoices/submit-create", body),
+  submitCreate: (body: { prepareId: string; webhookUrl?: string } & WebAuthnSigDataJson) =>
+    call<{ invoiceId: number; muxedAddress: string; creator: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; webhook?: IssuedWebhook | null }>("POST", "/api/invoices/submit-create", body),
   /** `cancel_invoice` challenge for an invoice whose creator is a passkey account. */
   prepareCancel: (id: number) => call<SellerPrepareInfo>("POST", `/api/invoices/${id}/prepare-cancel`),
   submitCancel: (id: number, body: { prepareId: string } & WebAuthnSigDataJson) => call<CancelResult>("POST", `/api/invoices/${id}/submit-cancel`, body),

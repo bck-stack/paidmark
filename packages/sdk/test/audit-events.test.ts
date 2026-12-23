@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { auditEscrow, auditInvoice } from "../src/audit.js";
+import type { InvoiceJson, MilestoneReceiptJson } from "../src/deployment.js";
+import { cursorLedger, readContractEvents } from "../src/events.js";
+
+const at = (ledger: number) => `${(BigInt(ledger) << 32n) - 1n}-4294967295`;
+
+describe("readContractEvents", () => {
+  it("goes on through empty pages until the newest ledger", async () => {
+    const calls: unknown[] = [];
+    // The payment lies 25,000 ledgers after the start: two empty pages come first.
+    const pages = [
+      { events: [], cursor: at(11_001), latestLedger: 26_050 },
+      { events: [], cursor: at(21_001), latestLedger: 26_050 },
+      { events: [{ id: "paid" }], cursor: `${BigInt(26_050) << 32n}-0`, latestLedger: 26_050 },
+    ];
+    const server = { getHealth: async () => ({ oldestLedger: 500, latestLedger: 26_050 }), getEvents: async (q: unknown) => (calls.push(q), pages[calls.length - 1]) } as never;
+    const r = await readContractEvents(server, { filters: [], startLedger: 1_000 });
+    expect(r).toEqual({ events: [{ id: "paid" }], scannedTo: 26_050 });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toMatchObject({ startLedger: 1_000 });
+    expect(calls[2]).toMatchObject({ cursor: at(21_001) });
+  });
+
+  it("starts inside the window that the RPC still keeps", async () => {
+    let start = 0;
+    const server = { getHealth: async () => ({ oldestLedger: 500, latestLedger: 900 }), getEvents: async (q: { startLedger: number }) => ((start = q.startLedger), { events: [], cursor: `${900n << 32n}-0`, latestLedger: 900 }) } as never;
+    await readContractEvents(server, { filters: [], startLedger: 3 });
+    expect(start).toBe(520);
+    expect(cursorLedger("")).toBe(0);
+  });
+});
+
+const invoice = (over: Partial<InvoiceJson> = {}): InvoiceJson =>
+  ({
+    id: "1001",
+    status: "PartiallyReleased",
+    pay_symbol: "USDC",
+    pay_token: "CTOKEN",
+    milestones: [{ label: "a", bps: 3333 }, { label: "b", bps: 6667 }],
+    released: [true, false],
+    splits: [{ recipient: "A", bps: 8000 }, { recipient: "B", bps: 2000 }],
+    funded_amount: "1001",
+    released_amount: "333",
+    refunded_amount: "0",
+    ...over,
+  }) as InvoiceJson;
+const receipt = (i: number, amount: string, parts: [string, string]): MilestoneReceiptJson =>
+  ({ milestone_index: i, payout_amount: amount, payouts: [{ recipient: "A", bps: 8000, amount: parts[0] }, { recipient: "B", bps: 2000, amount: parts[1] }] }) as MilestoneReceiptJson;
+const first = receipt(0, "333", ["266", "67"]);
+const second = receipt(1, "668", ["534", "134"]);
+
+describe("audit", () => {
+  it("accepts correct books, with the last milestone taking the remainder", () => {
+    expect(auditInvoice(invoice(), [first]).result).toMatchObject({ held: "668", problems: [] });
+    const done = invoice({ status: "Completed", released: [true, true], released_amount: "1001" });
+    expect(auditInvoice(done, [first, second]).result).toMatchObject({ held: "0", problems: [] });
+  });
+
+  it.each([
+    ["one stroop too much", invoice({ released_amount: "334" }), [receipt(0, "334", ["267", "67"])], "payout"],
+    ["a share sent elsewhere", invoice(), [{ ...first, payouts: [{ ...first.payouts[0]!, recipient: "X" }, first.payouts[1]!] }], "split differs"],
+    ["a release without a receipt", invoice(), [], "released total"],
+    ["a receipt twice", invoice(), [first, first], "without a matching release"],
+    ["money left in a completed invoice", invoice({ status: "Completed" }), [first], "still held"],
+  ])("finds %s", (_name, inv, receipts, problem) => {
+    expect(auditInvoice(inv, receipts as MilestoneReceiptJson[]).result.problems.join("; ")).toContain(problem);
+  });
+
+  const chain = (tracked: string[], balance = "700") => {
+    let n = 0;
+    const read = async (id: string, method: string) => {
+      if (method === "list_invoice_ids") return { value: ["1001"] };
+      if (method === "get_invoice") return { value: invoice() };
+      if (method === "get_receipts") return { value: [first] };
+      if (method === "tracked_balance") return { value: tracked[Math.min(n++, tracked.length - 1)] };
+      if (id === "CTOKEN" && method === "balance") return { value: balance };
+      throw new Error(method);
+    };
+    return { read, latestLedger: async () => ({ sequence: 9, protocolVersion: 30 }) } as never;
+  };
+  const ESCROW = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+
+  it("compares the sum of all invoices with the contract's balance", async () => {
+    // A valid token address is needed to encode the argument.
+    const good = chain(["668"]);
+    const inv = invoice({ pay_token: ESCROW });
+    const wrap = (c: any) => ({ ...c, read: async (id: string, m: string) => (m === "get_invoice" ? { value: inv } : m === "balance" ? c.read("CTOKEN", m) : c.read(id, m)) }) as never;
+    expect(await auditEscrow(wrap(good), ESCROW)).toMatchObject({ ok: true, ledger: 9, tokens: [{ held: "668", tracked: "668", balance: "700" }] });
+    // A payment between two reads is not an error; a lasting difference is.
+    expect((await auditEscrow(wrap(chain(["1", "668"])), ESCROW)).ok).toBe(true);
+    expect((await auditEscrow(wrap(chain(["667"])), ESCROW)).ok).toBe(false);
+    expect((await auditEscrow(wrap(chain(["668"], "600")), ESCROW)).tokens[0]!.problems[0]).toContain("less than");
+  });
+});
