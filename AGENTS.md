@@ -23,7 +23,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Build | `pnpm build` | SDK, CLI, API, web `dist/`, then `recovery/waybill-refund-exit.html` |
 | E2E | `pnpm test:e2e` | 27/27 pass (built API on an ephemeral port vs live Testnet, read-only, 0 XLM) |
 | Run | `pnpm start` | API and web on `http://127.0.0.1:8788`, offline refund exit at `/recovery` |
-| Live smoke | `pnpm smoke` | 42/42 PASS with the deployer `.env` (it holds the key of `accounts.escrowArbiter`); without `.env` @@CLONE@@ (the 4 arbiter-signed checks SKIP, a 409 `ArbiterNotManaged` / `cancelCode` guard check runs instead). Needs network access to Testnet; starts the API on a free port; tops the demo payer up to >= 500 XLM |
+| Live smoke | `pnpm smoke` | 42/42 PASS with the deployer `.env` (it holds the key of `accounts.escrowArbiter`); without `.env` 39 passed, 0 failed, 4 skipped (the 4 arbiter-signed checks SKIP, a 409 `ArbiterNotManaged` / `cancelCode` guard check runs instead). Needs network access to Testnet; starts the API on a free port; tops the demo payer up to >= 500 XLM |
 | Heartbeat | `pnpm heartbeat` | 15 read-only live runs (0 XLM) appended to `deployments/live-runs.json`, each with a valid SHA-256 fingerprint |
 | Hygiene | `pnpm hygiene` | `hygiene: OK`, including 0 external scripts and 0 CDN URLs in the recovery page |
 | Recovery page | `pnpm build:recovery` | rewrites `recovery/waybill-refund-exit.html`; `node scripts/build-recovery.mjs --check` fails if the committed file is stale |

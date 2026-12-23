@@ -122,7 +122,7 @@ node scripts/create-usdc-showcase.mjs   # create and fund a new USDC showcase in
 node scripts/prove-anchor-sep45.mjs     # sign in to the SDF Test Anchor with a passkey account (SEP-45, SEP-24)
 ```
 
-`pnpm smoke` needs no secrets. In a fresh clone without `.env` the API runs with ephemeral keys, so its arbiter key is not the deployed escrow arbiter. The smoke test detects this, checks that reconcile answers 409 `ArbiterNotManaged` and that a draft cancels only with its `cancelCode`, and reports the 4 arbiter-signed checks as SKIP: @@CLONE@@. With the deployer's `.env` all 42 checks run end to end.
+`pnpm smoke` needs no secrets. In a fresh clone without `.env` the API runs with ephemeral keys, so its arbiter key is not the deployed escrow arbiter. The smoke test detects this, checks that reconcile answers 409 `ArbiterNotManaged` and that a draft cancels only with its `cancelCode`, and reports the 4 arbiter-signed checks as SKIP: 39 passed, 0 failed, 4 skipped. With the deployer's `.env` all 42 checks run end to end.
 
 ## CLI
 
@@ -233,7 +233,7 @@ Upstream errors from RPC or Horizon are returned as readable text with code `Ups
 | Slippage | `waybill-escrow` quotes live FX at funding and rejects drift from the recorded quote beyond `max_slippage_bps` (default 150 bps, up to 1,000 bps at creation); the creator refreshes a drifted draft with `requote_invoice` | A requote needs the creator's signature, so a payer who meets a drifted draft waits for the studio |
 | Direct transfers | Reconciled by the escrow arbiter after it verifies the transfer event; what no invoice holds is returned to its sender; single-use `tx_ref` for both | The arbiter is trusted to verify; RPC keeps events for about 7 days; see `SECURITY.md` |
 | Disputes | 7-day review window; arbiter decides within a 14-day on-chain timeout | No independent arbitration service; a silent arbiter means the payer side wins by default (refund after expiry) |
-| Smoke test | `pnpm smoke` needs no secrets: @@CLONE@@ | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
+| Smoke test | `pnpm smoke` needs no secrets: 39 passed, 0 failed, 4 skipped | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
 | External wallets | `stellar` CLI 30 and `@stellar/stellar-sdk` 17.5 send SAC transfers to `W...` addresses today; the checkout shows a ready-to-copy `stellar contract invoke ... -- transfer --to W...` command, a SEP-0007 URI, and a server-held Testnet wallet that simulates the transfer (XLM only, up to 50 EUR / 55 USD) | Consumer browser wallets and exchanges still need CAP-84 muxed contract support to pay `W...` addresses directly |
 | Biometric passkeys | Real WebAuthn; needs `localhost` or an https domain as relying party | IP-address origins (such as 127.0.0.1) cannot use platform passkeys, so the app offers the instant P-256 key there |
 
