@@ -1,17 +1,22 @@
 //! Test helpers shared by every Waybill contract test suite: a software
 //! P-256 passkey that produces genuine W3C WebAuthn assertions, and a mock
-//! SEP-40 oracle with Reflector's interface, plus a mock RedStone adapter.
+//! SEP-40 oracle with Reflector's interface, plus a mock RedStone adapter
+//! and a mock Chainlink Data Feeds proxy.
 
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use sha2::{Digest, Sha256};
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Bytes, BytesN, Env, String as SorobanString, Symbol, U256,
+    contract, contracterror, contractimpl, contracttype, Bytes, BytesN, Env,
+    String as SorobanString, Symbol, I256, U256,
 };
 use std::format;
 use std::string::String;
 use std::vec::Vec as StdVec;
 
-use crate::{base64url_encode_32, Asset, PriceData, RedStonePriceData, WebAuthnSigData};
+use crate::{
+    base64url_encode_32, Asset, PriceData, RedStonePriceData, Round, WebAuthnSigData,
+    CHAINLINK_EURC_USD,
+};
 
 /// Controls how a test assertion is built, to produce negative cases.
 #[derive(Clone, Debug)]
@@ -234,6 +239,54 @@ impl MockRedStone {
             .instance()
             .get(&RedStoneKey::Price(feed_id))
             .expect("unknown feed")
+    }
+}
+
+#[contracttype]
+enum ChainlinkKey {
+    Round(BytesN<32>),
+}
+
+/// Mock Chainlink Data Feeds proxy: `latest_round(data_id, decimals)` with
+/// the real proxy's error codes for a missing round and for a precision
+/// below the feed's minimum of 8.
+#[contract]
+pub struct MockChainlink;
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum ProxyReadError {
+    NoDataPresent = 50,
+    InvalidDecimals = 51,
+}
+
+#[contractimpl]
+impl MockChainlink {
+    /// Sets the EURC/USD round. `price_e8` has 8 decimals.
+    pub fn set_eurc(env: Env, price_e8: i128, timestamp: u64) {
+        env.storage().instance().set(
+            &ChainlinkKey::Round(BytesN::from_array(&env, &CHAINLINK_EURC_USD)),
+            &Round {
+                answer: I256::from_i128(&env, price_e8),
+                round_id: 113,
+                timestamp,
+            },
+        );
+    }
+
+    pub fn latest_round(
+        env: Env,
+        data_id: BytesN<32>,
+        decimals: u32,
+    ) -> Result<Round, ProxyReadError> {
+        if decimals != 8 {
+            return Err(ProxyReadError::InvalidDecimals);
+        }
+        env.storage()
+            .instance()
+            .get(&ChainlinkKey::Round(data_id))
+            .ok_or(ProxyReadError::NoDataPresent)
     }
 }
 

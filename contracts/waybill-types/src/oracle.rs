@@ -2,9 +2,11 @@
 //! - SEP-40 price feeds, compatible with Reflector (crypto CEX/DEX feed and
 //!   the fiat FX feed),
 //! - the RedStone multi-feed adapter on Soroban, used as an independent
-//!   second source for the XLM and USDC prices.
+//!   second source for the XLM and USDC prices,
+//! - the Chainlink Data Feeds proxy, used as an independent second source
+//!   for the EUR price through its EURC/USD feed.
 
-use soroban_sdk::{contractclient, contracttype, Address, Env, String, Symbol, U256};
+use soroban_sdk::{contractclient, contracttype, Address, BytesN, Env, String, Symbol, I256, U256};
 
 /// SEP-40 asset identifier. Reflector's external CEX and fiat feeds key
 /// assets by ticker using `Other(Symbol)`, for example `Other("XLM")` or
@@ -54,4 +56,36 @@ pub trait RedStoneAdapter {
         env: Env,
         feed_id: String,
     ) -> Result<RedStonePriceData, soroban_sdk::Error>;
+}
+
+/// Precision Waybill asks the Chainlink proxy for. It is the smallest one
+/// the proxy serves for the EURC/USD feed (`get_min_decimals`).
+pub const CHAINLINK_DECIMALS: u32 = 8;
+
+/// Chainlink feed id (`data_id`) of EURC/USD on Stellar, the same on Testnet
+/// and Mainnet. Chainlink publishes no plain EUR/USD feed on Stellar.
+pub const CHAINLINK_EURC_USD: [u8; 32] = [
+    0x01, 0x96, 0x26, 0x15, 0xc3, 0x00, 0x03, 0x32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// Round record of the Chainlink Data Feeds proxy. `timestamp` is Unix
+/// seconds.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Round {
+    pub answer: I256,
+    pub round_id: u64,
+    pub timestamp: u64,
+}
+
+/// The subset of the Chainlink Data Feeds proxy Waybill reads. One proxy
+/// serves every feed, selected by its 32-byte `data_id`.
+#[contractclient(name = "ChainlinkProxyClient")]
+pub trait ChainlinkProxy {
+    fn latest_round(
+        env: Env,
+        data_id: BytesN<32>,
+        decimals: u32,
+    ) -> Result<Round, soroban_sdk::Error>;
 }

@@ -17,6 +17,7 @@ waybill-types = { workspace = true }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 waybill-types = { workspace = true, features = ["testutils"] }
+waybill-deposit-box = { path = "../waybill-deposit-box" }
 waybill-fx-guard = { path = "../waybill-fx-guard" }
 waybill-passkey-account = { path = "../waybill-passkey-account" }
 

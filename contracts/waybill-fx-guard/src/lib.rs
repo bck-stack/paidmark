@@ -1,14 +1,15 @@
-//! `waybill-fx-guard`: dual-oracle FX guard.
+//! `waybill-fx-guard`: FX guard with a second oracle for every price it uses.
 //!
 //! - Crypto prices (`XLM`, `USDC`, ...) come from the Reflector SEP-40
 //!   crypto feed.
 //! - Fiat prices (`EUR`, `GBP`, ...) come from the Reflector fiat FX feed,
 //!   so an EUR invoice is priced at the real EUR/USD rate, not at the price
 //!   of a EUR stablecoin token.
-//! - `XLM` and `USDC` are cross-checked against the RedStone adapter: when
-//!   both prices are fresh and further apart than `max_deviation_bps`, the
-//!   quote fails with `OracleDivergence`. A missing or stale RedStone price
-//!   skips the cross-check, so a second-source outage never blocks payments.
+//! - `XLM` and `USDC` are cross-checked against the RedStone adapter, and
+//!   `EUR` against the Chainlink EURC/USD feed: when both prices are fresh
+//!   and further apart than `max_deviation_bps`, the quote fails with
+//!   `OracleDivergence`. A missing or stale second price skips the
+//!   cross-check, so a second-source outage never blocks payments.
 //!
 //! Every price is normalized to 7-decimal USD, must lie inside
 //! `[now - staleness, now + 60 s]`, USDC and USDT must stay inside the depeg
@@ -16,13 +17,15 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol,
+    contract, contractevent, contractimpl, contracttype, symbol_short, Address, BytesN, Env,
+    String, Symbol,
 };
 use waybill_types::{
     check_price_timestamp, checked_div, checked_mul, checked_sub, compute_pay_amount, fx_rate_e7,
     is_future_skewed, is_peg_healthy, is_stale, normalize_price_e7, usd_value_e7, within_slippage,
-    Asset, FxHealth, FxPrice, FxQuote, RedStoneAdapterClient, Sep40OracleClient, WaybillError,
-    BPS_DENOM, REDSTONE_DECIMALS,
+    Asset, ChainlinkProxyClient, FxHealth, FxPrice, FxQuote, RedStoneAdapterClient,
+    Sep40OracleClient, WaybillError, BPS_DENOM, CHAINLINK_DECIMALS, CHAINLINK_EURC_USD,
+    REDSTONE_DECIMALS,
 };
 
 #[cfg(test)]
@@ -45,6 +48,8 @@ pub struct FxConfig {
     pub fiat_oracle: Address,
     /// RedStone multi-feed adapter, the second source for XLM and USDC.
     pub secondary_oracle: Address,
+    /// Chainlink Data Feeds proxy, the second source for EUR.
+    pub eur_secondary_oracle: Address,
     pub max_staleness_secs: u64,
     pub fiat_max_staleness_secs: u64,
     pub secondary_max_staleness_secs: u64,
@@ -64,6 +69,7 @@ pub struct FxConfigUpdated {
     pub crypto_oracle: Address,
     pub fiat_oracle: Address,
     pub secondary_oracle: Address,
+    pub eur_secondary_oracle: Address,
     pub max_staleness_secs: u64,
     pub depeg_tolerance_bps: u32,
     pub max_deviation_bps: u32,
@@ -116,8 +122,8 @@ fn is_fiat_symbol(symbol: &Symbol) -> bool {
     .contains(symbol)
 }
 
-/// RedStone feed id for the symbols Waybill cross-checks.
-fn secondary_feed(env: &Env, symbol: &Symbol) -> Option<String> {
+/// RedStone feed id for the symbols it cross-checks.
+fn redstone_feed(env: &Env, symbol: &Symbol) -> Option<String> {
     if *symbol == symbol_short!("XLM") {
         Some(String::from_str(env, "XLM"))
     } else if *symbol == symbol_short!("USDC") {
@@ -162,11 +168,42 @@ fn read_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, Way
     })
 }
 
-/// RedStone price for `symbol`, or `None` when the symbol has no second
-/// source or the adapter has no usable price. RedStone prices are 8-decimal
-/// `U256` values with millisecond timestamps.
+/// Second price for `symbol`, or `None` when the symbol has no second source
+/// or that source has no usable price: Chainlink for `EUR`, RedStone for
+/// `XLM` and `USDC`.
 fn read_secondary(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Option<FxPrice> {
-    let feed = secondary_feed(env, symbol)?;
+    if *symbol == symbol_short!("EUR") {
+        read_chainlink_eur(env, cfg)
+    } else {
+        read_redstone(env, cfg, symbol)
+    }
+}
+
+/// Chainlink EURC/USD as the second EUR price. EURC is redeemable one to one
+/// for euros, so it tracks EUR/USD from a separate market and a separate
+/// oracle network. If EURC itself lost its peg, the guard would refuse EUR
+/// quotes until the two prices agree again.
+fn read_chainlink_eur(env: &Env, cfg: &FxConfig) -> Option<FxPrice> {
+    let round = match ChainlinkProxyClient::new(env, &cfg.eur_secondary_oracle).try_latest_round(
+        &BytesN::from_array(env, &CHAINLINK_EURC_USD),
+        &CHAINLINK_DECIMALS,
+    ) {
+        Ok(Ok(r)) => r,
+        _ => return None,
+    };
+    let raw = round.answer.to_i128()?;
+    Some(FxPrice {
+        symbol: symbol_short!("EUR"),
+        usd_e7: normalize_price_e7(raw, CHAINLINK_DECIMALS).ok()?,
+        raw_price: raw,
+        decimals: CHAINLINK_DECIMALS,
+        timestamp: round.timestamp,
+    })
+}
+
+/// RedStone prices are 8-decimal `U256` values with millisecond timestamps.
+fn read_redstone(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Option<FxPrice> {
+    let feed = redstone_feed(env, symbol)?;
     let data = match RedStoneAdapterClient::new(env, &cfg.secondary_oracle)
         .try_read_price_data_for_feed(&feed)
     {
@@ -205,7 +242,7 @@ fn deviation_bps(primary: i128, secondary: i128) -> Result<u32, WaybillError> {
     Ok(u32::try_from(bps).unwrap_or(u32::MAX))
 }
 
-/// Fails with `OracleDivergence` when a fresh RedStone price is further than
+/// Fails with `OracleDivergence` when a fresh second price is further than
 /// `max_deviation_bps` from the (already fresh) Reflector price.
 fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<(), WaybillError> {
     if let Some(secondary) = read_secondary(env, cfg, &primary.symbol) {
@@ -219,8 +256,8 @@ fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<(), Waybi
 }
 
 /// Reads one price and applies the timestamp window (stale or more than
-/// `MAX_FUTURE_SKEW_SECS` in the future), the depeg guard and the RedStone
-/// cross-check.
+/// `MAX_FUTURE_SKEW_SECS` in the future), the depeg guard and the
+/// second-source cross-check.
 fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, WaybillError> {
     let price = read_price(env, cfg, symbol)?;
     check_price_timestamp(
@@ -237,7 +274,7 @@ fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, 
 
 #[contractimpl]
 impl FxGuard {
-    /// Stores the admin, the three oracle addresses and the guard
+    /// Stores the admin, the four oracle addresses and the guard
     /// parameters (all windows in seconds, at most 24 hours).
     #[allow(clippy::too_many_arguments)]
     pub fn __constructor(
@@ -246,6 +283,7 @@ impl FxGuard {
         crypto_oracle: Address,
         fiat_oracle: Address,
         secondary_oracle: Address,
+        eur_secondary_oracle: Address,
         max_staleness_secs: u64,
         fiat_max_staleness_secs: u64,
         secondary_max_staleness_secs: u64,
@@ -260,6 +298,7 @@ impl FxGuard {
             crypto_oracle,
             fiat_oracle,
             secondary_oracle,
+            eur_secondary_oracle,
             max_staleness_secs,
             fiat_max_staleness_secs,
             secondary_max_staleness_secs,
@@ -278,6 +317,7 @@ impl FxGuard {
         crypto_oracle: Address,
         fiat_oracle: Address,
         secondary_oracle: Address,
+        eur_secondary_oracle: Address,
         max_staleness_secs: u64,
         fiat_max_staleness_secs: u64,
         secondary_max_staleness_secs: u64,
@@ -291,6 +331,7 @@ impl FxGuard {
             crypto_oracle,
             fiat_oracle,
             secondary_oracle,
+            eur_secondary_oracle,
             max_staleness_secs,
             fiat_max_staleness_secs,
             secondary_max_staleness_secs,
@@ -304,6 +345,7 @@ impl FxGuard {
             crypto_oracle: cfg.crypto_oracle.clone(),
             fiat_oracle: cfg.fiat_oracle.clone(),
             secondary_oracle: cfg.secondary_oracle.clone(),
+            eur_secondary_oracle: cfg.eur_secondary_oracle.clone(),
             max_staleness_secs,
             depeg_tolerance_bps,
             max_deviation_bps,
@@ -317,15 +359,16 @@ impl FxGuard {
     }
 
     /// Guarded USD price (7 decimals): Reflector fiat feed for fiat tickers,
-    /// Reflector crypto feed otherwise, RedStone cross-checked for XLM and
-    /// USDC.
+    /// Reflector crypto feed otherwise, cross-checked against RedStone (XLM
+    /// and USDC) or Chainlink (EUR).
     pub fn get_usd_price(env: Env, symbol: Symbol) -> Result<FxPrice, WaybillError> {
         let cfg = load_config(&env)?;
         guarded_price(&env, &cfg, &symbol)
     }
 
-    /// RedStone price of `symbol` (7 decimals), or `None` when the adapter
-    /// has no price or the symbol has no second source. Unguarded.
+    /// Second price of `symbol` (7 decimals): Chainlink for EUR, RedStone for
+    /// XLM and USDC. `None` when that source has no price or the symbol has
+    /// no second source. Unguarded.
     pub fn get_secondary_price(env: Env, symbol: Symbol) -> Result<Option<FxPrice>, WaybillError> {
         let cfg = load_config(&env)?;
         Ok(read_secondary(&env, &cfg, &symbol))
@@ -366,8 +409,8 @@ impl FxGuard {
         })
     }
 
-    /// Live Reflector XLM, USDC and fiat EUR prices, the RedStone XLM and
-    /// USDC cross-check and the guard status in one read call. Reports
+    /// Live Reflector XLM, USDC and fiat EUR prices, the RedStone and
+    /// Chainlink cross-checks and the guard status in one read call. Reports
     /// staleness, depeg and divergence as flags instead of failing.
     pub fn health(env: Env) -> Result<FxHealth, WaybillError> {
         let cfg = load_config(&env)?;
@@ -384,6 +427,7 @@ impl FxGuard {
 
         let s_xlm = read_secondary(&env, &cfg, &symbol_short!("XLM"));
         let s_usdc = read_secondary(&env, &cfg, &symbol_short!("USDC"));
+        let s_eur = read_secondary(&env, &cfg, &symbol_short!("EUR"));
         let fresh = |p: &Option<FxPrice>| {
             p.as_ref()
                 .is_some_and(|p| secondary_is_fresh(&env, &cfg, p))
@@ -397,8 +441,10 @@ impl FxGuard {
         };
         let xlm_dev = dev(&xlm, &s_xlm)?;
         let usdc_dev = dev(&usdc, &s_usdc)?;
+        let eur_dev = dev(&eur, &s_eur)?;
         let diverged = (fresh(&s_xlm) && xlm_dev > cfg.max_deviation_bps)
-            || (fresh(&s_usdc) && usdc_dev > cfg.max_deviation_bps);
+            || (fresh(&s_usdc) && usdc_dev > cfg.max_deviation_bps)
+            || (fresh(&s_eur) && eur_dev > cfg.max_deviation_bps);
         let secondary_timestamp = match (&s_xlm, &s_usdc) {
             (Some(a), Some(b)) => a.timestamp.min(b.timestamp),
             (Some(a), None) | (None, Some(a)) => a.timestamp,
@@ -422,8 +468,12 @@ impl FxGuard {
             secondary_timestamp,
             secondary_fresh,
             secondary_max_staleness_secs: cfg.secondary_max_staleness_secs,
+            secondary_eur_usd_e7: s_eur.as_ref().map(|p| p.usd_e7).unwrap_or(0),
+            secondary_eur_timestamp: s_eur.as_ref().map(|p| p.timestamp).unwrap_or(0),
+            secondary_eur_fresh: fresh(&s_eur),
             xlm_deviation_bps: xlm_dev,
             usdc_deviation_bps: usdc_dev,
+            eur_deviation_bps: eur_dev,
             max_deviation_bps: cfg.max_deviation_bps,
             diverged,
         })

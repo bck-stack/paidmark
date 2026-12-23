@@ -5,6 +5,7 @@ members = [
     "contracts/waybill-fx-guard",
     "contracts/waybill-passkey-account",
     "contracts/waybill-account-factory",
+    "contracts/waybill-deposit-box",
     "contracts/waybill-escrow",
 ]
 

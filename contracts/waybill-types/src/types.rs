@@ -108,8 +108,10 @@ pub struct FxQuote {
 /// - `eur_usd_e7`: real EUR/USD from the Reflector fiat FX feed.
 /// - `secondary_*`: the RedStone cross-check for XLM and USDC (0 when the
 ///   adapter has no price); `*_deviation_bps` is the gap to Reflector in
-///   basis points of the Reflector price, and `diverged` is true when a
-///   fresh RedStone price is further away than `max_deviation_bps`.
+///   basis points of the Reflector price.
+/// - `secondary_eur_*`: the Chainlink EURC/USD cross-check for EUR.
+/// - `diverged` is true when a fresh second price is further away than
+///   `max_deviation_bps`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FxHealth {
@@ -130,8 +132,12 @@ pub struct FxHealth {
     pub secondary_timestamp: u64,
     pub secondary_fresh: bool,
     pub secondary_max_staleness_secs: u64,
+    pub secondary_eur_usd_e7: i128,
+    pub secondary_eur_timestamp: u64,
+    pub secondary_eur_fresh: bool,
     pub xlm_deviation_bps: u32,
     pub usdc_deviation_bps: u32,
+    pub eur_deviation_bps: u32,
     pub max_deviation_bps: u32,
     pub diverged: bool,
 }

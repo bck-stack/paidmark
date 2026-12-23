@@ -5,7 +5,8 @@
 //! - the W3C WebAuthn (ES256 / P-256) assertion verifier built on the native
 //!   `secp256r1_verify` host function, with optional RP ID hash pinning,
 //! - the SEP-40 oracle trait used to read Reflector prices (crypto and fiat
-//!   FX feeds) and the RedStone adapter interface for the second source,
+//!   FX feeds) and the RedStone and Chainlink interfaces for the second
+//!   sources,
 //! - checked `i128` FX math, split and milestone validation,
 //! - the cross-contract client for `waybill-fx-guard`.
 #![no_std]
@@ -30,8 +31,8 @@ mod test;
 pub use error::WaybillError;
 pub use fx::*;
 pub use oracle::{
-    Asset, PriceData, RedStoneAdapterClient, RedStonePriceData, Sep40OracleClient,
-    REDSTONE_DECIMALS,
+    Asset, ChainlinkProxyClient, PriceData, RedStoneAdapterClient, RedStonePriceData, Round,
+    Sep40OracleClient, CHAINLINK_DECIMALS, CHAINLINK_EURC_USD, REDSTONE_DECIMALS,
 };
 pub use types::*;
 pub use validate::{validate_milestones, validate_splits};

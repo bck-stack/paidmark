@@ -6,15 +6,21 @@
 //! `W... = (escrow contract, invoice id)`. Payments to that address carry the
 //! invoice id in the address itself, so no memo is ever needed.
 //!
+//! An invoice can also be paid with a plain token transfer to its deposit
+//! box: an address derived per invoice and payer (`deposit_box`). The address
+//! itself commits to both, so anyone can lock the money into the invoice
+//! (`fund_from_box`) and it can only ever go to that invoice or back to that
+//! payer (`refund_box`). No trusted party is involved.
+//!
 //! Storage rule: the host rejects `MuxedAddress` as a storage key, so the
 //! invoice id is extracted with `MuxedAddress::id()` and every key uses the
 //! plain `u64` id.
 //!
 //! Roles: `admin` registers settlement tokens and rotates the arbiter.
 //! `arbiter` is the trusted reconciler and dispute resolver: it is the only
-//! party that can lock a plain SAC transfer into an invoice
-//! (`reconcile_direct_muxed_deposit`, after checking the transfer event off
-//! chain) and the only party that can settle a disputed milestone
+//! party that can lock a plain SAC transfer to the shared `W...` address
+//! into an invoice (`reconcile_direct_muxed_deposit`, after checking the
+//! transfer event off chain) and the only party that can settle a disputed milestone
 //! (`resolve_dispute`). It can never send escrow anywhere except to the
 //! invoice's own split recipients or leave it for the payer's refund.
 //! It can also return a deposit that never became part of any invoice
@@ -32,8 +38,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, token, Address, BytesN, Env, MuxedAddress,
-    String, Symbol, Vec,
+    contract, contractclient, contractevent, contractimpl, contracttype, token, xdr::ToXdr,
+    Address, Bytes, BytesN, ContractExecutable, Env, MuxedAddress, String, Symbol, Vec,
 };
 use waybill_types::{
     bps_share, checked_add, checked_sub, usd_value_e7, validate_milestones, validate_splits,
@@ -81,6 +87,7 @@ pub enum FundingMethod {
     None,
     MuxedDeposit,
     DirectReconcile,
+    DepositBox,
 }
 
 #[contracttype]
@@ -172,6 +179,15 @@ pub struct EscrowConfig {
     pub fx_guard: Address,
     /// Trusted reconciler and dispute resolver.
     pub arbiter: Address,
+    /// Wasm of `waybill-deposit-box`. Fixed at deployment: nobody can change
+    /// what gets deployed at an address that already holds a payer's money.
+    pub deposit_box_wasm: BytesN<32>,
+}
+
+/// The entry point of `waybill-deposit-box` the escrow calls.
+#[contractclient(name = "DepositBoxClient")]
+pub trait DepositBoxInterface {
+    fn pay(env: Env, token: Address, to: MuxedAddress, amount: i128);
 }
 
 #[contracttype]
@@ -227,6 +243,29 @@ pub struct InvoiceDirectDepositReconciled {
     pub amount: i128,
     pub locked_pay_usd_e7: i128,
     pub tx_ref: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositBoxFunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub deposit_box: Address,
+    pub amount: i128,
+    pub locked_pay_usd_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositBoxRefunded {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub payer: Address,
+    pub token: Address,
+    pub amount: i128,
 }
 
 #[contractevent]
@@ -399,6 +438,62 @@ fn slippage_floor(amount: i128, max_slippage_bps: u32) -> Result<i128, WaybillEr
         .checked_sub(max_slippage_bps)
         .ok_or(WaybillError::MathOverflow)?;
     bps_share(amount, keep)
+}
+
+/// How much of a plain transfer of `available` to lock into `invoice`.
+///
+/// A payer who sent exactly the quote they were shown can fall a few stroops
+/// short of the live quote after an FX tick. Such a deposit is still locked
+/// when it is at least the slippage floor of both the live and the creation
+/// quote. A deposit of at least `live` locks up to `max(live, quoted)`; the
+/// rest is not locked and stays refundable.
+fn direct_lock_amount(
+    invoice: &Invoice,
+    live: &FxQuote,
+    available: i128,
+) -> Result<i128, WaybillError> {
+    let floor = slippage_floor(live.pay_amount_stroops, invoice.max_slippage_bps)?.max(
+        slippage_floor(invoice.quoted_pay_amount_stroops, invoice.max_slippage_bps)?,
+    );
+    if available <= 0 || available < floor {
+        return Err(WaybillError::AmountTooLow);
+    }
+    let target = live
+        .pay_amount_stroops
+        .max(invoice.quoted_pay_amount_stroops);
+    Ok(available.min(target))
+}
+
+/// `sha256(invoice id as 8 big-endian bytes || XDR of the payer ScVal)`.
+fn deposit_box_salt(env: &Env, invoice_id: u64, payer: &Address) -> BytesN<32> {
+    let mut preimage = Bytes::from_array(env, &invoice_id.to_be_bytes());
+    preimage.append(&payer.to_xdr(env));
+    env.crypto().sha256(&preimage).to_bytes()
+}
+
+fn deposit_box_address(env: &Env, invoice_id: u64, payer: &Address) -> Address {
+    env.deployer()
+        .with_current_contract(deposit_box_salt(env, invoice_id, payer))
+        .deployed_address()
+}
+
+/// Client of the deposit box, deploying the box first if this is the first
+/// time its money moves.
+fn open_deposit_box<'a>(
+    env: &Env,
+    invoice_id: u64,
+    payer: &Address,
+) -> Result<DepositBoxClient<'a>, WaybillError> {
+    let address = deposit_box_address(env, invoice_id, payer);
+    if !address.exists() {
+        env.deployer()
+            .with_current_contract(deposit_box_salt(env, invoice_id, payer))
+            .deploy_contract(
+                ContractExecutable::Wasm(load_config(env)?.deposit_box_wasm),
+                (env.current_contract_address(),),
+            );
+    }
+    Ok(DepositBoxClient::new(env, &address))
 }
 
 fn delivered_at(env: &Env, invoice_id: u64, index: u32) -> Option<u64> {
@@ -709,6 +804,7 @@ impl Escrow {
         admin: Address,
         fx_guard: Address,
         arbiter: Address,
+        deposit_box_wasm: BytesN<32>,
     ) -> Result<(), WaybillError> {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(WaybillError::AlreadyInitialized);
@@ -719,6 +815,7 @@ impl Escrow {
                 admin,
                 fx_guard,
                 arbiter,
+                deposit_box_wasm,
             },
         );
         save_stats(&env, &load_stats(&env));
@@ -909,14 +1006,9 @@ impl Escrow {
     /// transaction's 32-byte hash as `tx_ref`. Each `tx_ref` can be
     /// reconciled once (`TxAlreadyReconciled`).
     ///
-    /// Slippage tolerance: a payer who sent exactly the quote they were
-    /// shown can fall a few stroops short of the live quote after an FX
-    /// tick. Such a deposit is still locked when it is at least
-    /// `live * (10_000 - max_slippage_bps) / 10_000` and at least the same
-    /// share of the creation quote; it then locks `unallocated.min(live)`.
-    /// A deposit of at least `live` locks `unallocated.min(target)` with
-    /// `target = max(live, quoted)`, and any excess stays unallocated for
-    /// `refund_unallocated_deposit`.
+    /// The locked amount follows `direct_lock_amount`; any excess stays
+    /// unallocated for `refund_unallocated_deposit`. `fund_from_box` does the
+    /// same job without a trusted party.
     pub fn reconcile_direct_muxed_deposit(
         env: Env,
         invoice_id: u64,
@@ -932,20 +1024,7 @@ impl Escrow {
         let mut invoice = load_invoice(&env, invoice_id)?;
         let live = prepare_funding(&env, &mut invoice, &payer)?;
         let unallocated = unallocated_balance(&env, &invoice.pay_token)?;
-        let floor = slippage_floor(live.pay_amount_stroops, invoice.max_slippage_bps)?.max(
-            slippage_floor(invoice.quoted_pay_amount_stroops, invoice.max_slippage_bps)?,
-        );
-        if unallocated <= 0 || unallocated < floor {
-            return Err(WaybillError::AmountTooLow);
-        }
-        let target = live
-            .pay_amount_stroops
-            .max(invoice.quoted_pay_amount_stroops);
-        let lock = if unallocated >= live.pay_amount_stroops {
-            unallocated.min(target)
-        } else {
-            unallocated.min(live.pay_amount_stroops)
-        };
+        let lock = direct_lock_amount(&invoice, &live, unallocated)?;
         lock_funding(
             &env,
             &mut invoice,
@@ -964,6 +1043,97 @@ impl Escrow {
         }
         .publish(&env);
         Ok(invoice)
+    }
+
+    /// The deposit address of `invoice_id` for `payer`. A plain transfer of
+    /// the settlement token to it, from any wallet, pays this invoice on
+    /// behalf of `payer`: the address is derived from both, so no memo, no
+    /// muxed id and no trusted reconciler is needed. The address can receive
+    /// tokens before anything is deployed there.
+    ///
+    /// Fails for an unknown invoice and for a payer the invoice is not bound
+    /// to, so nobody is shown an address that could not fund it.
+    pub fn deposit_box(env: Env, invoice_id: u64, payer: Address) -> Result<Address, WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        match &invoice.payer {
+            Some(bound) if *bound != payer => Err(WaybillError::Unauthorized),
+            _ => Ok(deposit_box_address(&env, invoice_id, &payer)),
+        }
+    }
+
+    /// Permissionless: locks what `payer`'s deposit box for this invoice
+    /// holds into the invoice, with the same state, expiry, payer binding,
+    /// oracle and slippage checks as every other payment.
+    ///
+    /// Nobody can redirect the money by calling this: the box is derived
+    /// from the invoice and the payer, so its balance can only fund that
+    /// invoice, and every refund of the invoice goes to that payer. The
+    /// amount follows `direct_lock_amount`; any excess stays in the box and
+    /// `refund_box` returns it.
+    pub fn fund_from_box(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+    ) -> Result<Invoice, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        let live = prepare_funding(&env, &mut invoice, &payer)?;
+        let deposit_box = deposit_box_address(&env, invoice_id, &payer);
+        let held = token::Client::new(&env, &invoice.pay_token).balance(&deposit_box);
+        let lock = direct_lock_amount(&invoice, &live, held)?;
+        open_deposit_box(&env, invoice_id, &payer)?.pay(
+            &invoice.pay_token,
+            MuxedAddress::from(env.current_contract_address()),
+            &lock,
+        );
+        lock_funding(&env, &mut invoice, lock, &live, FundingMethod::DepositBox)?;
+        DepositBoxFunded {
+            invoice_id,
+            payer,
+            deposit_box,
+            amount: lock,
+            locked_pay_usd_e7: invoice.locked_pay_usd_e7,
+        }
+        .publish(&env);
+        Ok(invoice)
+    }
+
+    /// Returns everything `payer`'s deposit box holds of `token` to `payer`.
+    ///
+    /// Permissionless when the money cannot fund the invoice any more: the
+    /// invoice is no longer a payable `Draft`, or `token` is not its
+    /// settlement token. While the invoice is still payable only `payer` can
+    /// take the money back, so nobody can stop a payment that is under way.
+    pub fn refund_box(
+        env: Env,
+        invoice_id: u64,
+        payer: Address,
+        token: Address,
+    ) -> Result<i128, WaybillError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let payable = invoice.status == InvoiceStatus::Draft
+            && env.ledger().timestamp() <= invoice.expiry_ts
+            && token == invoice.pay_token;
+        if payable {
+            payer.require_auth();
+        }
+        let deposit_box = deposit_box_address(&env, invoice_id, &payer);
+        let amount = token::Client::new(&env, &token).balance(&deposit_box);
+        if amount <= 0 {
+            return Err(WaybillError::AmountTooLow);
+        }
+        open_deposit_box(&env, invoice_id, &payer)?.pay(
+            &token,
+            MuxedAddress::from(&payer),
+            &amount,
+        );
+        DepositBoxRefunded {
+            invoice_id,
+            payer,
+            token,
+            amount,
+        }
+        .publish(&env);
+        Ok(amount)
     }
 
     /// Arbiter-only: returns a deposit that is not part of any invoice to the

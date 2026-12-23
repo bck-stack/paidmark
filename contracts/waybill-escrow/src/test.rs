@@ -12,11 +12,12 @@ use soroban_sdk::{
     },
     Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, String, Symbol, TryFromVal, Val, Vec,
 };
+use waybill_deposit_box::DepositBox;
 use waybill_fx_guard::FxGuard;
 use waybill_passkey_account::{PasskeyAccount, PasskeyAccountClient};
 use waybill_types::test_support::{
-    price14, price8, MockRedStone, MockRedStoneClient, MockReflector, MockReflectorClient,
-    SoftPasskey,
+    price14, price8, MockChainlink, MockChainlinkClient, MockRedStone, MockRedStoneClient,
+    MockReflector, MockReflectorClient, SoftPasskey,
 };
 use waybill_types::{MilestoneSpec, SplitRule, WaybillError};
 
@@ -63,6 +64,8 @@ impl T {
         let redstone = MockRedStoneClient::new(&env, &redstone_id);
         redstone.set_price(&String::from_str(&env, "XLM"), &price8(3_000), &NOW);
         redstone.set_price(&String::from_str(&env, "USDC"), &price8(9_997), &NOW);
+        let chainlink_id = env.register(MockChainlink, ());
+        MockChainlinkClient::new(&env, &chainlink_id).set_eurc(&(price8(10_710) as i128), &NOW);
         let admin = Address::generate(&env);
         let arbiter = Address::generate(&env);
         let guard = env.register(
@@ -72,6 +75,7 @@ impl T {
                 oracle_id,
                 fiat_id,
                 redstone_id,
+                chainlink_id,
                 900u64,
                 3_600u64,
                 86_400u64,
@@ -79,7 +83,8 @@ impl T {
                 200u32,
             ),
         );
-        let escrow_id = env.register(Escrow, (admin.clone(), guard, arbiter.clone()));
+        let box_wasm = env.upload(DepositBox);
+        let escrow_id = env.register(Escrow, (admin.clone(), guard, arbiter.clone(), box_wasm));
         let escrow = EscrowClient::new(&env, &escrow_id);
         let xlm = env
             .register_stellar_asset_contract_v2(Address::generate(&env))
@@ -1733,4 +1738,261 @@ fn escrow_propagates_oracle_divergence() {
         ),
         Err(Ok(WaybillError::OracleDivergence))
     );
+}
+
+/* ------------------- deposit box: no trusted reconciler ------------------- */
+
+impl T {
+    /// Plain SAC transfer from `from` to `payer`'s deposit box of invoice `id`.
+    fn send_to_box(&self, from: &Address, id: u64, payer: &Address, amount: i128) -> Address {
+        let b = self.escrow.deposit_box(&id, payer);
+        TokenClient::new(&self.env, &self.xlm).transfer(from, &b, &amount);
+        b
+    }
+}
+
+#[test]
+fn a_plain_transfer_to_the_deposit_box_funds_the_invoice_with_no_authorization() {
+    let t = T::new();
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    let deposit_box = t.send_to_box(&t.payer, id, &t.payer, amount);
+    // The money sits at an address where nothing is deployed yet.
+    assert!(!deposit_box.exists());
+    assert_eq!(t.bal(&deposit_box), amount);
+
+    t.env.set_auths(&[]);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(t.env.auths().len(), 0);
+    assert!(deposit_box.exists());
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funding_method, FundingMethod::DepositBox);
+    assert_eq!(inv.payer, Some(t.payer.clone()));
+    assert_eq!(inv.funded_amount, amount);
+    assert_eq!(t.bal(&deposit_box), 0);
+    assert_eq!(t.bal(&t.escrow.address), amount);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    assert_eq!(t.escrow.get_stats().direct_reconciliations, 0);
+
+    // From here it behaves like any funded invoice.
+    t.env.mock_all_auths();
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn deposit_box_is_unique_per_invoice_and_payer() {
+    let t = T::new();
+    let a = t.create(None);
+    let b = t.create(None);
+    let other = Address::generate(&t.env);
+    let boxes = [
+        t.escrow.deposit_box(&a, &t.payer),
+        t.escrow.deposit_box(&b, &t.payer),
+        t.escrow.deposit_box(&a, &other),
+        t.escrow.deposit_box(&b, &other),
+    ];
+    for i in 0..boxes.len() {
+        for j in 0..i {
+            assert_ne!(boxes[i], boxes[j]);
+        }
+    }
+    assert_eq!(t.escrow.deposit_box(&a, &t.payer), boxes[0]);
+    // No address is shown for a payment that could never fund anything.
+    assert_eq!(
+        t.escrow.try_deposit_box(&4242, &t.payer),
+        Err(Ok(WaybillError::InvoiceNotFound))
+    );
+    let bound = t.create(Some(t.payer.clone()));
+    assert_eq!(
+        t.escrow.try_deposit_box(&bound, &other),
+        Err(Ok(WaybillError::Unauthorized))
+    );
+}
+
+/// The attack that forces the shared `W...` path to be arbiter-only: Mallory
+/// points an invoice bound to herself at a victim's plain transfer. With a
+/// box per invoice and payer there is nothing to point at.
+#[test]
+fn mallory_cannot_take_or_misdirect_a_deposit_box() {
+    let t = T::new();
+    let victim = Address::generate(&t.env);
+    let mallory = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&victim, &10_000_000_000);
+    let id = t.create(None);
+    let hers = t.create(Some(mallory.clone()));
+    let amount = t.quoted(id);
+    let deposit_box = t.send_to_box(&victim, id, &victim, amount);
+
+    t.env.set_auths(&[]);
+    // Her own invoice, and this invoice with herself as the payer, see empty boxes.
+    assert_eq!(
+        t.escrow.try_fund_from_box(&hers, &mallory),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &mallory),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    assert_eq!(
+        t.escrow.try_fund_from_box(&hers, &victim),
+        Err(Ok(WaybillError::Unauthorized))
+    );
+    // While the invoice is payable she cannot send the money back either.
+    assert!(matches!(
+        t.escrow.try_refund_box(&id, &victim, &t.xlm),
+        Err(Err(_))
+    ));
+    // She cannot drive the box directly, before or after it is deployed.
+    let direct = waybill_deposit_box::DepositBoxClient::new(&t.env, &deposit_box);
+    assert!(direct.try_pay(&t.xlm, &mallory, &amount).is_err());
+    assert_eq!(t.bal(&deposit_box), amount);
+
+    // Anyone, Mallory included, can only complete the victim's payment.
+    let inv = t.escrow.fund_from_box(&id, &victim);
+    assert_eq!(inv.payer, Some(victim.clone()));
+    assert!(direct.try_pay(&t.xlm, &mallory, &1).is_err());
+    t.env.mock_all_auths();
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&victim), 10_000_000_000);
+    assert_eq!(t.bal(&mallory), 0);
+}
+
+#[test]
+fn an_exchange_can_pay_the_box_and_refunds_still_reach_the_payer() {
+    let t = T::new();
+    let customer = Address::generate(&t.env);
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    // The sender of the transfer is not the payer named by the address.
+    t.send_to_box(&t.payer, id, &customer, amount);
+    let inv = t.escrow.fund_from_box(&id, &customer);
+    assert_eq!(inv.payer, Some(customer.clone()));
+    t.escrow.cancel_invoice(&id);
+    assert_eq!(t.bal(&customer), amount);
+}
+
+#[test]
+fn box_excess_stays_out_of_the_escrow_and_anyone_can_return_it() {
+    let t = T::new();
+    let id = t.create(None);
+    let quoted = t.quoted(id);
+    let deposit_box = t.send_to_box(&t.payer, id, &t.payer, quoted + 777);
+    let before = t.bal(&t.payer);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(inv.funded_amount, quoted);
+    assert_eq!(t.bal(&deposit_box), 777);
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.xlm), 777);
+    assert_eq!(t.bal(&t.payer), before + 777);
+    assert_eq!(
+        t.escrow.try_refund_box(&id, &t.payer, &t.xlm),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    // A second transfer to a paid invoice comes back the same way.
+    t.env.mock_all_auths();
+    t.send_to_box(&t.payer, id, &t.payer, 5_000);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.xlm), 5_000);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), quoted);
+    assert_eq!(t.bal(&t.escrow.address), quoted);
+}
+
+#[test]
+fn box_accepts_an_fx_tick_and_rejects_a_partial_payment() {
+    let t = T::new();
+    let id = t.create(None);
+    let quoted = t.quoted(id);
+    t.send_to_box(&t.payer, id, &t.payer, quoted / 2);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    // The rest arrives in a second transfer, after a 0.5% FX tick.
+    t.send_to_box(&t.payer, id, &t.payer, quoted - quoted / 2);
+    t.set_xlm(2_985, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert!(live > quoted);
+    let inv = t.escrow.fund_from_box(&id, &t.payer);
+    assert_eq!(inv.funded_amount, quoted);
+}
+
+#[test]
+fn box_money_comes_back_after_drift_expiry_or_cancel() {
+    let t = T::new();
+    let start = t.bal(&t.payer);
+
+    // Drifted beyond the limit: still a payable draft, so only the payer.
+    let drifted = t.create(None);
+    let sent = t.quoted(drifted);
+    t.send_to_box(&t.payer, drifted, &t.payer, sent);
+    t.set_xlm(2_850, NOW);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&drifted, &t.payer),
+        Err(Ok(WaybillError::SlippageExceeded))
+    );
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "refund_box",
+        args: (drifted, t.payer.clone(), t.xlm.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    for (who, allowed) in [(&t.creator, false), (&t.arbiter, false), (&t.payer, true)] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert_eq!(
+            t.escrow.try_refund_box(&drifted, &t.payer, &t.xlm).is_ok(),
+            allowed
+        );
+    }
+    assert_eq!(t.bal(&t.payer), start);
+    t.env.mock_all_auths();
+    t.set_xlm(3_000, NOW);
+
+    // Cancelled before anyone locked the deposit: anyone can return it.
+    let cancelled = t.create(None);
+    t.send_to_box(&t.payer, cancelled, &t.payer, sent);
+    t.escrow.cancel_invoice(&cancelled);
+    t.env.set_auths(&[]);
+    t.escrow.refund_box(&cancelled, &t.payer, &t.xlm);
+    assert_eq!(t.bal(&t.payer), start);
+    t.env.mock_all_auths();
+
+    // Arrived after expiry.
+    let late = t.create(None);
+    t.env.ledger().set_timestamp(NOW + 7 * DAY + 1);
+    t.send_to_box(&t.payer, late, &t.payer, sent);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&late, &t.payer),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+    t.env.set_auths(&[]);
+    t.escrow.refund_box(&late, &t.payer, &t.xlm);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn the_wrong_token_in_a_box_goes_back_to_the_payer() {
+    let t = T::new();
+    let id = t.create(None);
+    let usdc = TokenClient::new(&t.env, &t.usdc);
+    let start = usdc.balance(&t.payer);
+    let deposit_box = t.escrow.deposit_box(&id, &t.payer);
+    usdc.transfer(&t.payer, &deposit_box, &1_000);
+    assert_eq!(
+        t.escrow.try_fund_from_box(&id, &t.payer),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    t.env.set_auths(&[]);
+    assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.usdc), 1_000);
+    assert_eq!(usdc.balance(&t.payer), start);
 }

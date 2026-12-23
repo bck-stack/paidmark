@@ -6,7 +6,8 @@ use soroban_sdk::{
     Address, Env, String,
 };
 use waybill_types::test_support::{
-    price14, price8, MockRedStone, MockRedStoneClient, MockReflector, MockReflectorClient,
+    price14, price8, MockChainlink, MockChainlinkClient, MockRedStone, MockRedStoneClient,
+    MockReflector, MockReflectorClient,
 };
 use waybill_types::WaybillError;
 
@@ -19,6 +20,7 @@ struct Setup {
     oracle: MockReflectorClient<'static>,
     fiat: MockReflectorClient<'static>,
     redstone: MockRedStoneClient<'static>,
+    chainlink: MockChainlinkClient<'static>,
     guard: FxGuardClient<'static>,
 }
 
@@ -28,6 +30,7 @@ fn s(env: &Env, v: &str) -> String {
 
 /// Crypto feed: XLM 0.3000, USDC 0.9997, USDT 1.0001, EURC token 1.0650.
 /// Fiat feed: real EUR/USD 1.0702. RedStone: XLM 0.3003, USDC 0.9998.
+/// Chainlink: EURC/USD 1.0710.
 fn setup() -> Setup {
     let env = Env::default();
     env.mock_all_auths();
@@ -46,6 +49,9 @@ fn setup() -> Setup {
     let redstone = MockRedStoneClient::new(&env, &redstone_id);
     redstone.set_price(&s(&env, "XLM"), &price8(3_003), &(NOW - 600));
     redstone.set_price(&s(&env, "USDC"), &price8(9_998), &(NOW - 600));
+    let chainlink_id = env.register(MockChainlink, ());
+    let chainlink = MockChainlinkClient::new(&env, &chainlink_id);
+    chainlink.set_eurc(&(price8(10_710) as i128), &(NOW - 3_600));
     let admin = Address::generate(&env);
     let guard_id = env.register(
         FxGuard,
@@ -54,6 +60,7 @@ fn setup() -> Setup {
             oracle_id,
             fiat_id,
             redstone_id,
+            chainlink_id,
             900u64,
             3_600u64,
             86_400u64,
@@ -67,6 +74,7 @@ fn setup() -> Setup {
         oracle,
         fiat,
         redstone,
+        chainlink,
         guard,
     }
 }
@@ -89,6 +97,7 @@ fn constructor_rejects_invalid_params() {
                 FxGuard,
                 (
                     admin,
+                    a.clone(),
                     a.clone(),
                     a.clone(),
                     a.clone(),
@@ -266,8 +275,93 @@ fn redstone_price_is_normalized_from_8_decimals_and_ms() {
     assert_eq!(p.usd_e7, 3_003_000);
     assert_eq!(p.decimals, 8);
     assert_eq!(p.timestamp, NOW - 600);
-    // EUR has no RedStone feed in Waybill.
+    // GBP has no second source.
+    assert_eq!(t.guard.get_secondary_price(&symbol_short!("GBP")), None);
+}
+
+#[test]
+fn chainlink_is_the_second_source_for_eur() {
+    let t = setup();
+    let p = t
+        .guard
+        .get_secondary_price(&symbol_short!("EUR"))
+        .expect("price");
+    assert_eq!(p.symbol, symbol_short!("EUR"));
+    assert_eq!(p.usd_e7, 10_710_000);
+    assert_eq!(p.decimals, 8);
+    assert_eq!(p.timestamp, NOW - 3_600);
+    // The quote still uses the Reflector fiat rate.
+    assert_eq!(
+        t.guard.get_usd_price(&symbol_short!("EUR")).usd_e7,
+        10_702_000
+    );
+}
+
+#[test]
+fn eur_divergence_from_chainlink_is_rejected() {
+    let t = setup();
+    // The fiat feed alone moves to 1.1000: 263 bps away from Chainlink.
+    t.fiat
+        .set_price(&symbol_short!("EUR"), &price14(11_000), &NOW);
+    assert_eq!(
+        t.guard.try_get_usd_price(&symbol_short!("EUR")),
+        Err(Ok(WaybillError::OracleDivergence))
+    );
+    assert_eq!(
+        t.guard
+            .try_quote_settlement(&symbol_short!("EUR"), &100, &symbol_short!("USDC")),
+        Err(Ok(WaybillError::OracleDivergence))
+    );
+    let h = t.guard.health();
+    assert!(h.diverged);
+    assert_eq!(h.eur_deviation_bps, 263);
+    assert_eq!(h.xlm_deviation_bps, 10);
+    // Quotes without EUR keep working.
+    assert!(t
+        .guard
+        .try_quote_settlement(&symbol_short!("XLM"), &100, &symbol_short!("USDC"))
+        .is_ok());
+    // Once Chainlink confirms the move, EUR quotes work again.
+    t.chainlink.set_eurc(&(price8(11_010) as i128), &(NOW - 10));
+    assert_eq!(
+        t.guard.get_usd_price(&symbol_short!("EUR")).usd_e7,
+        11_000_000
+    );
+    assert!(!t.guard.health().diverged);
+}
+
+#[test]
+fn stale_or_missing_chainlink_price_skips_the_cross_check() {
+    let t = setup();
+    t.chainlink
+        .set_eurc(&(price8(20_000) as i128), &(NOW - 86_401));
+    assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
+    let h = t.guard.health();
+    assert!(!h.diverged);
+    assert!(!h.secondary_eur_fresh);
+    // A price further than 60 s in the future is not trusted either.
+    t.chainlink
+        .set_eurc(&(price8(20_000) as i128), &(NOW + 120));
+    assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
+    // An unusable answer and a proxy without a round are skipped.
+    t.chainlink.set_eurc(&0, &NOW);
+    assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
     assert_eq!(t.guard.get_secondary_price(&symbol_short!("EUR")), None);
+    let c = t.guard.get_config();
+    let empty = t.env.register(MockChainlink, ());
+    t.guard.update_config(
+        &c.crypto_oracle,
+        &c.fiat_oracle,
+        &c.secondary_oracle,
+        &empty,
+        &c.max_staleness_secs,
+        &c.fiat_max_staleness_secs,
+        &c.secondary_max_staleness_secs,
+        &c.depeg_tolerance_bps,
+        &c.max_deviation_bps,
+    );
+    assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
+    assert_eq!(t.guard.health().secondary_eur_usd_e7, 0);
 }
 
 #[test]
@@ -405,7 +499,7 @@ fn oracle_decimals_are_respected() {
 }
 
 #[test]
-fn health_reports_reflector_fiat_and_redstone() {
+fn health_reports_every_source() {
     let t = setup();
     let h = t.guard.health();
     assert_eq!(h.xlm_usd_e7, 3_000_000);
@@ -418,6 +512,10 @@ fn health_reports_reflector_fiat_and_redstone() {
     assert!(h.secondary_fresh);
     assert_eq!(h.xlm_deviation_bps, 10);
     assert_eq!(h.usdc_deviation_bps, 1);
+    assert_eq!(h.secondary_eur_usd_e7, 10_710_000);
+    assert_eq!(h.secondary_eur_timestamp, NOW - 3_600);
+    assert!(h.secondary_eur_fresh);
+    assert_eq!(h.eur_deviation_bps, 7);
     assert_eq!(h.max_deviation_bps, 200);
     assert_eq!(h.fiat_max_staleness_secs, 3_600);
     assert!(!h.diverged);
@@ -435,6 +533,7 @@ fn update_config_requires_admin_and_validates() {
         &c.crypto_oracle,
         &c.fiat_oracle,
         &c.secondary_oracle,
+        &c.eur_secondary_oracle,
         &600,
         &1_800,
         &3_600,
@@ -449,6 +548,7 @@ fn update_config_requires_admin_and_validates() {
             &c.crypto_oracle,
             &c.fiat_oracle,
             &c.secondary_oracle,
+            &c.eur_secondary_oracle,
             &0,
             &1_800,
             &3_600,
@@ -472,6 +572,7 @@ fn update_config_without_auth_fails() {
             oracle_id.clone(),
             oracle_id.clone(),
             oracle_id.clone(),
+            oracle_id.clone(),
             900u64,
             3_600u64,
             86_400u64,
@@ -480,6 +581,6 @@ fn update_config_without_auth_fails() {
         ),
     );
     FxGuardClient::new(&env, &guard_id).update_config(
-        &oracle_id, &oracle_id, &oracle_id, &600, &600, &600, &100, &100,
+        &oracle_id, &oracle_id, &oracle_id, &oracle_id, &600, &600, &600, &100, &100,
     );
 }

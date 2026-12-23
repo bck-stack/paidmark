@@ -2153,10 +2153,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "waybill-deposit-box"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "waybill-escrow"
 version = "0.1.0"
 dependencies = [
  "soroban-sdk",
+ "waybill-deposit-box",
  "waybill-fx-guard",
  "waybill-passkey-account",
  "waybill-types",
