@@ -22,13 +22,13 @@ function readInitialMode(): Mode {
 
 export const COPY = {
   plain: {
-    headerTagline: "Get paid from anywhere in 5 seconds",
+    headerTagline: "Get paid in USDC in about 5 seconds",
     networkBadge: "Live on Stellar",
     testnetBadge: "Test money only",
     eyebrow: "Invoicing for freelancers and studios",
     heroTitle: "Bill in euros. Get paid in USDC.",
     heroSubtitle:
-      "Send one link. Your client pays in USDC, a dollar stablecoin, with FaceID instead of a wallet, zero gas fees and no memo codes. The euro amount is converted at the live rate, and once you approve a milestone, the split hits contractor and tax accounts in 5 seconds.",
+      "Send one link. Your client pays in USDC, a dollar stablecoin, with FaceID instead of a wallet, zero gas fees and no memo codes. The euro amount is converted at the live rate, and once you approve a milestone, the split hits contractor and tax accounts in about 5 seconds.",
     heroNote: "Everything below runs live on the Stellar test network with test money.",
     tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
     selfTestTitle: "Check that it all works live (5 seconds)",

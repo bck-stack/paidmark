@@ -241,6 +241,9 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** How often a submitted transaction is looked up; a ledger closes about every 5 seconds. */
+const POLL_INTERVAL_MS = 500;
+
 export class WaybillStellar {
   readonly server: rpc.Server;
   readonly networkPassphrase: string;
@@ -260,6 +263,10 @@ export class WaybillStellar {
       .addOperation(op)
       .setTimeout(120)
       .build();
+  }
+
+  private async sequenceOf(publicKey: string): Promise<string> {
+    return (await this.server.getAccount(publicKey)).sequenceNumber();
   }
 
   private async simulate(tx: Transaction): Promise<SimSuccess> {
@@ -330,7 +337,7 @@ export class WaybillStellar {
 
   private async finalize(
     opts: Omit<InvokeOptions, "signers">,
-    sequence: string,
+    sequence: string | Promise<string>,
     entries: xdr.SorobanAuthorizationEntry[],
     signedCount: number,
     passkeyCount: number,
@@ -347,9 +354,9 @@ export class WaybillStellar {
         args: opts.args,
         auth: entries,
       });
-      const tx2 = this.build(src, sequence, op);
-      enforcingSim = await this.simulate(tx2);
-      tx = rpc.assembleTransaction(tx2, enforcingSim).build();
+      const [seq, sim] = await Promise.all([sequence, this.simulate(this.build(src, "0", op))]);
+      enforcingSim = sim;
+      tx = rpc.assembleTransaction(this.build(src, seq, op), sim).build();
     } else {
       const op = Operation.invokeContractFunction({
         contract: opts.contractId,
@@ -358,7 +365,7 @@ export class WaybillStellar {
         auth: entries,
       });
       enforcingSim = pass1;
-      tx = rpc.assembleTransaction(this.build(src, sequence, op), pass1).build();
+      tx = rpc.assembleTransaction(this.build(src, await sequence, op), pass1).build();
     }
     tx.sign(opts.source);
     let envelope: Transaction | FeeBumpTransaction = tx;
@@ -371,10 +378,7 @@ export class WaybillStellar {
     if (sent.status === "ERROR") {
       throw new Error(`transaction rejected: ${JSON.stringify(toJsonSafe(sent.errorResult ?? sent))}`);
     }
-    const final = await this.server.pollTransaction(sent.hash, {
-      attempts: 40,
-      sleepStrategy: rpc.BasicSleepStrategy,
-    });
+    const final = await this.server.pollTransaction(sent.hash, { attempts: 80, sleepStrategy: () => POLL_INTERVAL_MS });
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       throw new Error(`transaction ${sent.hash} failed with status ${final.status}`);
     }
@@ -388,7 +392,7 @@ export class WaybillStellar {
       recordingCpuInstructions: recordingCpu,
       checkAuthCpuInstructions: passkeyCount > 0 ? Math.max(0, cpu - recordingCpu) : 0,
       resourceFeeStroops: simResourceFee(enforcingSim),
-      feeChargedStroops: await this.feeCharged(sent.hash),
+      feeChargedStroops: Number(ok.resultXdr.feeCharged),
       feeBumped: Boolean(opts.feeBump),
       feeSource: opts.feeBump ? opts.feeBump.publicKey() : src,
       innerSource: src,
@@ -398,23 +402,6 @@ export class WaybillStellar {
     };
   }
 
-  /** Fee actually charged, from Horizon (null if Horizon has not indexed it yet). */
-  async feeCharged(hash: string): Promise<number | null> {
-    for (let i = 0; i < 5; i++) {
-      try {
-        const res = await fetch(`${TESTNET.horizonUrl}/transactions/${hash}`);
-        if (res.ok) {
-          const j = (await res.json()) as { fee_charged?: string };
-          if (j.fee_charged) return Number(j.fee_charged);
-        }
-      } catch {
-        /* Horizon may lag the RPC by a ledger; retry. */
-      }
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-    return null;
-  }
-
   /** Builds, signs (2-pass for custom accounts), optionally fee-bumps and submits. */
   invoke(opts: InvokeOptions): Promise<InvokeResult> {
     return guard(() => this.invokeInner(opts));
@@ -422,13 +409,11 @@ export class WaybillStellar {
 
   private async invokeInner(opts: InvokeOptions): Promise<InvokeResult> {
     const src = opts.source.publicKey();
-    const account = await this.server.getAccount(src);
-    const sequence = account.sequenceNumber();
     const op = Operation.invokeContractFunction({ contract: opts.contractId, function: opts.method, args: opts.args });
-    const pass1 = await this.simulate(this.build(src, sequence, op));
+    // Simulation ignores the sequence number, so both reads can run at once.
+    const [sequence, pass1] = await Promise.all([this.sequenceOf(src), this.simulate(this.build(src, "0", op))]);
     const recordingCpu = simInstructions(pass1);
-    const latest = await this.server.getLatestLedger();
-    const validUntil = latest.sequence + (opts.validForLedgers ?? 100);
+    const validUntil = pass1.latestLedger + (opts.validForLedgers ?? 100);
     const { entries, signed, passkey } = await this.signEntries(
       pass1.result?.auth ?? [],
       opts.signers ?? {},
@@ -456,12 +441,10 @@ export class WaybillStellar {
     otherSigners: Record<string, AuthSigner>,
   ): Promise<PendingInvocation> {
     const src = opts.source.publicKey();
-    const account = await this.server.getAccount(src);
-    const sequence = account.sequenceNumber();
     const op = Operation.invokeContractFunction({ contract: opts.contractId, function: opts.method, args: opts.args });
-    const pass1 = await this.simulate(this.build(src, sequence, op));
-    const latest = await this.server.getLatestLedger();
-    const validUntil = latest.sequence + (opts.validForLedgers ?? 100);
+    // Simulation ignores the sequence number, so both reads can run at once.
+    const [sequence, pass1] = await Promise.all([this.sequenceOf(src), this.simulate(this.build(src, "0", op))]);
+    const validUntil = pass1.latestLedger + (opts.validForLedgers ?? 100);
     const raw = pass1.result?.auth ?? [];
     const passkeyIndex = raw.findIndex((e) => credentialAddress(e) === passkeyAddress);
     if (passkeyIndex < 0) throw new Error(`simulation produced no auth entry for ${passkeyAddress}`);
@@ -517,8 +500,7 @@ export class WaybillStellar {
     const signedCount = entries.filter((e) => credentialAddress(e) !== null).length;
     // Auth signatures bind the nonce and expiry, not the tx sequence, so a
     // fresh sequence keeps the relayer usable between prepare and submit.
-    const fresh = await this.server.getAccount(pending.opts.source.publicKey());
-    return this.finalize(pending.opts, fresh.sequenceNumber(), entries, signedCount, 1, pending.recordingCpuInstructions, null);
+    return this.finalize(pending.opts, this.sequenceOf(pending.opts.source.publicKey()), entries, signedCount, 1, pending.recordingCpuInstructions, null);
   }
 
   /** Token balance via a read-only SAC `balance` simulation. */

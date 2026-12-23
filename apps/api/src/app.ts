@@ -467,6 +467,11 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req) => service.fundPrepare(schemas.invoiceId.parse(req.params.id), schemas.fundPrepare.parse(req.body).payer)),
   );
   app.post(
+    "/api/invoices/:id/fund/warm",
+    writes,
+    wrap(async (req) => service.fundWarm(schemas.invoiceId.parse(req.params.id))),
+  );
+  app.post(
     "/api/invoices/:id/fund/submit",
     writes,
     wrap(async (req) => {

@@ -12,9 +12,9 @@ vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
 const wrap = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
 
 describe("rails copy", () => {
-  it("ties the 5-second split to milestone approval", () => {
-    expect(COPY.plain.heroSubtitle).toContain("once you approve a milestone, the split hits contractor and tax accounts in 5 seconds");
-    expect(COPY.plain.heroSubtitle).not.toMatch(/split to contractor and tax accounts in 5 seconds/);
+  it("ties the split time to milestone approval", () => {
+    expect(COPY.plain.heroSubtitle).toContain("once you approve a milestone, the split hits contractor and tax accounts in about 5 seconds");
+    expect(COPY.plain.heroSubtitle).not.toMatch(/split to contractor and tax accounts in/);
   });
 
   it("shows the USDC settlement first and the third-party ramp cost inside the Waybill card", () => {

@@ -77,7 +77,7 @@ import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { TestAnchor, type FetchLike } from "./anchor.js";
 import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
-import { amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
+import { DEMO_USDC_CAP_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
   HttpError,
   type ApiService,
@@ -128,6 +128,10 @@ const PASSKEY_FUND_XLM = "300";
 const MIN_SPONSOR_XLM = 50;
 /** `fund-demo` tops the demo payer up when it holds less than the quote plus this buffer. */
 const DEMO_PAYER_BUFFER_XLM = "50";
+/** USDC bought for the demo payer on top of a payment it cannot cover (12 USDC). */
+const DEMO_PAYER_USDC_STOCK_STROOPS = 120_000_000n;
+/** Restocked in the background when it holds less than this (7 USDC, more than one 5 EUR demo invoice). */
+const DEMO_PAYER_USDC_LOW_STROOPS = 70_000_000n;
 /** Top-ups bring the demo payer to the quote plus this amount. */
 const DEMO_PAYER_TARGET_XLM = "500";
 /** The sponsor is refilled with a Friendbot merge before a top-up would drop it below this. */
@@ -431,11 +435,25 @@ export class LiveService implements ApiService {
    * asset. XLM comes from the sponsor; USDC is bought by the sponsor on the
    * Testnet SDEX (up to 25 USDC per funding) and sent with a SAC transfer.
    */
+  /** One top-up at a time per holder and token: a second caller waits, then sees the new balance. */
   private async ensureSettlementFunds(holder: string, inv: InvoiceView, amount: bigint): Promise<string | null> {
+    const key = `${holder}:${inv.pay_token}`;
+    for (let running; (running = this.toppingUp.get(key)); ) await running.catch(() => undefined);
+    const p = this.topUpSettlementFunds(holder, inv, amount).finally(() => this.toppingUp.delete(key));
+    this.toppingUp.set(key, p);
+    return p;
+  }
+
+  private readonly toppingUp = new Map<string, Promise<string | null>>();
+
+  private async topUpSettlementFunds(holder: string, inv: InvoiceView, amount: bigint): Promise<string | null> {
     const bal = await this.chain.tokenBalance(inv.pay_token, holder);
     if (bal >= amount) return null;
     if (inv.pay_symbol === "USDC" && inv.pay_token === this.d.references.usdcSac) {
-      return this.sendDemoUsdc(holder, amount - bal);
+      // The demo payer keeps a stock, so its next payments need no purchase first.
+      const need = amount - bal;
+      const stock = holder === this.demo?.account ? DEMO_PAYER_USDC_STOCK_STROOPS : 0n;
+      return this.sendDemoUsdc(holder, need + stock > DEMO_USDC_CAP_STROOPS ? need : need + stock);
     }
     if (inv.pay_symbol !== "XLM") {
       throw new HttpError(409, `payer holds ${bal} ${inv.pay_symbol} stroops but needs ${amount}; the Testnet demo can only top up XLM and USDC`, "InsufficientFunds");
@@ -470,7 +488,7 @@ export class LiveService implements ApiService {
 
   /**
    * Live Testnet USDC for a `C...` payer: the sponsor opens its USDC
-   * trustline if needed, buys the shortfall plus a 0.5 USDC buffer on the
+   * trustline if needed, buys the shortfall plus a 10 USDC buffer on the
    * SDEX (XLM to USDC, `pathPaymentStrictReceive` with a bounded `sendMax`,
    * capped at 25 USDC), then sends exactly `need` USDC to the payer through
    * the USDC SAC (contract accounts need no trustline).
@@ -1089,6 +1107,8 @@ export class LiveService implements ApiService {
   }
 
   async fundDemo(id: number) {
+    const quoted = this.liveQuote(id);
+    quoted.catch(() => undefined);
     const inv = await this.readInvoice(id);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     // Checked before the demo payer is set up or topped up, so an oversized invoice costs the sponsor nothing.
@@ -1097,7 +1117,7 @@ export class LiveService implements ApiService {
     if (inv.payer && inv.payer !== demo.account) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}; pay with that passkey instead`, "Unauthorized");
     }
-    const amount = BigInt((await this.liveQuote(id)).pay_amount_stroops);
+    const amount = BigInt((await quoted).pay_amount_stroops);
     const topUpTxHash =
       inv.pay_symbol === "XLM"
         ? await this.ensureDemoPayerXlm(demo.account, amount)
@@ -1112,6 +1132,10 @@ export class LiveService implements ApiService {
     const after = r.returnValue as InvoiceJson;
     this.noteTx(id, "funding", r.hash);
     this.stateCache = null;
+    if (inv.pay_symbol === "USDC") {
+      // Restock after the answer went out, so the next payment does not wait for a purchase.
+      void this.ensureSettlementFunds(demo.account, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.log(`demo payer restock failed: ${errorMessage(e)}`));
+    }
     return {
       txHash: r.hash,
       tx: txInfo(r),
@@ -1122,12 +1146,27 @@ export class LiveService implements ApiService {
     };
   }
 
+  /**
+   * Testnet demo only: tops up the passkey account an unpaid invoice is bound
+   * to before its owner presses Pay, so the payment itself is one transaction.
+   */
+  async fundWarm(id: number): Promise<{ topUpTxHash: string | null }> {
+    const [inv, quote] = await Promise.all([this.readInvoice(id), this.liveQuote(id)]);
+    if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
+    if (!inv.payer || !(await this.isPasskeyAccount(inv.payer))) throw new HttpError(409, `invoice ${id} is not bound to a passkey account`, "Unauthorized");
+    assertDemoFundingCap(inv);
+    // The rate may move before the buyer pays; 2% more keeps the balance sufficient.
+    return { topUpTxHash: await this.ensureSettlementFunds(inv.payer, inv, (BigInt(quote.pay_amount_stroops) * 102n) / 100n) };
+  }
+
   async fundPrepare(id: number, payer: string): Promise<PrepareInfo> {
-    if (!(await this.isPasskeyAccount(payer))) throw new HttpError(400, "payer must be a deployed waybill-passkey-account (C...)");
-    const inv = await this.readInvoice(id);
+    const quoted = this.liveQuote(id);
+    quoted.catch(() => undefined);
+    const [isAccount, inv] = await Promise.all([this.isPasskeyAccount(payer), this.readInvoice(id)]);
+    if (!isAccount) throw new HttpError(400, "payer must be a deployed waybill-passkey-account (C...)");
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (inv.payer && inv.payer !== payer) throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}`, "Unauthorized");
-    const amount = BigInt((await this.liveQuote(id)).pay_amount_stroops);
+    const amount = BigInt((await quoted).pay_amount_stroops);
     if (withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
       await this.ensureSettlementFunds(payer, inv, amount);
     } else if ((await this.chain.tokenBalance(inv.pay_token, payer)) < amount) {

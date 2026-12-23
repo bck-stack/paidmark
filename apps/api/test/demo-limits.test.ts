@@ -152,7 +152,9 @@ describe("demo funding cap", () => {
       const r = await h.svc.fundDemo(1050);
       expect(r.fundedStroops).toBe("929146430");
       expect(h.effects).toContain("ensureDemoPayer");
-      expect(h.effects.at(-1)).toBe("relay:deposit_for_invoice");
+      expect(h.effects).toContain("relay:deposit_for_invoice");
+      // A USDC payment restocks the demo payer afterwards; the payer does not wait for it.
+      expect(h.effects.at(-1)).toBe(inv.pay === "USDC" ? "ensureSettlementFunds" : "relay:deposit_for_invoice");
     }
   });
 
@@ -174,6 +176,36 @@ describe("demo funding cap", () => {
     const selfFunded = harness({ currency: "EURC", amountE7: "1000000000" }, { payerBalance: 929146430n });
     await selfFunded.svc.fundPrepare(1050, MY_PASSKEY);
     expect(selfFunded.effects).toEqual(["prepareInvoke"]);
+  });
+
+  it("fundWarm tops up only the passkey an unpaid invoice is bound to, within the cap", async () => {
+    const bound = harness({ currency: "EURC", amountE7: "20000000", payer: MY_PASSKEY, pay: "USDC" });
+    await bound.svc.fundWarm(1050);
+    expect(bound.effects).toEqual(["ensureSettlementFunds"]);
+    const unbound = harness({ currency: "EURC", amountE7: "20000000" });
+    expect(await codeOf(unbound.svc.fundWarm(1050))).toBe("Unauthorized");
+    const big = harness({ currency: "EURC", amountE7: "1000000000", payer: MY_PASSKEY });
+    expect(await codeOf(big.svc.fundWarm(1050))).toBe("DemoAmountLimitExceeded");
+    expect([...unbound.effects, ...big.effects]).toEqual([]);
+  });
+
+  it("runs one top-up at a time per account, so paying during a warm-up never buys twice", async () => {
+    const h = harness({ currency: "EURC", amountE7: "20000000", pay: "USDC" });
+    delete (h.svc as unknown as Record<string, unknown>).ensureSettlementFunds;
+    const s = h.svc as unknown as { topUpSettlementFunds: unknown; ensureSettlementFunds(holder: string, inv: unknown, amount: bigint): Promise<string | null> };
+    let balance = 0n;
+    const sent: bigint[] = [];
+    s.topUpSettlementFunds = async (_h: string, _i: unknown, amount: bigint) => {
+      const before = balance;
+      await new Promise((r) => setTimeout(r, 5));
+      if (before >= amount) return null;
+      sent.push(amount - before);
+      balance = amount;
+      return "ab";
+    };
+    const inv = { pay_token: USDC_SAC };
+    await Promise.all([s.ensureSettlementFunds(MY_PASSKEY, inv, 102n), s.ensureSettlementFunds(MY_PASSKEY, inv, 100n)]);
+    expect(sent).toEqual([102n]);
   });
 });
 

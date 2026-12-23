@@ -13,8 +13,8 @@ import { HttpError } from "./types.js";
 const E7 = 10_000_000n;
 /** Most USDC one demo funding may buy (25 Testnet USDC). */
 export const DEMO_USDC_CAP_STROOPS = 25n * E7;
-/** Bought on top of the shortfall so a small FX tick does not need a second purchase. */
-export const USDC_PURCHASE_BUFFER_STROOPS = 5_000_000n;
+/** Bought on top of the shortfall, so most fundings are one transfer without a purchase before it. */
+export const USDC_PURCHASE_BUFFER_STROOPS = 10n * E7;
 /** `sendMax` = SDEX path quote plus this margin. */
 export const SDEX_SEND_MAX_BUFFER_BPS = 500n;
 /** Hard ceiling on XLM spent per SDEX purchase (1,000 Testnet XLM). */

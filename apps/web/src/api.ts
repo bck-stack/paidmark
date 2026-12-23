@@ -277,7 +277,10 @@ export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
 
 /** Creates an unfunded {@link ownPasskeyInvoice} for `payer` and returns its id; the client pays it on `/?invoice=<id>`. */
 export async function openOwnPasskeyInvoice(pay: PayAsset, payer: string): Promise<number> {
-  return (await api.createInvoice(ownPasskeyInvoice(pay, payer))).invoiceId;
+  const { invoiceId } = await api.createInvoice(ownPasskeyInvoice(pay, payer));
+  // Test money for the invoice arrives while its page opens; `keepalive` outlives the navigation.
+  void fetch(`/api/invoices/${invoiceId}/fund/warm`, { method: "POST", keepalive: true }).catch(() => undefined);
+  return invoiceId;
 }
 
 /**

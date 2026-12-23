@@ -62,6 +62,7 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     verifyPasskey: async () => ({ verified: true, cpuInstructions: 1, method: "m", contractId: C }),
     createInvoice: async () => ({ invoiceId: 1026, muxedAddress: "WAAA", txHash: TX_HASH, tx, quote: {} as never }),
     fundDemo: async () => ({ txHash: TX_HASH, tx, muxedAddress: "WAAA", fundedStroops: "2403854309", lockedRate: "96154172", topUpTxHash: null }),
+    fundWarm: async () => ({ topUpTxHash: null }),
     fundPrepare: async () => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "a", expiresAtLedger: 1 }),
     releasePrepare: async () => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "a", expiresAtLedger: 1 }),
     submitPrepared: async () => ({ action: "release", txHash: TX_HASH, tx, result: { milestone_index: 1 } }),

@@ -493,6 +493,7 @@ export interface ApiService {
   } & WebAuthnSigDataJson): Promise<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>;
   createInvoice(input: CreateInvoiceInput): Promise<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode: string }>;
   fundDemo(id: number): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
+  fundWarm(id: number): Promise<{ topUpTxHash: string | null }>;
   fundPrepare(id: number, payer: string): Promise<PrepareInfo>;
   releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo>;
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson): Promise<{ action: string; txHash: string; tx: TxInfo; result: unknown }>;
