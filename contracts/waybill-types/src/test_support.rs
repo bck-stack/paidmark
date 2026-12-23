@@ -1,15 +1,17 @@
 //! Test helpers shared by every Waybill contract test suite: a software
 //! P-256 passkey that produces genuine W3C WebAuthn assertions, and a mock
-//! SEP-40 oracle with Reflector's interface.
+//! SEP-40 oracle with Reflector's interface, plus a mock RedStone adapter.
 
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use sha2::{Digest, Sha256};
-use soroban_sdk::{contract, contractimpl, contracttype, Bytes, BytesN, Env, Symbol};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, Bytes, BytesN, Env, String as SorobanString, Symbol, U256,
+};
 use std::format;
 use std::string::String;
 use std::vec::Vec as StdVec;
 
-use crate::{base64url_encode_32, Asset, PriceData, WebAuthnSigData};
+use crate::{base64url_encode_32, Asset, PriceData, RedStonePriceData, WebAuthnSigData};
 
 /// Controls how a test assertion is built, to produce negative cases.
 #[derive(Clone, Debug)]
@@ -193,4 +195,50 @@ impl MockReflector {
 /// for example `price14(10702)` is 1.0702 USD.
 pub fn price14(usd_e4: i128) -> i128 {
     usd_e4 * 10_000_000_000
+}
+
+#[contracttype]
+enum RedStoneKey {
+    Price(SorobanString),
+}
+
+/// Mock RedStone multi-feed adapter: `read_price_data_for_feed(feed_id)`
+/// returns an 8-decimal `U256` price with millisecond timestamps, and traps
+/// for an unknown feed like the real adapter.
+#[contract]
+pub struct MockRedStone;
+
+#[contractimpl]
+impl MockRedStone {
+    /// `price_e8` has 8 decimals; `timestamp_secs` is stored in milliseconds.
+    pub fn set_price(env: Env, feed_id: SorobanString, price_e8: u128, timestamp_secs: u64) {
+        let ms = timestamp_secs * 1_000;
+        env.storage().instance().set(
+            &RedStoneKey::Price(feed_id),
+            &RedStonePriceData {
+                package_timestamp: ms,
+                price: U256::from_u128(&env, price_e8),
+                write_timestamp: ms + 18_000,
+            },
+        );
+    }
+
+    pub fn remove_price(env: Env, feed_id: SorobanString) {
+        env.storage()
+            .instance()
+            .remove(&RedStoneKey::Price(feed_id));
+    }
+
+    pub fn read_price_data_for_feed(env: Env, feed_id: SorobanString) -> RedStonePriceData {
+        env.storage()
+            .instance()
+            .get(&RedStoneKey::Price(feed_id))
+            .expect("unknown feed")
+    }
+}
+
+/// RedStone-style 8-decimal price from a dollar figure in 1e-4 units, for
+/// example `price8(1137)` is 0.1137 USD.
+pub fn price8(usd_e4: u128) -> u128 {
+    usd_e4 * 10_000
 }

@@ -16,7 +16,8 @@ pub struct WebAuthnSigData {
 }
 
 /// Invoice and settlement currencies supported by Waybill. Each maps to the
-/// Reflector ticker used to price it.
+/// ticker used to price it: `EUR` is the real EUR/USD rate of the Reflector
+/// fiat FX feed, `USDC` and `XLM` come from the Reflector crypto feed.
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Currency {
@@ -26,20 +27,21 @@ pub enum Currency {
 }
 
 impl Currency {
-    /// Reflector ticker for this currency.
+    /// Oracle ticker for this currency.
     pub fn symbol(&self) -> Symbol {
         match self {
             Currency::Usd => symbol_short!("USDC"),
-            Currency::Eur => symbol_short!("EURC"),
+            Currency::Eur => symbol_short!("EUR"),
             Currency::Xlm => symbol_short!("XLM"),
         }
     }
 
-    /// Parses a Reflector ticker back into a `Currency`.
+    /// Parses an oracle ticker back into a `Currency`. The legacy `EURC`
+    /// ticker still maps to `Eur`.
     pub fn from_symbol(symbol: &Symbol) -> Option<Currency> {
         if *symbol == symbol_short!("USDC") {
             Some(Currency::Usd)
-        } else if *symbol == symbol_short!("EURC") {
+        } else if *symbol == symbol_short!("EUR") || *symbol == symbol_short!("EURC") {
             Some(Currency::Eur)
         } else if *symbol == symbol_short!("XLM") {
             Some(Currency::Xlm)
@@ -101,19 +103,37 @@ pub struct FxQuote {
 }
 
 /// Single-call oracle health snapshot for dashboards.
+///
+/// - `xlm_usd_e7`, `usdc_usd_e7`: Reflector crypto feed.
+/// - `eur_usd_e7`: real EUR/USD from the Reflector fiat FX feed.
+/// - `secondary_*`: the RedStone cross-check for XLM and USDC (0 when the
+///   adapter has no price); `*_deviation_bps` is the gap to Reflector in
+///   basis points of the Reflector price, and `diverged` is true when a
+///   fresh RedStone price is further away than `max_deviation_bps`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FxHealth {
     pub xlm_usd_e7: i128,
     pub usdc_usd_e7: i128,
-    pub eurc_usd_e7: i128,
+    pub eur_usd_e7: i128,
     pub usdc_depeg_healthy: bool,
     pub oldest_timestamp: u64,
+    pub fiat_timestamp: u64,
     pub stale: bool,
     pub ledger_timestamp: u64,
     pub ledger_sequence: u32,
     pub max_staleness_secs: u64,
+    pub fiat_max_staleness_secs: u64,
     pub depeg_tolerance_bps: u32,
+    pub secondary_xlm_usd_e7: i128,
+    pub secondary_usdc_usd_e7: i128,
+    pub secondary_timestamp: u64,
+    pub secondary_fresh: bool,
+    pub secondary_max_staleness_secs: u64,
+    pub xlm_deviation_bps: u32,
+    pub usdc_deviation_bps: u32,
+    pub max_deviation_bps: u32,
+    pub diverged: bool,
 }
 
 /// Cross-contract interface of `waybill-fx-guard`, used by the escrow.

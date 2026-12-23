@@ -38,4 +38,10 @@ pub enum WaybillError {
     MilestoneDisputed = 30,
     MilestoneNotDelivered = 31,
     ReviewWindowClosed = 32,
+    /// The primary (Reflector) and secondary (RedStone) oracle prices are
+    /// both fresh but further apart than `max_deviation_bps`.
+    OracleDivergence = 33,
+    /// `refund_unallocated_deposit` asked for more than the escrow holds
+    /// outside every invoice (`balance - tracked_balance`).
+    InsufficientUnallocated = 34,
 }

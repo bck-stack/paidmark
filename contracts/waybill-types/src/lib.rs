@@ -1,10 +1,11 @@
 //! Shared Waybill types used by every Waybill contract.
 //!
 //! This crate holds:
-//! - the shared `WaybillError` contract error enum (codes 1 to 32),
+//! - the shared `WaybillError` contract error enum (codes 1 to 34),
 //! - the W3C WebAuthn (ES256 / P-256) assertion verifier built on the native
 //!   `secp256r1_verify` host function, with optional RP ID hash pinning,
-//! - the SEP-40 oracle trait used to read Reflector prices,
+//! - the SEP-40 oracle trait used to read Reflector prices (crypto and fiat
+//!   FX feeds) and the RedStone adapter interface for the second source,
 //! - checked `i128` FX math, split and milestone validation,
 //! - the cross-contract client for `waybill-fx-guard`.
 #![no_std]
@@ -28,7 +29,10 @@ mod test;
 
 pub use error::WaybillError;
 pub use fx::*;
-pub use oracle::{Asset, PriceData, Sep40OracleClient};
+pub use oracle::{
+    Asset, PriceData, RedStoneAdapterClient, RedStonePriceData, Sep40OracleClient,
+    REDSTONE_DECIMALS,
+};
 pub use types::*;
 pub use validate::{validate_milestones, validate_splits};
 pub use webauthn::{

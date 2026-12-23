@@ -487,6 +487,12 @@ fn currency_symbol_roundtrip() {
     for c in [Currency::Usd, Currency::Eur, Currency::Xlm] {
         assert_eq!(Currency::from_symbol(&c.symbol()), Some(c));
     }
+    assert_eq!(Currency::Eur.symbol(), soroban_sdk::symbol_short!("EUR"));
+    // Invoices created before the fiat feed carried the EURC ticker.
+    assert_eq!(
+        Currency::from_symbol(&soroban_sdk::symbol_short!("EURC")),
+        Some(Currency::Eur)
+    );
     assert_eq!(
         Currency::from_symbol(&soroban_sdk::symbol_short!("BTC")),
         None

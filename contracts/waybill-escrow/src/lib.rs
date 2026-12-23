@@ -17,6 +17,18 @@
 //! chain) and the only party that can settle a disputed milestone
 //! (`resolve_dispute`). It can never send escrow anywhere except to the
 //! invoice's own split recipients or leave it for the payer's refund.
+//! It can also return a deposit that never became part of any invoice
+//! (`refund_unallocated_deposit`), but only up to
+//! `balance - tracked_balance`, so it can never touch a stroop of a funded
+//! invoice.
+//!
+//! A direct `W...` transfer that is slightly below the
+//! live quote because of an FX tick is still reconciled inside the
+//! invoice's `max_slippage_bps`; a transfer that cannot be reconciled
+//! (larger FX move, late or partial payment) or the excess of an overpaying
+//! transfer stays unallocated and the arbiter can refund it to the verified
+//! sender. A creator can refresh a drifted `Draft` quote with
+//! `requote_invoice`.
 #![no_std]
 
 use soroban_sdk::{
@@ -49,6 +61,9 @@ pub const REVIEW_WINDOW_SECS: u64 = 7 * 86_400;
 /// passes without `resolve_dispute`, the dispute lock lapses, so an absent
 /// arbiter can never trap escrow and the payer's refund exit opens again.
 pub const DISPUTE_TIMEOUT_SECS: u64 = 14 * 86_400;
+/// `get_reconciled_tx` value of a `tx_ref` spent by
+/// `refund_unallocated_deposit` (invoice ids start at 1001, so 0 is free).
+pub const REFUNDED_TX_MARKER: u64 = 0;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -167,7 +182,8 @@ enum DataKey {
     Tracked(Address),
     Invoice(u64),
     Receipts(u64),
-    /// Transaction hash of a reconciled direct transfer -> invoice id.
+    /// Transaction hash of a reconciled direct transfer -> invoice id, or
+    /// `REFUNDED_TX_MARKER` once it was refunded as unallocated.
     ReconciledTx(BytesN<32>),
     /// `(invoice id, milestone index)` -> ledger timestamp of delivery.
     MilestoneDeliveredAt(u64, u32),
@@ -260,6 +276,27 @@ pub struct InvoiceRefunded {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnallocatedDepositRefunded {
+    #[topic]
+    pub token: Address,
+    #[topic]
+    pub recipient: Address,
+    pub amount: i128,
+    pub tx_ref: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceRequoted {
+    #[topic]
+    pub invoice_id: u64,
+    pub previous_pay_amount_stroops: i128,
+    pub quoted_pay_amount_stroops: i128,
+    pub quoted_fx_rate_e7: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PayTokenRegistered {
     #[topic]
     pub symbol: Symbol,
@@ -347,6 +384,21 @@ fn sub_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), WaybillErr
     }
     set_tracked(env, token, v);
     Ok(())
+}
+
+/// Escrow balance of `token` that no invoice has locked.
+fn unallocated_balance(env: &Env, token: &Address) -> Result<i128, WaybillError> {
+    let balance = token::Client::new(env, token).balance(&env.current_contract_address());
+    checked_sub(balance, tracked(env, token))
+}
+
+/// `amount * (10_000 - max_slippage_bps) / 10_000`, floored: the smallest
+/// direct deposit accepted for a quote of `amount`.
+fn slippage_floor(amount: i128, max_slippage_bps: u32) -> Result<i128, WaybillError> {
+    let keep = 10_000u32
+        .checked_sub(max_slippage_bps)
+        .ok_or(WaybillError::MathOverflow)?;
+    bps_share(amount, keep)
 }
 
 fn delivered_at(env: &Env, invoice_id: u64, index: u32) -> Option<u64> {
@@ -856,6 +908,15 @@ impl Escrow {
     /// `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that
     /// transaction's 32-byte hash as `tx_ref`. Each `tx_ref` can be
     /// reconciled once (`TxAlreadyReconciled`).
+    ///
+    /// Slippage tolerance: a payer who sent exactly the quote they were
+    /// shown can fall a few stroops short of the live quote after an FX
+    /// tick. Such a deposit is still locked when it is at least
+    /// `live * (10_000 - max_slippage_bps) / 10_000` and at least the same
+    /// share of the creation quote; it then locks `unallocated.min(live)`.
+    /// A deposit of at least `live` locks `unallocated.min(target)` with
+    /// `target = max(live, quoted)`, and any excess stays unallocated for
+    /// `refund_unallocated_deposit`.
     pub fn reconcile_direct_muxed_deposit(
         env: Env,
         invoice_id: u64,
@@ -870,16 +931,21 @@ impl Escrow {
         }
         let mut invoice = load_invoice(&env, invoice_id)?;
         let live = prepare_funding(&env, &mut invoice, &payer)?;
-        let balance =
-            token::Client::new(&env, &invoice.pay_token).balance(&env.current_contract_address());
-        let unallocated = checked_sub(balance, tracked(&env, &invoice.pay_token))?;
-        if unallocated < live.pay_amount_stroops {
+        let unallocated = unallocated_balance(&env, &invoice.pay_token)?;
+        let floor = slippage_floor(live.pay_amount_stroops, invoice.max_slippage_bps)?.max(
+            slippage_floor(invoice.quoted_pay_amount_stroops, invoice.max_slippage_bps)?,
+        );
+        if unallocated <= 0 || unallocated < floor {
             return Err(WaybillError::AmountTooLow);
         }
         let target = live
             .pay_amount_stroops
             .max(invoice.quoted_pay_amount_stroops);
-        let lock = unallocated.min(target);
+        let lock = if unallocated >= live.pay_amount_stroops {
+            unallocated.min(target)
+        } else {
+            unallocated.min(live.pay_amount_stroops)
+        };
         lock_funding(
             &env,
             &mut invoice,
@@ -900,7 +966,90 @@ impl Escrow {
         Ok(invoice)
     }
 
+    /// Arbiter-only: returns a deposit that is not part of any invoice to the
+    /// sender the arbiter verified off chain (for example a direct `W...`
+    /// transfer that could not be reconciled after a large FX move or after
+    /// expiry, or the excess of an overpayment).
+    ///
+    /// `amount` must be positive and at most the unallocated balance
+    /// `balance(token) - tracked_balance(token)`, so funded invoices are
+    /// never touched (`InsufficientUnallocated`). `tx_ref` is the 32-byte
+    /// hash of the transfer being refunded; it is single use and shares the
+    /// `ReconciledTx` registry with `reconcile_direct_muxed_deposit`, so a
+    /// refunded transfer can never fund an invoice and the other way round
+    /// (`TxAlreadyReconciled`).
+    pub fn refund_unallocated_deposit(
+        env: Env,
+        token: Address,
+        recipient: Address,
+        amount: i128,
+        tx_ref: BytesN<32>,
+    ) -> Result<i128, WaybillError> {
+        let cfg = load_config(&env)?;
+        cfg.arbiter.require_auth();
+        if amount <= 0 {
+            return Err(WaybillError::AmountTooLow);
+        }
+        let tx_key = DataKey::ReconciledTx(tx_ref.clone());
+        if env.storage().persistent().has(&tx_key) {
+            return Err(WaybillError::TxAlreadyReconciled);
+        }
+        if amount > unallocated_balance(&env, &token)? {
+            return Err(WaybillError::InsufficientUnallocated);
+        }
+        env.storage().persistent().set(&tx_key, &REFUNDED_TX_MARKER);
+        waybill_types::ttl::bump_persistent(&env, &tx_key);
+        token::Client::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(&recipient),
+            &amount,
+        );
+        UnallocatedDepositRefunded {
+            token,
+            recipient,
+            amount,
+            tx_ref,
+        }
+        .publish(&env);
+        Ok(amount)
+    }
+
+    /// Creator-only, for a `Draft` invoice that has not expired: replaces
+    /// the creation quote with the live quote, so a long-lived invoice stays
+    /// payable after the settlement asset moved beyond `max_slippage_bps`.
+    pub fn requote_invoice(env: Env, invoice_id: u64) -> Result<FxQuote, WaybillError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        invoice.creator.require_auth();
+        if invoice.status != InvoiceStatus::Draft {
+            return Err(WaybillError::InvalidInvoiceState);
+        }
+        if env.ledger().timestamp() > invoice.expiry_ts {
+            return Err(WaybillError::InvalidInvoiceState);
+        }
+        let live = live_quote(&env, &invoice)?;
+        let previous = invoice.quoted_pay_amount_stroops;
+        invoice.quoted_pay_amount_stroops = live.pay_amount_stroops;
+        invoice.quoted_fx_rate_e7 = live.fx_rate_e7;
+        save_invoice(&env, &invoice);
+        InvoiceRequoted {
+            invoice_id,
+            previous_pay_amount_stroops: previous,
+            quoted_pay_amount_stroops: live.pay_amount_stroops,
+            quoted_fx_rate_e7: live.fx_rate_e7,
+        }
+        .publish(&env);
+        Ok(live)
+    }
+
+    /// Escrow balance of `token` that belongs to no invoice
+    /// (`balance - tracked_balance`).
+    pub fn unallocated_balance(env: Env, token: Address) -> Result<i128, WaybillError> {
+        unallocated_balance(&env, &token)
+    }
+
     /// The invoice a direct-transfer `tx_ref` was reconciled into, if any.
+    /// `Some(REFUNDED_TX_MARKER)` (0) marks a transfer refunded by
+    /// `refund_unallocated_deposit`.
     pub fn get_reconciled_tx(env: Env, tx_ref: BytesN<32>) -> Option<u64> {
         env.storage()
             .persistent()

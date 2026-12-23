@@ -14,11 +14,15 @@ use soroban_sdk::{
 };
 use waybill_fx_guard::FxGuard;
 use waybill_passkey_account::{PasskeyAccount, PasskeyAccountClient};
-use waybill_types::test_support::{price14, MockReflector, MockReflectorClient, SoftPasskey};
+use waybill_types::test_support::{
+    price14, price8, MockRedStone, MockRedStoneClient, MockReflector, MockReflectorClient,
+    SoftPasskey,
+};
 use waybill_types::{MilestoneSpec, SplitRule, WaybillError};
 
 use crate::{
-    Escrow, EscrowClient, FundingMethod, InvoiceStatus, DISPUTE_TIMEOUT_SECS, REVIEW_WINDOW_SECS,
+    Escrow, EscrowClient, FundingMethod, InvoiceStatus, DISPUTE_TIMEOUT_SECS, REFUNDED_TX_MARKER,
+    REVIEW_WINDOW_SECS,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -29,6 +33,8 @@ const AMOUNT_E7: i128 = 250_000_000;
 struct T {
     env: Env,
     oracle: MockReflectorClient<'static>,
+    fiat: MockReflectorClient<'static>,
+    redstone: MockRedStoneClient<'static>,
     escrow: EscrowClient<'static>,
     xlm: Address,
     usdc: Address,
@@ -47,12 +53,32 @@ impl T {
         env.ledger().set_timestamp(NOW);
         let oracle_id = env.register(MockReflector, ());
         let oracle = MockReflectorClient::new(&env, &oracle_id);
-        oracle.set_price(&symbol_short!("EURC"), &price14(10_702), &NOW);
         oracle.set_price(&symbol_short!("USDC"), &price14(9_997), &NOW);
         oracle.set_price(&symbol_short!("XLM"), &price14(3_000), &NOW);
+        // Real EUR/USD from the fiat feed, RedStone as the second source.
+        let fiat_id = env.register(MockReflector, ());
+        let fiat = MockReflectorClient::new(&env, &fiat_id);
+        fiat.set_price(&symbol_short!("EUR"), &price14(10_702), &NOW);
+        let redstone_id = env.register(MockRedStone, ());
+        let redstone = MockRedStoneClient::new(&env, &redstone_id);
+        redstone.set_price(&String::from_str(&env, "XLM"), &price8(3_000), &NOW);
+        redstone.set_price(&String::from_str(&env, "USDC"), &price8(9_997), &NOW);
         let admin = Address::generate(&env);
         let arbiter = Address::generate(&env);
-        let guard = env.register(FxGuard, (admin.clone(), oracle_id, 900u64, 200u32));
+        let guard = env.register(
+            FxGuard,
+            (
+                admin.clone(),
+                oracle_id,
+                fiat_id,
+                redstone_id,
+                900u64,
+                3_600u64,
+                86_400u64,
+                200u32,
+                200u32,
+            ),
+        );
         let escrow_id = env.register(Escrow, (admin.clone(), guard, arbiter.clone()));
         let escrow = EscrowClient::new(&env, &escrow_id);
         let xlm = env
@@ -74,11 +100,25 @@ impl T {
             ops: Address::generate(&env),
             env,
             oracle,
+            fiat,
+            redstone,
             escrow,
             xlm,
             usdc,
             payer,
         }
+    }
+
+    /// Moves the XLM price on Reflector and RedStone together, so a test
+    /// can model an FX move without tripping the divergence guard.
+    fn set_xlm(&self, usd_e4: i128, timestamp: u64) {
+        self.oracle
+            .set_price(&symbol_short!("XLM"), &price14(usd_e4), &timestamp);
+        self.redstone.set_price(
+            &String::from_str(&self.env, "XLM"),
+            &price8(usd_e4 as u128),
+            &timestamp,
+        );
     }
 
     fn milestones(&self, bps: &[u32]) -> Vec<MilestoneSpec> {
@@ -120,7 +160,7 @@ impl T {
             &self.creator,
             &payer,
             &String::from_str(&self.env, "Q4 Design Retainer"),
-            &symbol_short!("EURC"),
+            &symbol_short!("EUR"),
             &amount,
             &self.xlm,
             &symbol_short!("XLM"),
@@ -196,7 +236,7 @@ fn create_invoice_validation_errors() {
     let reference = String::from_str(&t.env, "Ref");
     let ms = t.milestones(&[5_000, 5_000]);
     let sp = t.splits();
-    let eur = symbol_short!("EURC");
+    let eur = symbol_short!("EUR");
     let xlm_sym = symbol_short!("XLM");
     let exp = NOW + DAY;
     let none: Option<Address> = None;
@@ -379,8 +419,7 @@ fn slippage_beyond_guard_is_rejected() {
     let t = T::new();
     let id = t.create(None);
     // XLM drops 5%, so the live quote needs far more XLM than quoted.
-    t.oracle
-        .set_price(&symbol_short!("XLM"), &price14(2_850), &NOW);
+    t.set_xlm(2_850, NOW);
     assert_eq!(
         t.escrow
             .try_deposit_for_invoice(&t.payer, t.muxed(id), &2_000_000_000),
@@ -393,8 +432,7 @@ fn slippage_within_guard_is_accepted() {
     let t = T::new();
     let id = t.create(None);
     // XLM drops 1%, inside the 150 bps guard.
-    t.oracle
-        .set_price(&symbol_short!("XLM"), &price14(2_970), &NOW);
+    t.set_xlm(2_970, NOW);
     let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
     assert!(live > t.quoted(id));
     t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &live);
@@ -442,10 +480,9 @@ fn deposit_after_expiry_is_rejected() {
     let t = T::new();
     let id = t.create(None);
     t.env.ledger().set_timestamp(NOW + 8 * DAY);
-    t.oracle
-        .set_price(&symbol_short!("XLM"), &price14(3_000), &(NOW + 8 * DAY));
-    t.oracle
-        .set_price(&symbol_short!("EURC"), &price14(10_702), &(NOW + 8 * DAY));
+    t.set_xlm(3_000, NOW + 8 * DAY);
+    t.fiat
+        .set_price(&symbol_short!("EUR"), &price14(10_702), &(NOW + 8 * DAY));
     assert_eq!(
         t.escrow
             .try_deposit_for_invoice(&t.payer, t.muxed(id), &t.quoted(id)),
@@ -743,7 +780,7 @@ fn mallory_cannot_steal_victim_direct_deposit_via_self_bound_invoice() {
         &mallory,
         &Some(mallory.clone()),
         &String::from_str(&t.env, "Totally legit"),
-        &symbol_short!("EURC"),
+        &symbol_short!("EUR"),
         &AMOUNT_E7,
         &t.xlm,
         &symbol_short!("XLM"),
@@ -1385,4 +1422,315 @@ fn pay_token_registration_requires_admin() {
         .escrow
         .try_set_pay_token(&symbol_short!("EURC"), &t.xlm)
         .is_err());
+}
+
+/* ---------------- tolerance, refunds, requote ---------------- */
+
+/// Authorization by one address for
+/// `refund_unallocated_deposit(token, recipient, amount, tx_ref)`.
+fn refund_unallocated_invoke<'a>(
+    t: &'a T,
+    recipient: &Address,
+    amount: i128,
+    tx_ref: &BytesN<32>,
+) -> MockAuthInvoke<'a> {
+    MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "refund_unallocated_deposit",
+        args: (t.xlm.clone(), recipient.clone(), amount, tx_ref.clone()).into_val(&t.env),
+        sub_invokes: &[],
+    }
+}
+
+/// Test A: the customer sends exactly the quote shown at creation, then XLM
+/// falls 0.5% (the live quote rises about 0.5%) before the arbiter
+/// reconciles. Inside the 150 bps guard the deposit is locked as sent.
+#[test]
+fn reconcile_accepts_exact_creation_quote_after_half_percent_fx_tick() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let sent = t.quoted(id);
+    t.send_direct(&t.payer, id, sent);
+    t.set_xlm(2_985, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert!(live > sent, "the live quote must now exceed the deposit");
+    // 0.5025% short of the live quote, well inside 150 bps.
+    assert!((live - sent) * 10_000 <= live * 60);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xA0));
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funded_amount, sent);
+    assert_eq!(inv.funding_method, FundingMethod::DirectReconcile);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), sent);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    // Releases still pay out the full deposit with 0 dust.
+    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), sent);
+}
+
+#[test]
+fn reconcile_still_rejects_a_deposit_below_the_slippage_floor() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let quoted = t.quoted(id);
+    // 2% short of the quote: outside the 150 bps tolerance.
+    t.send_direct(&t.payer, id, quoted * 98 / 100);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xA1)),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+    assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Draft);
+}
+
+/// Test B, large FX move: the customer sent the exact creation quote, XLM
+/// fell 5% so the invoice cannot be reconciled any more. The arbiter refunds
+/// 100% of the stranded deposit to the verified sender, the tx_ref cannot be
+/// replayed, and a funded invoice in the same escrow is untouched.
+#[test]
+fn stranded_deposit_after_large_fx_move_is_refunded_and_funded_invoices_stay_intact() {
+    let t = T::new();
+    // An unrelated invoice that is already funded and locked.
+    let locked = t.create(None);
+    let locked_amount = t.fund(locked);
+
+    let customer = Address::generate(&t.env);
+    StellarAssetClient::new(&t.env, &t.xlm).mint(&customer, &10_000_000_000);
+    let id = t.create(Some(customer.clone()));
+    let sent = t.quoted(id);
+    t.send_direct(&customer, id, sent);
+    t.set_xlm(2_850, NOW);
+    let transfer = t.tx_ref(0xB0);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &customer, &transfer),
+        Err(Ok(WaybillError::SlippageExceeded))
+    );
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), sent);
+
+    // More than the unallocated balance would dip into invoice `locked`.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &(sent + 1), &transfer),
+        Err(Ok(WaybillError::InsufficientUnallocated))
+    );
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &0, &transfer),
+        Err(Ok(WaybillError::AmountTooLow))
+    );
+
+    let refunded = t
+        .escrow
+        .refund_unallocated_deposit(&t.xlm, &customer, &sent, &transfer);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.arbiter);
+    assert_eq!(refunded, sent);
+    assert_eq!(t.bal(&customer), 10_000_000_000);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    assert_eq!(
+        t.escrow.get_reconciled_tx(&transfer),
+        Some(REFUNDED_TX_MARKER)
+    );
+
+    // Replay fails with TxAlreadyReconciled (#28), for a refund and for a reconcile.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &customer, &1, &transfer),
+        Err(Ok(WaybillError::TxAlreadyReconciled))
+    );
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &customer, &transfer),
+        Err(Ok(WaybillError::TxAlreadyReconciled))
+    );
+
+    // Invoice `locked` keeps every stroop and still releases in full.
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), locked_amount);
+    assert_eq!(t.bal(&t.escrow.address), locked_amount);
+    t.escrow.release_milestone(&locked, &0);
+    t.escrow.release_milestone(&locked, &1);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+/// Test B, late partial payment: half the quote arrives after expiry.
+/// `refund_expired` has nothing to return (the invoice was never funded),
+/// so before this fix the deposit was trapped; now the arbiter returns it.
+#[test]
+fn late_partial_deposit_after_expiry_is_refunded_in_full() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let start = t.bal(&t.payer);
+    let partial = t.quoted(id) / 2;
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    t.set_xlm(3_000, NOW + 8 * DAY);
+    t.fiat
+        .set_price(&symbol_short!("EUR"), &price14(10_702), &(NOW + 8 * DAY));
+    t.send_direct(&t.payer, id, partial);
+    assert_eq!(
+        t.escrow
+            .try_reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xB1)),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+    assert_eq!(t.escrow.refund_expired(&id), 0);
+    assert_eq!(t.bal(&t.payer), start - partial);
+    let back = t
+        .escrow
+        .refund_unallocated_deposit(&t.xlm, &t.payer, &partial, &t.tx_ref(0xB1));
+    assert_eq!(back, partial);
+    assert_eq!(t.bal(&t.payer), start);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+}
+
+#[test]
+fn overpayment_excess_stays_unallocated_and_is_refundable() {
+    let t = T::new();
+    let id = t.create(Some(t.payer.clone()));
+    let quoted = t.quoted(id);
+    let excess = 123_456_789;
+    t.send_direct(&t.payer, id, quoted + excess);
+    let inv = t
+        .escrow
+        .reconcile_direct_muxed_deposit(&id, &t.payer, &t.tx_ref(0xC0));
+    // Locks unallocated.min(target); the excess stays unallocated.
+    assert_eq!(inv.funded_amount, quoted);
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), excess);
+    // The reconciled tx_ref is spent; the excess refund uses its own reference.
+    assert_eq!(
+        t.escrow
+            .try_refund_unallocated_deposit(&t.xlm, &t.payer, &excess, &t.tx_ref(0xC0)),
+        Err(Ok(WaybillError::TxAlreadyReconciled))
+    );
+    let before = t.bal(&t.payer);
+    t.escrow
+        .refund_unallocated_deposit(&t.xlm, &t.payer, &excess, &t.tx_ref(0xC1));
+    assert_eq!(t.bal(&t.payer), before + excess);
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), quoted);
+    assert_eq!(t.bal(&t.escrow.address), quoted);
+}
+
+#[test]
+fn refund_unallocated_requires_the_arbiter() {
+    let t = T::new();
+    let id = t.create(None);
+    let amount = t.quoted(id);
+    t.send_direct(&t.payer, id, amount);
+    let r = t.tx_ref(0xD0);
+    for who in [&t.creator, &t.payer] {
+        let invoke = refund_unallocated_invoke(&t, &t.payer, amount, &r);
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert!(matches!(
+            t.escrow
+                .try_refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r),
+            Err(Err(_))
+        ));
+    }
+    t.env.set_auths(&[]);
+    assert!(t
+        .escrow
+        .try_refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r)
+        .is_err());
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), amount);
+    assert_eq!(t.escrow.get_reconciled_tx(&r), None);
+    let invoke = refund_unallocated_invoke(&t, &t.payer, amount, &r);
+    t.env.mock_auths(&[MockAuth {
+        address: &t.arbiter,
+        invoke: &invoke,
+    }]);
+    assert_eq!(
+        t.escrow
+            .refund_unallocated_deposit(&t.xlm, &t.payer, &amount, &r),
+        amount
+    );
+}
+
+/// Test C: XLM falls 5% after creation, so funding fails the slippage
+/// guard. The creator refreshes the quote and the invoice funds cleanly.
+#[test]
+fn requote_refreshes_a_drifted_draft_so_funding_succeeds() {
+    let t = T::new();
+    let id = t.create(None);
+    let old = t.quoted(id);
+    t.set_xlm(2_850, NOW);
+    let live = t.escrow.quote_invoice(&id).pay_amount_stroops;
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &live),
+        Err(Ok(WaybillError::SlippageExceeded))
+    );
+    let q = t.escrow.requote_invoice(&id);
+    let auths = t.env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, t.creator);
+    assert_eq!(q.pay_amount_stroops, live);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.quoted_pay_amount_stroops, live);
+    assert_eq!(inv.quoted_fx_rate_e7, q.fx_rate_e7);
+    assert!(inv.quoted_pay_amount_stroops > old);
+    t.escrow.deposit_for_invoice(&t.payer, t.muxed(id), &live);
+    let inv = t.escrow.get_invoice(&id);
+    assert_eq!(inv.status, InvoiceStatus::Funded);
+    assert_eq!(inv.funded_amount, live);
+    // A funded invoice keeps its locked quote.
+    assert_eq!(
+        t.escrow.try_requote_invoice(&id),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+}
+
+#[test]
+fn requote_is_creator_only_and_never_after_expiry() {
+    let t = T::new();
+    let id = t.create(None);
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "requote_invoice",
+        args: (id,).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    t.env.mock_auths(&[MockAuth {
+        address: &t.payer,
+        invoke: &invoke,
+    }]);
+    assert!(matches!(t.escrow.try_requote_invoice(&id), Err(Err(_))));
+    t.env.mock_all_auths();
+    t.env.ledger().set_timestamp(NOW + 8 * DAY);
+    assert_eq!(
+        t.escrow.try_requote_invoice(&id),
+        Err(Ok(WaybillError::InvalidInvoiceState))
+    );
+    assert_eq!(
+        t.escrow.try_requote_invoice(&4242),
+        Err(Ok(WaybillError::InvoiceNotFound))
+    );
+}
+
+#[test]
+fn escrow_propagates_oracle_divergence() {
+    let t = T::new();
+    t.redstone
+        .set_price(&String::from_str(&t.env, "XLM"), &price8(3_300), &NOW);
+    assert_eq!(
+        t.escrow.try_create_invoice(
+            &t.creator,
+            &None,
+            &String::from_str(&t.env, "Diverged"),
+            &symbol_short!("EUR"),
+            &AMOUNT_E7,
+            &t.xlm,
+            &symbol_short!("XLM"),
+            &150,
+            &(NOW + DAY),
+            &t.milestones(&[10_000]),
+            &t.splits(),
+        ),
+        Err(Ok(WaybillError::OracleDivergence))
+    );
 }
