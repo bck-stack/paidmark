@@ -145,7 +145,7 @@ async function main() {
       scv.address(deployer.publicKey()),
       scv.option(null),
       scv.string("EU Advisory Sprint (USDC)"),
-      scv.symbol("EURC"),
+      scv.symbol("EUR"),
       scv.i128(toE7("2.5")),
       scv.address(TESTNET.usdcSac),
       scv.symbol("USDC"),
@@ -161,7 +161,7 @@ async function main() {
 
   const quoteVal = (await chain.read(escrowId, "quote_invoice", [scv.u64(invoiceId)])).value;
   const payStroops = BigInt(quoteVal.pay_amount_stroops);
-  console.log(`[usdc] live Reflector EURC/USDC quote: 2.50 EUR = ${fromE7(payStroops)} USDC`);
+  console.log(`[usdc] live Reflector fiat EUR/USD and USDC quote: 2.50 EUR = ${fromE7(payStroops)} USDC`);
 
   console.log(`[usdc] funding invoice #${invoiceId} via passkey secp256r1 + FeeBumpTransaction...`);
   const depRes = await chain.invoke({

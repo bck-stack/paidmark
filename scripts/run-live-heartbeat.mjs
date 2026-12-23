@@ -3,7 +3,8 @@
  * Autonomous live Testnet heartbeat. Runs N consecutive read-only checks
  * against the deployed contracts (0 XLM spent, nothing submitted):
  *
- * - Reflector EURC / USDC / XLM prices and staleness via waybill-fx-guard.health,
+ * - Reflector fiat EUR/USD, USDC and XLM prices and staleness via waybill-fx-guard.health,
+ * - the RedStone cross-check of XLM and USDC (no divergence beyond the guard),
  * - the USDC depeg guard,
  * - waybill-escrow.get_stats,
  * - invoice #1001 (Completed) and #1003 (Funded),
@@ -67,7 +68,10 @@ async function main() {
   );
 
   const existing = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
-  const previous = Array.isArray(existing?.runs) ? existing.runs : [];
+  // Runs belong to one escrow deployment; after a redeploy the log starts over.
+  const sameEscrow = existing?.escrowContractId === deployment.contracts.escrow.contractId;
+  if (existing && !sameEscrow) console.log(`previous log was for escrow ${String(existing.escrowContractId).slice(0, 8)}...; starting a fresh log for the new deployment\n`);
+  const previous = sameEscrow && Array.isArray(existing?.runs) ? existing.runs : [];
   const fresh = [];
   for (let i = 0; i < runs; i++) {
     if (i > 0 && interval > 0) await new Promise((r) => setTimeout(r, interval));

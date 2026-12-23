@@ -14,7 +14,7 @@
 
 Waybill is invoicing and milestone escrow for freelancers and studios on Stellar Protocol 30. A studio bills a client in EUR or USD. The client pays in Circle USDC (the default rail) or XLM from a passkey smart account that holds 0 XLM for fees. Every invoice has its own CAP-84 `W...` deposit address, so no memo is ever needed, and each milestone release splits the money atomically between contractor, tax vault and studio accounts. The studio itself can also be a passkey smart account: its own `C...` address signs `create_invoice` and `cancel_invoice` as the on-chain seller.
 
-**What is live and what is a demo convenience.** Every contract call, FX quote, passkey check and settlement described here runs live on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`; nothing is deployed on Mainnet. One part is a convenience for reviewers: the one-click showcase demo payer signs with a server-held Testnet software P-256 key, so anyone without a biometric device can try gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey (FaceID, TouchID, Windows Hello, or a non-extractable WebCrypto key) that you control.
+**What is live and what is a demo convenience.** Every contract call, FX quote, passkey check and settlement described here runs live on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`; nothing is deployed on Mainnet. One part is a convenience for visitors: the one-click showcase demo payer signs with a server-held Testnet software P-256 key, so anyone without a biometric device can try gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey (FaceID, TouchID, Windows Hello, or a non-extractable WebCrypto key) that you control.
 
 ## The problem
 
@@ -134,7 +134,7 @@ Also `pnpm waybill invoice <id>` for live invoice, milestone and receipt data. O
 | `waybill-escrow` | [`CCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHONEK`](https://stellar.expert/explorer/testnet/contract/CCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHONEK) | 37,229 B |
 | `waybill-passkey-account` | one instance per user, deployed by the factory (Wasm `428d41be...1a9c`) | 13,772 B |
 
-All 4 deployed Wasm hashes match `stellar contract build` byte-for-byte, including the Round-3 hardened escrow (arbiter-only reconcile with single-use `tx_ref`, 7-day contractor review/dispute window, 14-day arbiter dispute timeout) and 4-parameter factory salt. Round 4 added no contract change: passkey seller identity and USDC settlement run on these same contracts. `scripts/extend-ttl.mjs` extended all 4 code entries, the 3 contract instances, the 4 demo, recovery and studio passkey accounts and invoices #1001 to #1009 to ledger 7,096,020 or later (about 1 February 2027).
+All 4 deployed Wasm hashes match `stellar contract build` byte-for-byte, including the hardened escrow (arbiter-only reconcile with single-use `tx_ref`, 7-day contractor review/dispute window, 14-day arbiter dispute timeout) and 4-parameter factory salt. Passkey seller identity and USDC settlement run on these same contracts. `scripts/extend-ttl.mjs` extended all 4 code entries, the 3 contract instances, the 4 demo, recovery and studio passkey accounts and invoices #1001 to #1009 to ledger 7,096,020 or later (about 1 February 2027).
 
 References: Reflector oracle `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`, native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, Testnet USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. USDC split vaults (receive-only `G...` accounts with a USDC trustline): tax `GBGD...7ZZL`, studio ops `GBTX...J435`.
 
@@ -192,7 +192,7 @@ The full route list is at `/llms.txt`. Routes for the flows above:
 
 Upstream errors from RPC or Horizon are returned as readable text with code `UpstreamError`, never as `[object Object]`.
 
-## Honest scope
+## Scope and limits
 
 | Area | Testnet today | Not done |
 | --- | --- | --- |
@@ -228,9 +228,9 @@ tests/e2e/   waybill.e2e.test.mjs (pnpm test:e2e)
 deployments/ testnet.json, live-runs.json (heartbeat log)
 ```
 
-See `ARCHITECTURE.md`, `SECURITY.md`, `AUDIT_REPORT.md` and `DIFFICULTIES.md` (engineering problems we hit on Testnet and how they were fixed) for details. License: MIT.
+See `ARCHITECTURE.md`, `SECURITY.md`, `AUDIT_REPORT.md` and `DIFFICULTIES.md` (engineering problems I hit on Testnet and how they were fixed) for details. License: MIT.
 
 ## Development timeline
 
 Waybill was developed locally and tested against Stellar Testnet before the initial commit.
-The repository history therefore starts with a working codebase; later commits are the audit rounds and hardening fixes described in `AUDIT_REPORT.md`.
+The repository history therefore starts with a working codebase; the later commits are the fixes described in `AUDIT_REPORT.md`.

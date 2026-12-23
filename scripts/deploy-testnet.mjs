@@ -1,12 +1,26 @@
 #!/usr/bin/env node
 /**
- * Deploys the 4 Waybill contracts to Stellar Testnet (the escrow arbiter,
- * which reconciles plain transfers and resolves milestone disputes, is the
- * freshly generated API sponsor) and records live proof
- * transactions in deployments/testnet.json: proofs 1 to 11 and Proof #14
+ * Deploys the 4 Waybill contracts to Stellar Testnet and records live proof
+ * transactions in deployments/testnet.json: proofs 1 to 11, Proof #14
  * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
- * through `delegate_auth`, fee-bumped). Proofs 12 and 13 (live USDC
- * settlement) are added afterwards by scripts/prove-usdc-invoice.mjs.
+ * through `delegate_auth`, fee-bumped), Proof #17 (`refund_unallocated_deposit`
+ * of an underpaid direct W... transfer, single-use tx_ref) and Proof #18
+ * (`requote_invoice`). Proofs 12 and 13 (live USDC settlement) are added
+ * afterwards by scripts/prove-usdc-invoice.mjs.
+ *
+ * Three separate demo keys (role separation):
+ * - WAYBILL_SPONSOR_SECRET: fee source of every FeeBumpTransaction (and the
+ *   Testnet demo faucet); no contract role,
+ * - WAYBILL_ARBITER_SECRET: the escrow `arbiter` (reconcile, unallocated
+ *   refunds, dispute resolution),
+ * - WAYBILL_GUARDIAN_SECRET: the CAP-71 demo recovery guardian
+ *   (`rotate_passkey` only).
+ * The sponsor, relayer channel and external payer keys are reused from an
+ * existing .env; the arbiter and guardian keys are generated once and kept.
+ *
+ * waybill-fx-guard reads three oracles: the Reflector crypto feed (XLM,
+ * USDC), the Reflector fiat feed (real EUR/USD) and the RedStone adapter
+ * (second source for XLM and USDC, OracleDivergence beyond 200 bps).
  *
  * Usage: node scripts/deploy-testnet.mjs [--skip-build]
  *
@@ -47,7 +61,26 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WASM_DIR = join(ROOT, "target", "wasm32v1-none", "release");
 const IDENTITY = process.env.WAYBILL_DEPLOYER_IDENTITY ?? "waybill-dev";
 const STALENESS_SECS = 900;
+/** Reflector fiat feed window (it publishes every 5 minutes). */
+const FIAT_STALENESS_SECS = 3_600;
+/** RedStone pushes on deviation or about once a day on Testnet. */
+const SECONDARY_STALENESS_SECS = 86_400;
+const MAX_DEVIATION_BPS = 200;
 const DEPEG_BPS = 200;
+const REFLECTOR_FIAT_ORACLE = "CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W";
+const REDSTONE_ADAPTER = "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3";
+const CCTP = {
+  domain: 27,
+  tokenMessengerMinter: "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+  messageTransmitter: "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY",
+  cctpForwarder: "CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ",
+};
+const TEST_ANCHOR = {
+  domain: "testanchor.stellar.org",
+  webAuthForContractsEndpoint: "https://testanchor.stellar.org/sep45/auth",
+  webAuthContractId: "CD3LA6RKF5D2FN2R2L57MWXLBRSEWWENE74YBEFZSSGNJRJGICFGQXMX",
+  transferServerSep24: "https://testanchor.stellar.org/sep24",
+};
 const SLIPPAGE_BPS = 150;
 const INVOICE_EUR = "25";
 /** RP ID of the server-held demo passkeys; their accounts pin SHA-256 of it. */
@@ -56,6 +89,31 @@ const PHISHING_RP_ID = "waybill-login.evil";
 const STELLAR = process.platform === "win32" ? "stellar.exe" : "stellar";
 
 const log = (...a) => console.log("[deploy]", ...a);
+
+/** KEY=VALUE pairs of the local .env (values are kept in memory only, never printed). */
+function readEnvFile() {
+  const file = join(ROOT, ".env");
+  const out = new Map();
+  if (!existsSync(file)) return out;
+  for (const raw of readFileSync(file, "utf8").split(/\r?\n/)) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(raw.trim());
+    if (m) out.set(m[1], m[2].replace(/^["']|["']$/g, ""));
+  }
+  return out;
+}
+
+/** The keypair stored under `name` in .env, or a fresh one. */
+function keyFromEnv(env, name) {
+  const s = env.get(name);
+  if (s) {
+    try {
+      return { kp: Keypair.fromSecret(s), reused: true };
+    } catch {
+      /* malformed: replace it */
+    }
+  }
+  return { kp: Keypair.random(), reused: false };
+}
 
 function cli(args, { capture = true } = {}) {
   const r = spawnSync(STELLAR, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -193,28 +251,59 @@ async function main() {
 
   const fx = deploy(fxWasm.wasmHash, [
     "--admin", deployerPublic,
-    "--reflector_oracle", TESTNET.reflectorOracle,
+    "--crypto_oracle", TESTNET.reflectorOracle,
+    "--fiat_oracle", REFLECTOR_FIAT_ORACLE,
+    "--secondary_oracle", REDSTONE_ADAPTER,
     "--max_staleness_secs", String(STALENESS_SECS),
+    "--fiat_max_staleness_secs", String(FIAT_STALENESS_SECS),
+    "--secondary_max_staleness_secs", String(SECONDARY_STALENESS_SECS),
     "--depeg_tolerance_bps", String(DEPEG_BPS),
+    "--max_deviation_bps", String(MAX_DEVIATION_BPS),
   ]);
   log(`fx-guard ${fx.contractId}`);
   const factory = deploy(factoryWasm.wasmHash, ["--admin", deployerPublic, "--account_wasm_hash", accountWasm.wasmHash]);
   log(`account-factory ${factory.contractId}`);
-  // Helper keys exist before the escrow so the API sponsor can be its
-  // arbiter: the only party allowed to reconcile plain transfers (with a
-  // verified tx_ref) and to resolve milestone disputes.
-  const relayer = Keypair.random();
-  const sponsor = Keypair.random();
+  // Three separate role keys. The arbiter exists before the escrow because
+  // it is a constructor argument: the only party allowed to reconcile plain
+  // transfers (with a verified tx_ref), refund unallocated deposits and
+  // resolve milestone disputes.
+  const envFile = readEnvFile();
+  const sponsorKey = keyFromEnv(envFile, "WAYBILL_SPONSOR_SECRET");
+  const relayerKey = keyFromEnv(envFile, "WAYBILL_CHANNEL_SECRET");
+  const arbiterKey = keyFromEnv(envFile, "WAYBILL_ARBITER_SECRET");
+  const guardianKey = keyFromEnv(envFile, "WAYBILL_GUARDIAN_SECRET");
+  const externalKey = keyFromEnv(envFile, "WAYBILL_EXTERNAL_PAYER_SECRET");
+  const sponsor = sponsorKey.kp;
+  const relayer = relayerKey.kp;
+  const arbiter = arbiterKey.kp;
+  const guardian = guardianKey.kp;
+  const externalPayer = externalKey.kp;
+  if (new Set([sponsor.publicKey(), arbiter.publicKey(), guardian.publicKey()]).size !== 3) {
+    throw new Error("the fee sponsor, escrow arbiter and recovery guardian keys must be three different keys");
+  }
+  for (const [name, k] of [["fee sponsor", sponsorKey], ["relayer channel", relayerKey], ["escrow arbiter", arbiterKey], ["recovery guardian", guardianKey], ["external payer", externalKey]]) {
+    log(`${name}: ${k.kp.publicKey()} (${k.reused ? "reused from .env" : "generated"})`);
+  }
+  // Persist freshly generated keys before the escrow names the arbiter, so a
+  // failure later in this run cannot orphan the deployed arbiter role.
+  const fresh = [["WAYBILL_SPONSOR_SECRET", sponsorKey], ["WAYBILL_CHANNEL_SECRET", relayerKey], ["WAYBILL_ARBITER_SECRET", arbiterKey], ["WAYBILL_GUARDIAN_SECRET", guardianKey], ["WAYBILL_EXTERNAL_PAYER_SECRET", externalKey]].filter(([, k]) => !k.reused);
+  if (fresh.length) {
+    for (const [name, k] of fresh) envFile.set(name, k.kp.secret());
+    const head = "# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file.";
+    writeFileSync(join(ROOT, ".env"), [head, ...[...envFile].map(([k, v]) => `${k}=${v}`)].join("\n") + "\n");
+    log(`saved ${fresh.length} new role key(s) to .env (gitignored)`);
+  }
   const taxVault = Keypair.random();
   const studioOps = Keypair.random();
-  const externalPayer = Keypair.random();
-  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId, "--arbiter", sponsor.publicKey()]);
-  log(`escrow ${escrow.contractId} (arbiter: API sponsor ${sponsor.publicKey()})`);
+  const escrow = deploy(escrowWasm.wasmHash, ["--admin", deployerPublic, "--fx_guard", fx.contractId, "--arbiter", arbiter.publicKey()]);
+  log(`escrow ${escrow.contractId} (arbiter ${arbiter.publicKey()}, not the fee sponsor)`);
 
   /* -------- 2. helper Testnet accounts -------- */
   for (const [name, kp] of [
     ["relayer", relayer],
     ["api sponsor", sponsor],
+    ["escrow arbiter", arbiter],
+    ["recovery guardian", guardian],
     ["tax vault", taxVault],
     ["studio ops", studioOps],
     ["external payer", externalPayer],
@@ -248,13 +337,21 @@ async function main() {
     source: deployer,
     contractId: fx.contractId,
     method: "quote_settlement",
-    args: [scv.symbol("EURC"), scv.i128(amountE7), scv.symbol("XLM")],
+    args: [scv.symbol("EUR"), scv.i128(amountE7), scv.symbol("XLM")],
   });
   const q = quoteTx.returnValue;
-  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from live Reflector EURC and XLM prices", quoteTx, {
+  const fxHealth0 = (await chain.read(fx.contractId, "health")).value;
+  record(1, "waybill-fx-guard.quote_settlement: 25 EUR to XLM from the live Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against RedStone", quoteTx, {
     contract: "waybill-fx-guard",
     quote: q,
-    summary: `25 EUR = ${fromE7(q.pay_amount_stroops, 7)} XLM (EURC $${fromE7(q.invoice_price_e7, 4)}, XLM $${fromE7(q.pay_usd_e7, 4)})`,
+    redstone: {
+      xlmUsdE7: fxHealth0.secondary_xlm_usd_e7,
+      xlmDeviationBps: fxHealth0.xlm_deviation_bps,
+      maxDeviationBps: fxHealth0.max_deviation_bps,
+      fresh: fxHealth0.secondary_fresh,
+      diverged: fxHealth0.diverged,
+    },
+    summary: `25 EUR = ${fromE7(q.pay_amount_stroops, 7)} XLM (fiat EUR/USD $${fromE7(q.invoice_price_e7, 4)}, XLM $${fromE7(q.pay_usd_e7, 4)}; RedStone XLM $${fromE7(fxHealth0.secondary_xlm_usd_e7, 4)}, ${fxHealth0.xlm_deviation_bps} bps apart)`,
   });
 
   /* -------- Tx 2 / 3: passkey smart accounts via factory (fee-bumped) -------- */
@@ -339,7 +436,7 @@ async function main() {
         scv.address(deployerPublic),
         scv.option(payer ? scv.address(payer) : null),
         scv.string(reference),
-        scv.symbol("EURC"),
+        scv.symbol("EUR"),
         scv.i128(amountE7),
         scv.address(TESTNET.nativeSac),
         scv.symbol("XLM"),
@@ -431,15 +528,15 @@ async function main() {
     muxedAddress: w2,
     amountStroops: amount2.toString(),
   });
-  // The arbiter (API sponsor) signs, passing Proof #8's transaction hash as
-  // tx_ref; the contract stores it so the same transfer can never fund a
-  // second invoice.
+  // The arbiter key (not the fee sponsor) signs, passing Proof #8's
+  // transaction hash as tx_ref; the contract stores it so the same transfer
+  // can never fund a second invoice.
   const rec = await chain.invoke({
     source: relayer,
     contractId: escrow.contractId,
     method: "reconcile_direct_muxed_deposit",
     args: [scv.u64(id2), scv.address(externalPayer.publicKey()), scv.bytes(hexToBytes(direct.hash))],
-    signers: { [sponsor.publicKey()]: sponsor },
+    signers: { [arbiter.publicKey()]: arbiter },
   });
   const reconciledInto = (await chain.read(escrow.contractId, "get_reconciled_tx", [scv.bytes(hexToBytes(direct.hash))])).value;
   if (Number(reconciledInto) !== id2) throw new Error(`get_reconciled_tx(${direct.hash}) is ${reconciledInto}, expected ${id2}`);
@@ -447,11 +544,11 @@ async function main() {
     contract: "waybill-escrow",
     invoiceId: id2,
     fundingMethod: rec.returnValue.funding_method,
-    arbiter: sponsor.publicKey(),
+    arbiter: arbiter.publicKey(),
     txRef: direct.hash,
   });
 
-  /* -------- Tx 10: active funded invoice for judges -------- */
+  /* -------- Tx 10: active funded invoice for visitors -------- */
   const c3 = await createInvoice("Website Rebuild Phase 2", null);
   const id3 = Number(c3.returnValue);
   setup(`waybill-escrow.create_invoice #${id3}`, c3, { invoiceId: id3 });
@@ -496,8 +593,9 @@ async function main() {
   );
 
   /* -------- Tx 14: CAP-71 guardian passkey recovery -------- */
-  // A guardian-backed account whose guardian is the API sponsor, so the
-  // running API can recover it again through POST /api/passkey/rotate.
+  // A guardian-backed account whose guardian is the API's recovery guardian
+  // key (not the fee sponsor), so the running API can recover it again
+  // through POST /api/passkey/rotate.
   const lostKey = await createSoftwarePasskey(DEMO_RP_ID);
   const replacementKey = await createSoftwarePasskey(DEMO_RP_ID);
   const guardedDeploy = await chain.invoke({
@@ -505,19 +603,19 @@ async function main() {
     feeBump: deployer,
     contractId: factory.contractId,
     method: "deploy_passkey_account",
-    args: [scv.bytes(lostKey.credentialId), scv.bytes(lostKey.publicKey), scv.address(sponsor.publicKey()), scv.bytes(pinnedRpIdHash)],
+    args: [scv.bytes(lostKey.credentialId), scv.bytes(lostKey.publicKey), scv.address(guardian.publicKey()), scv.bytes(pinnedRpIdHash)],
   });
   const recoveryAccount = guardedDeploy.returnValue;
-  setup(`waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${sponsor.publicKey()}`, guardedDeploy, {
+  setup(`waybill-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${guardian.publicKey()}`, guardedDeploy, {
     account: recoveryAccount,
-    guardian: sponsor.publicKey(),
+    guardian: guardian.publicKey(),
   });
   // A small balance, so the payment attempt below can only fail on auth.
   setup(
     "Fund the recovery demo account with 5 Testnet XLM",
     await chain.transfer(TESTNET.nativeSac, deployer, recoveryAccount, toE7("5")),
   );
-  const guardianSigner = { kind: "delegates", delegates: [sponsor] };
+  const guardianSigner = { kind: "delegates", delegates: [guardian] };
   // The guardian must not be able to move funds: delegated auth for a SAC
   // transfer is rejected by __check_auth in the enforcing simulation, so
   // nothing is submitted.
@@ -528,7 +626,7 @@ async function main() {
       feeBump: deployer,
       contractId: TESTNET.nativeSac,
       method: "transfer",
-      args: [scv.address(recoveryAccount), scv.address(sponsor.publicKey()), scv.i128(1n)],
+      args: [scv.address(recoveryAccount), scv.address(guardian.publicKey()), scv.i128(1n)],
       signers: { [recoveryAccount]: guardianSigner },
     });
   } catch (e) {
@@ -551,7 +649,7 @@ async function main() {
   if (signerAfter.public_key !== bytesToHex(replacementKey.publicKey) || Number(signerAfter.rotation_count) !== 1) {
     throw new Error("rotate_passkey did not install the replacement passkey");
   }
-  if (signerAfter.guardian !== sponsor.publicKey() || signerAfter.rp_id_hash !== bytesToHex(pinnedRpIdHash)) {
+  if (signerAfter.guardian !== guardian.publicKey() || signerAfter.rp_id_hash !== bytesToHex(pinnedRpIdHash)) {
     throw new Error("rotation changed the guardian or the RP ID pin");
   }
   // The replacement key now verifies on the same C... address.
@@ -568,7 +666,7 @@ async function main() {
     {
       contract: "waybill-passkey-account",
       account: recoveryAccount,
-      guardian: sponsor.publicKey(),
+      guardian: guardian.publicKey(),
       credentialType: "addressWithDelegates",
       oldCredentialIdHex: signerBefore.credential_id,
       newCredentialIdHex: signerAfter.credential_id,
@@ -578,6 +676,105 @@ async function main() {
       guardianPaymentRejection,
     },
   );
+
+  /* -------- Tx 17: refund_unallocated_deposit -------- */
+  // A real customer sends half the quote straight to W...: below the
+  // slippage floor, so it can never be reconciled. The arbiter refunds the
+  // exact stroops to the verified sender, with that transfer's hash as the
+  // single-use tx_ref; the funded invoices above are untouched.
+  const c4 = await createInvoice("Underpaid direct transfer (refund proof)", externalPayer.publicKey());
+  const id4 = Number(c4.returnValue);
+  const w4 = deriveInvoiceAddress(escrow.contractId, id4);
+  setup(`waybill-escrow.create_invoice #${id4} bound to the external payer`, c4, { invoiceId: id4 });
+  const quote4 = await liveQuote(id4);
+  const partial = quote4 / 2n;
+  const trackedBefore = BigInt((await chain.read(escrow.contractId, "tracked_balance", [scv.address(TESTNET.nativeSac)])).value);
+  const under = await chain.transfer(TESTNET.nativeSac, externalPayer, w4, partial);
+  setup(`Plain SAC transfer of half the quote (${fromE7(partial, 7)} XLM) from the external wallet to ${w4}`, under, { invoiceId: id4, amountStroops: partial.toString() });
+  let reconcileRejection = "accepted";
+  try {
+    await chain.read(escrow.contractId, "reconcile_direct_muxed_deposit", [scv.u64(id4), scv.address(externalPayer.publicKey()), scv.bytes(hexToBytes(under.hash))]);
+  } catch (e) {
+    reconcileRejection = e?.errorName ?? String(e?.message ?? e);
+  }
+  if (reconcileRejection !== "AmountTooLow") throw new Error(`the underpaid transfer was not rejected with AmountTooLow: ${reconcileRejection}`);
+  const extBefore = await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey());
+  const refund = await chain.invoke({
+    source: relayer,
+    feeBump: sponsor,
+    contractId: escrow.contractId,
+    method: "refund_unallocated_deposit",
+    args: [scv.address(TESTNET.nativeSac), scv.address(externalPayer.publicKey()), scv.i128(partial), scv.bytes(hexToBytes(under.hash))],
+    signers: { [arbiter.publicKey()]: arbiter },
+  });
+  const extAfter = await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey());
+  if (extAfter - extBefore !== partial) throw new Error(`the external payer received ${extAfter - extBefore}, expected ${partial}`);
+  const trackedAfter = BigInt((await chain.read(escrow.contractId, "tracked_balance", [scv.address(TESTNET.nativeSac)])).value);
+  if (trackedAfter !== trackedBefore) throw new Error("refund_unallocated_deposit changed the tracked (funded) balance");
+  let replayRejection = "accepted";
+  try {
+    await chain.read(escrow.contractId, "refund_unallocated_deposit", [scv.address(TESTNET.nativeSac), scv.address(externalPayer.publicKey()), scv.i128(1n), scv.bytes(hexToBytes(under.hash))]);
+  } catch (e) {
+    replayRejection = e?.errorName ?? String(e?.message ?? e);
+  }
+  if (replayRejection !== "TxAlreadyReconciled") throw new Error(`replay was not rejected with TxAlreadyReconciled: ${replayRejection}`);
+  record(
+    17,
+    `waybill-escrow.refund_unallocated_deposit: an underpaid direct transfer to ${w4} (invoice #${id4}, half the quote, AmountTooLow on reconcile) returned 100% to its sender by the arbiter; tx_ref = that transfer's hash, replay rejected with TxAlreadyReconciled (#28), tracked escrow unchanged`,
+    refund,
+    {
+      contract: "waybill-escrow",
+      invoiceId: id4,
+      muxedAddress: w4,
+      arbiter: arbiter.publicKey(),
+      transferTx: under.hash,
+      refundedStroops: partial.toString(),
+      trackedBeforeStroops: trackedBefore.toString(),
+      trackedAfterStroops: trackedAfter.toString(),
+      reconcileRejection,
+      replayRejection,
+    },
+  );
+
+  /* -------- Tx 18: requote_invoice -------- */
+  const c5 = await createInvoice("Long-lived retainer (requote proof)", null);
+  const id5 = Number(c5.returnValue);
+  setup(`waybill-escrow.create_invoice #${id5}`, c5, { invoiceId: id5 });
+  const before5 = (await chain.read(escrow.contractId, "get_invoice", [scv.u64(id5)])).value;
+  const requote = await chain.invoke({
+    source: deployer,
+    contractId: escrow.contractId,
+    method: "requote_invoice",
+    args: [scv.u64(id5)],
+  });
+  const after5 = (await chain.read(escrow.contractId, "get_invoice", [scv.u64(id5)])).value;
+  if (after5.quoted_pay_amount_stroops !== requote.returnValue.pay_amount_stroops) throw new Error("requote_invoice did not store the live quote");
+  record(
+    18,
+    `waybill-escrow.requote_invoice #${id5}: the creator refreshed a Draft quote from the live fx-guard (${fromE7(before5.quoted_pay_amount_stroops, 7)} -> ${fromE7(after5.quoted_pay_amount_stroops, 7)} XLM), so a long-lived invoice stays payable after XLM moves beyond its slippage guard`,
+    requote,
+    {
+      contract: "waybill-escrow",
+      invoiceId: id5,
+      previousPayAmountStroops: before5.quoted_pay_amount_stroops,
+      quotedPayAmountStroops: after5.quoted_pay_amount_stroops,
+      quotedFxRateE7: after5.quoted_fx_rate_e7,
+    },
+  );
+
+  /* -------- live CCTP reachability (read-only) -------- */
+  const cctpLive = {};
+  for (const [k, id, m] of [
+    ["localDomain", CCTP.messageTransmitter, "get_local_domain"],
+    ["messengerPaused", CCTP.tokenMessengerMinter, "paused"],
+    ["forwarderTokenMessengerMinter", CCTP.cctpForwarder, "get_token_messenger_minter"],
+    ["forwarderMessageTransmitter", CCTP.cctpForwarder, "get_message_transmitter"],
+  ]) {
+    cctpLive[k] = (await chain.read(id, m)).value;
+  }
+  const cctpReachable =
+    Number(cctpLive.localDomain) === CCTP.domain && cctpLive.forwarderTokenMessengerMinter === CCTP.tokenMessengerMinter && cctpLive.forwarderMessageTransmitter === CCTP.messageTransmitter;
+  log(`CCTP domain ${cctpLive.localDomain}, forwarder wired: ${cctpReachable}`);
 
   const stats = (await chain.read(escrow.contractId, "get_stats")).value;
   const health = (await chain.read(fx.contractId, "health")).value;
@@ -602,15 +799,27 @@ async function main() {
     references: {
       reflectorOracle: TESTNET.reflectorOracle,
       reflectorOracleMainnet: TESTNET.reflectorOracleMainnet,
+      reflectorFiatOracle: REFLECTOR_FIAT_ORACLE,
+      redstoneAdapter: REDSTONE_ADAPTER,
       nativeXlmSac: TESTNET.nativeSac,
       usdcSac: TESTNET.usdcSac,
+      cctp: CCTP,
+      testAnchor: TEST_ANCHOR,
     },
-    config: { maxStalenessSecs: STALENESS_SECS, depegToleranceBps: DEPEG_BPS, defaultSlippageBps: SLIPPAGE_BPS },
+    config: {
+      maxStalenessSecs: STALENESS_SECS,
+      fiatMaxStalenessSecs: FIAT_STALENESS_SECS,
+      secondaryMaxStalenessSecs: SECONDARY_STALENESS_SECS,
+      maxDeviationBps: MAX_DEVIATION_BPS,
+      depegToleranceBps: DEPEG_BPS,
+      defaultSlippageBps: SLIPPAGE_BPS,
+    },
     accounts: {
       deployerAndFeeSponsor: deployerPublic,
       relayer: relayer.publicKey(),
       apiSponsor: sponsor.publicKey(),
-      escrowArbiter: sponsor.publicKey(),
+      escrowArbiter: arbiter.publicKey(),
+      recoveryGuardian: guardian.publicKey(),
       demoPayerPasskeyAccount: payerAccount,
       contractorPasskeyAccount: contractorAccount,
       taxVault: taxVault.publicKey(),
@@ -622,7 +831,38 @@ async function main() {
       { invoiceId: id1, reference: "Q4 Design Retainer", muxedAddress: w1, expectedStatus: "Completed" },
       { invoiceId: id2, reference: "Brand Sprint (external wallet)", muxedAddress: w2, expectedStatus: "Funded" },
       { invoiceId: id3, reference: "Website Rebuild Phase 2", muxedAddress: d3.w, expectedStatus: "Funded" },
+      { invoiceId: id4, reference: "Underpaid direct transfer (refund proof)", muxedAddress: w4, expectedStatus: "Draft" },
+      { invoiceId: id5, reference: "Long-lived retainer (requote proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id5), expectedStatus: "Draft" },
     ],
+    roleSeparation: {
+      roleSeparation: true,
+      feeSponsor: sponsor.publicKey(),
+      escrowArbiter: arbiter.publicKey(),
+      recoveryGuardian: guardian.publicKey(),
+      relayerChannel: relayer.publicKey(),
+      note: "Three distinct keys: the fee sponsor only pays FeeBumpTransaction fees (and Testnet demo top-ups), the arbiter only signs reconcile_direct_muxed_deposit, refund_unallocated_deposit and resolve_dispute, the guardian only signs rotate_passkey.",
+    },
+    unallocatedRefund: {
+      invoiceId: id4,
+      payer: externalPayer.publicKey(),
+      transferTx: under.hash,
+      sentStroops: partial.toString(),
+      liveQuoteStroops: quote4.toString(),
+      reconcileRejection,
+      refundTx: refund.hash,
+      refundedStroops: partial.toString(),
+      replayRejection,
+      proofStep: 17,
+    },
+    requote: {
+      invoiceId: id5,
+      previousPayAmountStroops: before5.quoted_pay_amount_stroops,
+      quotedPayAmountStroops: after5.quoted_pay_amount_stroops,
+      quotedFxRateE7: after5.quoted_fx_rate_e7,
+      txHash: requote.hash,
+      proofStep: 18,
+    },
+    cctp: { ...CCTP, live: cctpLive, reachable: cctpReachable, checkedAt: new Date().toISOString() },
     passkeyPreview: { account: payerAccount, verified: true, cpuInstructions: preview.cpuInstructions },
     rpIdPinning: {
       rpId: DEMO_RP_ID,
@@ -636,8 +876,8 @@ async function main() {
     },
     guardianRecovery: {
       account: recoveryAccount,
-      guardian: sponsor.publicKey(),
-      guardianRole: "API sponsor (WAYBILL_SPONSOR_SECRET)",
+      guardian: guardian.publicKey(),
+      guardianRole: "API recovery guardian (WAYBILL_GUARDIAN_SECRET), a key separate from the fee sponsor and the arbiter",
       scope: "rotate_passkey only (contexts_are_recovery_only)",
       proofStep: 14,
       proofTx: rotation.hash,
@@ -656,18 +896,22 @@ async function main() {
   log("wrote deployments/testnet.json");
 
   const exported = await exportSoftwarePasskey(payerKey);
-  const env = [
-    "# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file.",
-    `WAYBILL_SPONSOR_SECRET=${sponsor.secret()}`,
-    `WAYBILL_CHANNEL_SECRET=${relayer.secret()}`,
-    `WAYBILL_DEMO_PAYER_ACCOUNT=${payerAccount}`,
-    `WAYBILL_DEMO_PAYER_PASSKEY=${Buffer.from(JSON.stringify(exported)).toString("base64")}`,
-    `WAYBILL_EXTERNAL_PAYER_SECRET=${externalPayer.secret()}`,
-    "PORT=8788",
-    "",
-  ].join("\n");
-  writeFileSync(join(ROOT, ".env"), env);
-  log("wrote .env (gitignored) with Testnet helper keys for the API demo");
+  const managed = new Map([
+    ["WAYBILL_SPONSOR_SECRET", sponsor.secret()],
+    ["WAYBILL_CHANNEL_SECRET", relayer.secret()],
+    ["WAYBILL_ARBITER_SECRET", arbiter.secret()],
+    ["WAYBILL_GUARDIAN_SECRET", guardian.secret()],
+    ["WAYBILL_DEMO_PAYER_ACCOUNT", payerAccount],
+    ["WAYBILL_DEMO_PAYER_PASSKEY", Buffer.from(JSON.stringify(exported)).toString("base64")],
+    ["WAYBILL_EXTERNAL_PAYER_SECRET", externalPayer.secret()],
+  ]);
+  const lines = ["# Generated by scripts/deploy-testnet.mjs. Testnet only. Never commit this file."];
+  for (const [k, v] of managed) lines.push(`${k}=${v}`);
+  // Keep any other local settings (PORT, Telegram, webhook secret, ...).
+  for (const [k, v] of envFile) if (!managed.has(k)) lines.push(`${k}=${v}`);
+  if (!envFile.has("PORT")) lines.push("PORT=8788");
+  writeFileSync(join(ROOT, ".env"), lines.join("\n") + "\n");
+  log("wrote .env (gitignored): fee sponsor, relayer, arbiter and guardian keys plus the demo payer passkey");
 }
 
 main().catch((e) => {

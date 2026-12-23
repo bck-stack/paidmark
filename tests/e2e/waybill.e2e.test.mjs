@@ -12,7 +12,11 @@
  * calculator against live Reflector rates, deployments/live-runs.json, the
  * live USDC showcase invoice (EUR billed, Circle Testnet USDC settled) and
  * Proof #15 (create_invoice and cancel_invoice signed by the studio's own
- * passkey account as creator), plus input validation of the seller routes.
+ * passkey account as creator), plus input validation of the seller routes,
+ * the 3-key role separation, the dual-oracle fx-guard (Reflector fiat
+ * EUR/USD and RedStone), the unallocated-refund proofs (#17
+ * refund_unallocated_deposit, #18 requote_invoice), live CCTP domain 27
+ * reachability, the SDF Test Anchor discovery and the embed button.
  *
  * It submits nothing: every call is a read or a simulation, so reruns are
  * deterministic and cost 0 XLM. Needs `pnpm build` first.
@@ -30,7 +34,10 @@ import {
   StrKey,
   TAX_SUMMARY_COLUMNS,
   TESTNET,
+  WaybillStellar,
   auditRecoveryHtml,
+  hexToBytes,
+  scv,
   bookkeepingCsv,
   buildSep0007PayUri,
   calculateRailSavings,
@@ -109,7 +116,7 @@ describe("API on an ephemeral port", () => {
     assert.equal(r.status, 200);
     state = r.body;
     assert.ok(state.ledger.protocolVersion >= 30);
-    assert.ok(Number(state.fx.xlm_usd_e7) > 0 && Number(state.fx.eurc_usd_e7) > 0);
+    assert.ok(Number(state.fx.xlm_usd_e7) > 0 && Number(state.fx.eur_usd_e7) > 0);
     assert.equal(state.deployment.proofs.length, deployment.proofs.length);
     for (const inv of deployment.invoices) {
       const live = state.invoices.find((i) => Number(i.id) === inv.invoiceId);
@@ -173,7 +180,7 @@ describe("USDC settlement and passkey seller identity on the live escrow", () =>
     const { status, body } = await json(`/api/invoices/${showcase.invoiceId}`);
     assert.equal(status, 200);
     const inv = body.invoice;
-    assert.equal(inv.invoice_currency, "EURC");
+    assert.equal(inv.invoice_currency, "EUR");
     assert.equal(inv.pay_symbol, "USDC");
     assert.equal(inv.pay_token, deployment.references.usdcSac);
     assert.equal(inv.muxedAddress, deriveInvoiceAddress(ESCROW, showcase.invoiceId));
@@ -216,6 +223,92 @@ describe("USDC settlement and passkey seller identity on the live escrow", () =>
     const closed = await post(`/api/invoices/${deployment.passkeySeller.invoiceId}/prepare-cancel`);
     assert.equal(closed.status, 409);
     assert.equal(closed.body.code, "InvalidInvoiceState");
+  });
+});
+
+describe("roles, oracles, unallocated refunds and ecosystem rails (read-only)", () => {
+  const chain = new WaybillStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.accounts.relayer });
+
+  it("health and state report three distinct role keys; the deployment records the same split", async () => {
+    const { body: h } = await json("/api/health");
+    assert.equal(h.roleSeparation, true);
+    assert.equal(new Set([h.roles.feeSponsor, h.roles.escrowArbiter, h.roles.recoveryGuardian]).size, 3);
+    const r = deployment.roleSeparation;
+    assert.equal(r.roleSeparation, true);
+    assert.equal(new Set([r.feeSponsor, r.escrowArbiter, r.recoveryGuardian]).size, 3);
+    assert.equal(deployment.accounts.escrowArbiter, r.escrowArbiter);
+    assert.equal(deployment.guardianRecovery.guardian, r.recoveryGuardian);
+    const cfg = (await chain.read(ESCROW, "get_config")).value;
+    assert.equal(cfg.arbiter, r.escrowArbiter, "on-chain arbiter is not the recorded arbiter key");
+    assert.notEqual(cfg.arbiter, r.feeSponsor);
+  });
+
+  it("fx-guard reads the Reflector crypto feed, the Reflector fiat feed (real EUR/USD) and RedStone", async () => {
+    const cfg = (await chain.read(deployment.contracts.fxGuard.contractId, "get_config")).value;
+    assert.equal(cfg.crypto_oracle, "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63");
+    assert.equal(cfg.fiat_oracle, "CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W");
+    assert.equal(cfg.secondary_oracle, "CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3");
+    assert.equal(Number(cfg.max_deviation_bps), 200);
+    const { body: s } = await json("/api/state");
+    assert.ok(Number(s.fx.eur_usd_e7) > 9_000_000 && Number(s.fx.eur_usd_e7) < 13_000_000, s.fx.eur_usd_e7);
+    assert.equal(s.fx.diverged, false);
+    const q = await json("/api/quote?currency=EUR&amount=10&pay=USDC");
+    assert.equal(q.body.invoice_currency, "EUR");
+    assert.equal(q.body.invoice_price_e7, s.fx.eur_usd_e7);
+  });
+
+  it("Proof #17: the underpaid direct transfer was refunded with a spent, single-use tx_ref and the invoice holds nothing", async () => {
+    const u = deployment.unallocatedRefund;
+    assert.equal(u.proofStep, 17);
+    assert.equal(u.reconcileRejection, "AmountTooLow");
+    assert.equal(u.replayRejection, "TxAlreadyReconciled");
+    assert.equal(BigInt(u.refundedStroops), BigInt(u.sentStroops));
+    const reg = (await chain.read(ESCROW, "get_reconciled_tx", [scv.bytes(hexToBytes(u.transferTx))])).value;
+    assert.equal(Number(reg), 0, "tx_ref is not marked as refunded");
+    const { body } = await json(`/api/invoices/${u.invoiceId}`);
+    assert.equal(body.invoice.funded_amount, "0");
+    assert.ok(deployment.proofs.some((p) => p.step === 17 && p.txHash === u.refundTx));
+  });
+
+  it("Proof #18: requote_invoice stored the live quote on the Draft invoice", async () => {
+    const r = deployment.requote;
+    const { body } = await json(`/api/invoices/${r.invoiceId}`);
+    assert.ok(["Draft", "Refunded"].includes(body.invoice.status), body.invoice.status);
+    assert.equal(body.invoice.quoted_pay_amount_stroops, r.quotedPayAmountStroops);
+    assert.ok(deployment.proofs.some((p) => p.step === 18 && p.txHash === r.txHash));
+  });
+
+  it("Circle CCTP TokenMessengerMinter and MessageTransmitter are live on Stellar Testnet domain 27", async () => {
+    assert.equal(deployment.cctp.reachable, true);
+    assert.equal(Number(deployment.cctp.live.localDomain), 27);
+    const { status, body } = await json("/api/cctp/config");
+    assert.equal(status, 200);
+    assert.equal(body.tokenMessengerMinter, "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP");
+    assert.equal(body.messageTransmitter, "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY");
+    assert.equal(body.live.reachable, true, JSON.stringify(body.live));
+    assert.equal(body.live.localDomain, 27);
+    const bad = await json("/api/cctp/attestation/6/not-a-hash");
+    assert.equal(bad.status, 400);
+  });
+
+  it("SDF Test Anchor: live SEP-45 and SEP-24 discovery, and the recorded live verification", async () => {
+    const { status, body } = await json("/api/anchor/info");
+    assert.equal(status, 200);
+    assert.equal(body.toml.webAuthContractId, "CD3LA6RKF5D2FN2R2L57MWXLBRSEWWENE74YBEFZSSGNJRJGICFGQXMX");
+    assert.equal(body.sep24.deposit.enabled, true);
+    const a = deployment.anchor;
+    assert.ok(a, "scripts/prove-anchor-sep45.mjs has not recorded a verification");
+    assert.equal(a.sep45.challenge.serverSignatureValid, true);
+    assert.equal(typeof a.sep45.token.status, "number");
+  });
+
+  it("GET /embed/waybill-button.js serves the 0-dependency Pay with Waybill button", async () => {
+    const res = await fetch(`${base}/embed/waybill-button.js`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    const js = await res.text();
+    assert.ok(js.includes("/?invoice="));
+    assert.ok(!/fetch\(|innerHTML|https?:\/\//.test(js));
   });
 });
 
@@ -365,11 +458,11 @@ describe("verified receipts, live stats and heartbeat", () => {
     assert.equal(body.heartbeat.validFingerprints, body.heartbeat.runs.length);
   });
 
-  it("POST /api/stats/check runs a live 6/6 heartbeat with a valid fingerprint and 0 XLM spent", { timeout: 60_000 }, async () => {
+  it("POST /api/stats/check runs a live 7/7 heartbeat with a valid fingerprint and 0 XLM spent", { timeout: 60_000 }, async () => {
     const { status, body } = await post("/api/stats/check");
     assert.equal(status, 200);
-    assert.equal(body.total, 6);
-    assert.equal(body.passed, 6, JSON.stringify(body.checks.filter((c) => !c.pass)));
+    assert.equal(body.total, 7);
+    assert.equal(body.passed, 7, JSON.stringify(body.checks.filter((c) => !c.pass)));
     assert.equal(body.xlmSpent, "0");
     assert.equal(await verifyHeartbeatRun(body), true);
     const after = await json("/api/stats");
@@ -424,7 +517,7 @@ describe("verified receipts, live stats and heartbeat", () => {
 
   it("the savings calculator prices 2,500 EUR with live Reflector rates: Waybill keeps more, nothing negative", async () => {
     const { body: state } = await json("/api/state");
-    const s = calculateRailSavings({ currency: "EUR", amount: "2500", eurUsdE7: state.fx.eurc_usd_e7, usdcUsdE7: state.fx.usdc_usd_e7, xlmUsdE7: state.fx.xlm_usd_e7 });
+    const s = calculateRailSavings({ currency: "EUR", amount: "2500", eurUsdE7: state.fx.eur_usd_e7, usdcUsdE7: state.fx.usdc_usd_e7, xlmUsdE7: state.fx.xlm_usd_e7 });
     assert.equal(s.valid, true);
     assert.equal(s.rails.waybill.totalCostUsd, 0);
     assert.ok(s.keepMoreUsd > 100, `keeps only ${s.keepMoreUsd}`);

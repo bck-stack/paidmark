@@ -21,11 +21,17 @@
  * from the local sponsor in .env (Friendbot merge into the sponsor first
  * when the sponsor runs low), so fund-demo never runs dry.
  *
- * The arbiter-signed reconcile checks need the API sponsor to be the deployed
- * escrow arbiter (the sponsor key in .env). Without it (a fresh clone, zero
- * secrets) the suite instead checks that reconcile answers 409
+ * It also checks the 3-key role separation (fee sponsor, escrow arbiter and
+ * recovery guardian are distinct), the dual-oracle health (Reflector fiat
+ * EUR/USD and RedStone), the SDF Test Anchor discovery (SEP-45 / SEP-24),
+ * live CCTP domain 27 reachability, the embeddable Pay with Waybill button,
+ * and a live refund_unallocated_deposit of an underpaid direct W... transfer.
+ *
+ * The arbiter-signed checks need the API's arbiter key to be the deployed
+ * escrow arbiter (WAYBILL_ARBITER_SECRET in .env). Without it (a fresh
+ * clone, zero secrets) the suite instead checks that reconcile answers 409
  * ArbiterNotManaged and that a draft cancels only with its cancelCode, and
- * reports the 3 arbiter-signed checks as SKIP without failing.
+ * reports the 4 arbiter-signed checks as SKIP without failing.
  *
  * Usage: node scripts/smoke-test.mjs [--url http://127.0.0.1:8788] [--skip-lifecycle]
  */
@@ -175,24 +181,66 @@ async function main() {
   await check("GET /api/state returns live ledger, Reflector prices and proofs", async () => {
     state = await ok("GET", "/api/state");
     assert(state.ledger.protocolVersion >= 30, "protocol < 30");
-    assert(Number(state.fx.eurc_usd_e7) > 0 && Number(state.fx.xlm_usd_e7) > 0, "missing prices");
+    assert(Number(state.fx.eur_usd_e7) > 0 && Number(state.fx.xlm_usd_e7) > 0, "missing prices");
     assert(state.deployment.proofs.length >= 8, "fewer than 8 proofs");
     assert(state.invoices.some((i) => i.status === "Completed"), "no Completed invoice");
     assert(state.invoices.some((i) => i.status === "Funded" || i.status === "PartiallyReleased"), "no active funded invoice");
     return `ledger ${state.ledger.sequence}, ${state.invoices.length} invoices, ${state.deployment.proofs.length} proofs`;
   });
 
-  // Only the deployed escrow arbiter can sign reconcile_direct_muxed_deposit.
-  // A fresh clone without .env runs an ephemeral sponsor that is not the
-  // arbiter, so the arbiter-signed checks are replaced by a guard check.
+  // Only the deployed escrow arbiter can sign reconcile_direct_muxed_deposit
+  // and refund_unallocated_deposit. A fresh clone without .env runs an
+  // ephemeral arbiter key, so the arbiter-signed checks become a guard check.
   const arbiterManaged = Boolean(
-    health?.sponsorPublicKey && state?.deployment?.accounts?.escrowArbiter && health.sponsorPublicKey === state.deployment.accounts.escrowArbiter,
+    health?.arbiterPublicKey && state?.deployment?.accounts?.escrowArbiter && health.arbiterPublicKey === state.deployment.accounts.escrowArbiter,
   );
   console.log(
     arbiterManaged
-      ? "      API sponsor is the deployed escrow arbiter: running the arbiter-signed reconcile checks"
-      : "      API sponsor is not the deployed escrow arbiter (no .env): arbiter-signed reconcile checks are skipped",
+      ? "      API arbiter key is the deployed escrow arbiter: running the arbiter-signed checks"
+      : "      API arbiter key is not the deployed escrow arbiter (no .env): arbiter-signed checks are skipped",
   );
+
+  await check("3-key role separation: fee sponsor, escrow arbiter and recovery guardian are distinct", async () => {
+    const r = health.roles;
+    assert(health.roleSeparation === true && r?.roleSeparation === true, "roleSeparation is not true");
+    assert(new Set([r.feeSponsor, r.escrowArbiter, r.recoveryGuardian]).size === 3, "keys are not distinct");
+    assert(state.roles?.escrowArbiter === r.escrowArbiter, "/api/state roles differ from /api/health");
+    if (arbiterManaged) {
+      const d = state.deployment.roleSeparation;
+      assert(d?.escrowArbiter === r.escrowArbiter && d?.recoveryGuardian === r.recoveryGuardian && d?.feeSponsor === r.feeSponsor, "API keys differ from the deployed roles");
+    }
+    return `sponsor ${r.feeSponsor.slice(0, 6)}..., arbiter ${r.escrowArbiter.slice(0, 6)}..., guardian ${r.recoveryGuardian.slice(0, 6)}...`;
+  });
+
+  await check("Dual oracle: Reflector fiat EUR/USD and RedStone XLM / USDC cross-check, no divergence", async () => {
+    const fx = state.fx;
+    assert(Number(fx.eur_usd_e7) > 9_000_000 && Number(fx.eur_usd_e7) < 13_000_000, `EUR/USD ${fx.eur_usd_e7} out of range`);
+    assert(fx.diverged === false, "Reflector and RedStone diverge");
+    assert(Number(fx.max_deviation_bps) === 200, `max_deviation_bps ${fx.max_deviation_bps}`);
+    return `EUR/USD $${(Number(fx.eur_usd_e7) / 1e7).toFixed(4)}, RedStone XLM $${(Number(fx.secondary_xlm_usd_e7) / 1e7).toFixed(4)} (${fx.xlm_deviation_bps} bps, ${fx.secondary_fresh ? "fresh" : "not fresh: skipped"})`;
+  });
+
+  await check("SDF Test Anchor: live stellar.toml SEP-45 endpoint and SEP-24 USDC deposit and withdraw", async () => {
+    const a = await ok("GET", "/api/anchor/info");
+    assert(a.toml.webAuthForContractsEndpoint === "https://testanchor.stellar.org/sep45/auth" && /^C[A-Z2-7]{55}$/.test(a.toml.webAuthContractId ?? ""), "no SEP-45 endpoint");
+    assert(a.sep24?.deposit?.enabled && a.sep24?.withdraw?.enabled, "USDC deposit or withdraw disabled");
+    return `SEP-45 ${a.toml.webAuthContractId.slice(0, 6)}..., USDC ${a.sep24.deposit.min_amount} to ${a.sep24.deposit.max_amount}`;
+  });
+
+  await check("Circle CCTP: TokenMessengerMinter, MessageTransmitter and CctpForwarder live on domain 27", async () => {
+    const c = await ok("GET", "/api/cctp/config");
+    assert(c.live.reachable === true && c.live.localDomain === 27 && c.live.messengerPaused === false, `CCTP not reachable: ${JSON.stringify(c.live)}`);
+    assert(/^0x[0-9a-f]{64}$/.test(c.cctpForwarderBytes32), "bad forwarder bytes32");
+    return `domain ${c.live.localDomain}, forwarder ${c.cctpForwarder.slice(0, 6)}...`;
+  });
+
+  await check("Embeddable Pay with Waybill button: 0-dependency script served cross-origin", async () => {
+    const r = await fetch(base + "/embed/waybill-button.js");
+    const js = await r.text();
+    assert(r.ok && /javascript/.test(r.headers.get("content-type") ?? "") && r.headers.get("access-control-allow-origin") === "*", "not served as cross-origin JS");
+    assert(js.includes("/?invoice=") && !/fetch\(|innerHTML|https?:\/\//.test(js), "script is not dependency-free");
+    return `${js.length} bytes`;
+  });
 
   await check("GET /api/quote runs a live fx-guard quote", async () => {
     const q = await ok("GET", "/api/quote?currency=EUR&amount=100&pay=XLM");
@@ -430,7 +478,8 @@ async function main() {
         rpId: lost.rpId,
         enableGuardian: true,
       });
-      assert(d.guardian === health.sponsorPublicKey && d.guardianIsApiSponsor && /^[0-9a-f]{32}$/.test(d.recoveryCode ?? ""), "no API guardian or recovery code");
+      assert(d.guardian === health.guardianPublicKey && d.guardianIsApiGuardian && /^[0-9a-f]{32}$/.test(d.recoveryCode ?? ""), "no API guardian or recovery code");
+      assert(d.guardian !== health.sponsorPublicKey, "the guardian is the fee sponsor");
       const bad = await api("POST", "/api/passkey/rotate", {
         accountId: d.accountAddress,
         newCredentialId: "aa",
@@ -621,7 +670,38 @@ async function main() {
       skip("External wallet pays W... with a plain memo-less SAC transfer and the deposit is reconciled", SKIP_ARBITER);
       skip("Contractor review window: milestone review state is exposed and an undelivered claim is rejected (0 XLM)", SKIP_ARBITER);
       skip("External wallet payer releases both milestones (0 dust) and the tax summary invariant holds", SKIP_ARBITER);
-    } else {      let extInvoice;
+      skip("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", SKIP_ARBITER);
+    } else {
+      await check("An underpaid direct W... transfer is refunded to its sender by the arbiter (single-use tx_ref)", async () => {
+        const chain = new WaybillStellar({ rpcUrl: state.deployment.rpcUrl ?? TESTNET.rpcUrl });
+        const sender = Keypair.random();
+        const fb = await fetch(`${TESTNET.friendbotUrl}?addr=${sender.publicKey()}`);
+        assert(fb.ok, `friendbot answered ${fb.status}`);
+        const c = await ok("POST", "/api/invoices/create", {
+          reference: "Smoke Underpaid Transfer",
+          currency: "EUR",
+          amount: "2",
+          pay: "XLM",
+          milestones: [{ label: "All", bps: 10000 }],
+          payer: sender.publicKey(),
+        });
+        const d = await ok("GET", `/api/invoices/${c.invoiceId}`);
+        const half = BigInt(d.liveQuote.pay_amount_stroops) / 2n;
+        const t = await chain.transfer(TESTNET.nativeSac, sender, c.muxedAddress, half);
+        const early = await api("POST", `/api/invoices/${c.invoiceId}/reconcile`, { mode: "already-sent" });
+        assert(early.status !== 200, "an underpaid deposit was reconciled");
+        const before = await chain.tokenBalance(TESTNET.nativeSac, sender.publicKey());
+        const r = await ok("POST", `/api/invoices/${c.invoiceId}/refund-unallocated`, { payer: sender.publicKey() });
+        assert(r.refundedStroops === half.toString() && r.txRef === t.hash && r.refKind === "transfer" && r.tx.feeBumped, `unexpected refund ${JSON.stringify(r)}`);
+        const after = await chain.tokenBalance(TESTNET.nativeSac, sender.publicKey());
+        assert(after - before === half, `sender received ${after - before}, expected ${half}`);
+        const again = await api("POST", `/api/invoices/${c.invoiceId}/refund-unallocated`, { payer: sender.publicKey() });
+        assert(again.status === 409, `second refund answered ${again.status}`);
+        const inv = await ok("GET", `/api/invoices/${c.invoiceId}`);
+        assert(inv.invoice.status === "Draft" && inv.invoice.funded_amount === "0", "the invoice state changed");
+        return `#${c.invoiceId}: sent ${half} stroops, reconcile ${early.status} ${early.json?.code}, refunded ${r.txHash.slice(0, 10)}..., replay ${again.json.code}`;
+      });
+      let extInvoice;
       await check("External wallet pays W... with a plain memo-less SAC transfer and the deposit is reconciled", async () => {
         const c = await ok("POST", "/api/invoices/create", {
           reference: "Smoke External Wallet",
