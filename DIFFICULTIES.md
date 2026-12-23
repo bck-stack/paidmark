@@ -115,3 +115,9 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 **Three jobs, one key.** The sponsor key paid fees, ruled on disputes and guarded recovery (finding 32). Splitting it changed the escrow constructor argument, the recovery code seed and the smoke test, which now refuses a deployment where two of the three addresses are equal.
 
 **A smart account signing in to an anchor.** SEP-45 hands the client a Soroban authorization entry to sign. The anchor then runs `web_auth_verify`, and with it the account's `__check_auth`, so the passkey's WebAuthn assertion has to sit inside that entry exactly as the contract expects it. Before the visitor signs anything, the API checks the entry's contract, function, account, home domain and the anchor's own signature. The SDF Test Anchor accepted the passkey account and returned a token (`anchor` in `deployments/testnet.json`).
+
+## 12. Fast enough to wait for
+
+**A payment that felt slow.** One passkey payment took 14.3 seconds from click to `Funded`, on a network that closes a ledger every 5 seconds. Nothing was broken: the payer's test funds were bought after the click, contract reads waited for each other, and the fee was read from Horizon after the RPC already had the answer. Test funds now arrive while the checkout is open, reads run in parallel and the fee comes from the RPC result. The same payment takes about 5 seconds in a script and 6.6 seconds in a phone-sized browser on the hosted app.
+
+**A wallet that cannot type a `W...` address.** Most wallets accept `G...` and `C...` destinations only, and a plain transfer to the shared escrow needs an arbiter to say who paid (finding 33). The escrow now derives a `C...` address from the invoice and the payer. The address exists before its contract does, so the client can pay it like any other account, and whoever calls `fund_from_box` can only move the money into that invoice or back to that payer.
