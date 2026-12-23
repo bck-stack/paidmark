@@ -8,7 +8,8 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@waybill/sdk/browser";
-import { api, openFreshDemoInvoice, type AppState, type InvoiceDetail, type ReconcileResult, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openFreshDemoInvoice, type AppState, type InvoiceDetail, type PayAsset, type ReconcileResult, type TxInfo } from "./api";
+import { accountNames, sellerIdentity } from "./accounts";
 import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -113,14 +114,11 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
   const withinGuard = drift === null || drift <= inv.max_slippage_bps;
   const payoutBase = BigInt(dueStroops || "0");
   const splitShares = splitAmount(payoutBase, inv.splits.map((s) => s.bps));
-  const names: Record<string, string> = state
-    ? {
-        [state.deployment.accounts.contractorPasskeyAccount]: "Contractor",
-        [state.deployment.accounts.taxVault]: "Tax Vault",
-        [state.deployment.accounts.studioOps]: "Studio Ops",
-        [state.deployment.accounts.externalPayer]: "Contractor wallet",
-      }
-    : {};
+  const names = accountNames(state?.deployment.accounts, wallet?.meta.accountAddress);
+  const seller = sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress });
+  // A fresh demo invoice keeps this invoice's rail: USDC stays USDC, XLM stays XLM.
+  const freshPay: PayAsset = inv.pay_symbol === "USDC" ? "USDC" : "XLM";
+  const fresh = freshDemoInvoice(freshPay);
   const receipt = toReceipt(detail, escrowId, txByMilestone);
 
   const run = async (what: string, fn: () => Promise<TxInfo>, after?: (tx: TxInfo) => void) => {
@@ -146,7 +144,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
     setBusy("fresh");
     setError(null);
     try {
-      const id = await openFreshDemoInvoice();
+      const id = await openFreshDemoInvoice(freshPay);
       window.location.assign(withMode(`/?invoice=${id}`, mode));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -198,8 +196,8 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
           </p>
           <p className="mt-1 text-[13px] text-ink-soft">
             {mode === "plain"
-              ? "Someone already approved every milestone here. Open a fresh 25 EUR invoice, already paid into escrow, and approve its payouts yourself."
-              : "No milestone is left to release. Create a fresh 25 EUR invoice funded by the demo payer passkey (deposit_for_invoice, fee-bumped) and release it yourself."}
+              ? `Someone already approved every milestone here. Open a fresh ${fresh.amount} EUR invoice paid in ${freshPay}, already paid into escrow, and approve its payouts yourself.`
+              : `No milestone is left to release. Create a fresh ${fresh.amount} EUR -> ${freshPay} invoice funded by the demo payer passkey (deposit_for_invoice, fee-bumped${freshPay === "USDC" ? ", Testnet USDC bought on the SDEX" : ""}) and release it yourself.`}
           </p>
           <Button variant="cobalt" className="mt-3" onClick={openFresh} busy={busy === "fresh"} disabled={busy !== null} testId="open-fresh-demo">
             Open a fresh live demo invoice -&gt;
@@ -219,6 +217,11 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
             <div className="min-w-0">
               <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-ink-faint">Invoice #{inv.id}</p>
               <h1 className="mt-1 text-[20px] font-bold tracking-tight break-anywhere">{inv.reference}</h1>
+              <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-faint" data-testid="checkout-seller">
+                <span>{mode === "plain" ? "Issued by" : "On-chain creator"}:</span>
+                <Badge tone={seller.kind === "relayer" ? "muted" : "cobalt"}>{seller.label}</Badge>
+                <AddressLink address={inv.creator} head={5} tail={4} />
+              </p>
             </div>
             <span data-testid="checkout-status">
               <Badge tone={STATUS_TONE[inv.status] ?? "muted"}>{STATUS_LABEL[inv.status] ?? inv.status}</Badge>
@@ -338,7 +341,9 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-[11px] text-ink-faint">Split atomically by the escrow contract; the last recipient absorbs rounding, 0 stroops stranded.</p>
+            <p className="mt-2 text-[11px] text-ink-faint">
+              Split atomically by the escrow contract; the last recipient absorbs rounding, so no stroop of the locked escrow is stranded (funded = released + held + refunded).
+            </p>
           </div>
         </section>
 

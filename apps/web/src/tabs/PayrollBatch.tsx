@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@waybill/sdk/browser";
 import { api, type AppState } from "../api";
+import { splitVaults } from "../accounts";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
 import { usd } from "../format";
 import { download, payLink } from "../receipts";
@@ -41,7 +42,8 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
   const [busy, setBusy] = useState(false);
 
   const accounts = state?.deployment.accounts;
-  const taxVault = accounts?.taxVault ?? "";
+  // USDC payouts to classic accounts need a USDC trustline: use the USDC-capable tax vault.
+  const taxVault = accounts ? splitVaults(accounts, pay).taxVault : "";
 
   const loadPreset = () => {
     if (!accounts) return;

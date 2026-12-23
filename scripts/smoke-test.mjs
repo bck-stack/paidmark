@@ -11,7 +11,10 @@
  * pays a fresh invoice the external wallet way (SEP-0007 URI, plain
  * memo-less SAC transfer to W..., reconcile_direct_muxed_deposit) and checks
  * the tax and split summary invariant (0 stroops stranded). Additional checks
- * cover /api/stats (SHA-256 snapshot, 0-stranded escrow invariant, TTL),
+ * cover the live USDC showcase invoice (EUR -> USDC, recipients able to
+ * receive USDC), the passkey seller identity flow (create_invoice and
+ * cancel_invoice signed by the passkey account as creator, fee-bumped),
+ * /api/stats (SHA-256 snapshot, 0-stranded escrow invariant, TTL),
  * POST /api/stats/check, the SHA-256 receipt at /api/invoices/:id/receipt,
  * the /?view=stats and /?receipt=<id> routes and deployments/live-runs.json.
  * Before fund-demo it tops the demo payer passkey account up to >= 500 XLM
@@ -253,6 +256,31 @@ async function main() {
     return `#${open.invoiceId} ${d.invoice.status}, ${d.invoice.muxedAddress.slice(0, 10)}...`;
   });
 
+  await check("USDC showcase /?invoice=<id> is a Funded EUR -> USDC invoice with 2 unreleased milestones whose recipients can all receive USDC", async () => {
+    const showcase = state.deployment.invoices.find((i) => i.payAsset === "USDC");
+    assert(showcase, "no USDC showcase invoice in deployments/testnet.json");
+    const res = await fetch(`${base}/?invoice=${showcase.invoiceId}`);
+    assert(res.ok && (await res.text()).includes('<div id="root">'), "checkout route did not serve index.html");
+    const d = await ok("GET", `/api/invoices/${showcase.invoiceId}`);
+    const inv = d.invoice;
+    assert(inv.pay_symbol === "USDC" && inv.pay_token === state.deployment.references.usdcSac, `#${showcase.invoiceId} settles in ${inv.pay_symbol}`);
+    assert(inv.invoice_currency === "EURC", `#${showcase.invoiceId} is billed in ${inv.invoice_currency}`);
+    assert(inv.muxedAddress === showcase.muxedAddress, "W address does not match deployments/testnet.json");
+    if (inv.status === "Completed") {
+      // Visitors may release both milestones; the checkout then offers a fresh USDC demo invoice.
+      const paid = d.receipts.flatMap((r) => r.payouts).reduce((a, p) => a + BigInt(p.amount), 0n);
+      assert(paid === BigInt(inv.funded_amount), "released USDC left dust");
+      return `#${showcase.invoiceId} already released by a visitor: ${paid} USDC stroops paid out, 0 dust`;
+    }
+    assert(inv.status === "Funded" || inv.status === "PartiallyReleased", `#${showcase.invoiceId} is ${inv.status}`);
+    const g = inv.splits.filter((s) => s.recipient.startsWith("G"));
+    for (const s of g) {
+      const acct = await (await fetch(`${TESTNET.horizonUrl}/accounts/${s.recipient}`)).json();
+      assert(acct.balances?.some((b) => b.asset_code === "USDC"), `${s.recipient} has no USDC trustline`);
+    }
+    return `#${showcase.invoiceId} ${inv.status}, ${(Number(inv.funded_amount) / 1e7).toFixed(4)} USDC locked, ${inv.released.filter((r) => !r).length} milestones open, ${g.length} G... recipients with USDC trustlines`;
+  });
+
   await check("Demo passkey accounts are RP-ID pinned and the factory salt binds the public key", async () => {
     const pin = state.deployment.rpIdPinning;
     assert(pin && /^[0-9a-f]{64}$/.test(pin.rpIdHash), "no rpIdPinning record");
@@ -329,7 +357,7 @@ async function main() {
     assert(html.includes('<div id="root">') && receiptHtml.includes('<div id="root">'), "SPA not served");
     const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
     const js = await (await fetch(base + asset)).text();
-    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Get paid in euros. Zero wallet setup."]) {
+    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Bill in euros. Get paid in USDC."]) {
       assert(js.includes(needle), `bundle is missing "${needle}"`);
     }
   });
@@ -500,6 +528,32 @@ async function main() {
       const r = await ok("POST", `/api/invoices/${invoiceId}/refund`, { execute: false });
       assert(r.simulated.ok === false, "refund simulation unexpectedly succeeded");
       return r.simulated.result;
+    });
+
+    await check("Passkey seller identity: the passkey account signs create_invoice and cancel_invoice as creator (fee-bumped, 0 XLM)", async () => {
+      const prep = await ok("POST", "/api/invoices/prepare-create", {
+        reference: "Smoke Passkey Seller",
+        currency: "EUR",
+        amount: "2",
+        pay: "XLM",
+        milestones: [{ label: "All", bps: 10000 }],
+        creatorAccount: account,
+      });
+      assert(Buffer.from(prep.challengeBase64Url, "base64url").toString("hex") === prep.challengeHex32 && prep.prepareId === prep.requestId, "bad seller challenge");
+      const sign = async (p) => sigDataToJson(await signWithSoftwarePasskey(user, hexToBytes(p.challengeHex32)));
+      const created = await ok("POST", "/api/invoices/submit-create", { prepareId: prep.prepareId, ...(await sign(prep)) });
+      assert(created.creator === account && created.tx.feeBumped && created.tx.userFeeStroops === 0 && created.tx.checkAuthCpuInstructions > 0, "create_invoice not signed by the passkey or not fee bumped");
+      assert(!("cancelCode" in created), "a passkey-issued invoice must not get a relayer cancelCode");
+      const d = await ok("GET", `/api/invoices/${created.invoiceId}`);
+      assert(d.invoice.creator === account, `on-chain creator is ${d.invoice.creator}`);
+      const relayer = await api("POST", `/api/invoices/${created.invoiceId}/cancel`, { cancelCode: "0".repeat(32) });
+      assert(relayer.status === 403, `relayer cancel answered ${relayer.status}`);
+      const prepCancel = await ok("POST", `/api/invoices/${created.invoiceId}/prepare-cancel`);
+      const cancelled = await ok("POST", `/api/invoices/${created.invoiceId}/submit-cancel`, { prepareId: prepCancel.prepareId, ...(await sign(prepCancel)) });
+      assert(cancelled.status === "Refunded" && cancelled.authorizedBy === "creator-passkey" && cancelled.tx.feeBumped, "cancel_invoice not creator-signed");
+      const closed = await api("POST", `/api/invoices/${created.invoiceId}/prepare-cancel`);
+      assert(closed.status === 409 && closed.json.code === "InvalidInvoiceState", `second cancel answered ${closed.status}`);
+      return `#${created.invoiceId} creator ${account.slice(0, 6)}..., create ${created.txHash.slice(0, 10)}..., cancel ${cancelled.txHash.slice(0, 10)}...`;
     });
 
     await check("Demo payer passkey account holds >= 500 XLM (live sponsor top-up, Friendbot merge if the sponsor is low)", async () => {

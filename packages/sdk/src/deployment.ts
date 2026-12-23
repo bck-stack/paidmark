@@ -62,11 +62,24 @@ export interface Deployment {
     contractorPasskeyAccount: string;
     taxVault: string;
     studioOps: string;
+    /** USDC-capable tax vault (`G...` with a Circle Testnet USDC trustline); the default USDC split recipient. */
+    usdcTaxVault?: string;
+    /** USDC-capable studio ops account (`G...` with a Circle Testnet USDC trustline). */
+    usdcStudioOps?: string;
+    /** Studio passkey smart account that signed `create_invoice` and `cancel_invoice` as creator (Proof #15). */
+    studioSellerPasskeyAccount?: string;
     externalPayer: string;
     /** Guardian-backed passkey account used by Proof #14 (CAP-71 recovery). */
     recoveryDemoPasskeyAccount?: string;
   };
-  invoices: { invoiceId: number; reference: string; muxedAddress: string; expectedStatus: string }[];
+  invoices: {
+    invoiceId: number;
+    reference: string;
+    muxedAddress: string;
+    expectedStatus: string;
+    /** Settlement asset of the showcase invoice (`XLM` when absent). */
+    payAsset?: string;
+  }[];
   passkeyPreview: { account: string; verified: boolean; cpuInstructions: number };
   /** RP ID hash pinning of the demo passkey accounts. */
   rpIdPinning?: {
@@ -91,6 +104,43 @@ export interface Deployment {
     newCredentialIdHex: string;
     rotationCount: number;
     guardianPaymentRejection: string;
+  };
+  /** Live EUR -> USDC showcase invoice left Funded (Proof #16), written by `scripts/create-usdc-showcase.mjs`. */
+  usdcShowcase?: {
+    invoiceId: number;
+    reference: string;
+    invoiceAmount: string;
+    settlementAsset: "USDC";
+    payAssetSac: string;
+    muxedAddress: string;
+    fundedStroops: string;
+    lockedFxRateE7: string;
+    milestones: { label: string; bps: number }[];
+    splits: { recipient: string; bps: number }[];
+    payer: string | null;
+    createTx: string;
+    fundingTx: string;
+    usdcTopUpTx: string | null;
+    releaseSimulationPaidStroops: string;
+    proofStep: number;
+  };
+  /** Passkey seller identity (Proof #15), written by `scripts/prove-passkey-seller.mjs`. */
+  passkeySeller?: {
+    account: string;
+    rpId: string;
+    rpIdHash: string | null;
+    credentialIdHex: string;
+    publicKeyHex: string;
+    deployTx: string | null;
+    invoiceId: number;
+    createTx: string;
+    fundingTx: string;
+    cancelTx: string;
+    refundedStroops: string;
+    refundedTo: string | null;
+    authCount: number;
+    relayerCancelRejected: number;
+    proofStep: number;
   };
   /** Written by `scripts/extend-ttl.mjs`: last TTL extension per ledger entry. */
   ttl?: {

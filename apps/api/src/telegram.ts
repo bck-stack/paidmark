@@ -324,7 +324,7 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
       `Rate: <code>1 ${currency} = ${fromE7(q.fx_rate_e7)} ${paySymbol}</code>`,
       `Prices: ${escapeHtml(q.invoice_currency)} ${usd(q.invoice_price_e7, 4)}, ${paySymbol} ${usd(q.pay_usd_e7, 4)}`,
       `Invoice value: ${usd(q.invoice_usd_e7)}`,
-      "FX markup: 0%",
+      "FX markup: 0% protocol markup (excludes third-party fiat on/off-ramp fees)",
       "Payer gas fee: 0 XLM (fee-bump sponsor)",
       `Oracle time ${isoSeconds(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
     ].join("\n"),

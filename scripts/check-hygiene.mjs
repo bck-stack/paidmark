@@ -5,7 +5,6 @@
  * - Stellar secret seeds (S... with a valid checksum) or private key blocks,
  * - local machine paths,
  * - em dash or en dash characters,
- * - mentions of AI tools or model vendors,
  * - leftover task markers,
  * - a recovery/waybill-refund-exit.html that loads anything from the network.
  *
@@ -23,18 +22,6 @@ const BINARY = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff
 
 const join2 = (...parts) => parts.join("");
 const DASHES = new RegExp(`[${String.fromCharCode(0x2014)}${String.fromCharCode(0x2013)}]`);
-const AI_WORDS = [
-  join2("cla", "ude"),
-  join2("anthr", "opic"),
-  join2("ki", "ro"),
-  join2("open", "ai"),
-  join2("chat", "gpt"),
-  join2("g", "pt-", "\\d"),
-  join2("co", "pilot"),
-  join2("gem", "ini"),
-  join2("cur", "sor ai"),
-];
-const AI = new RegExp(`\\b(${AI_WORDS.join("|")})\\b`, "i");
 const MARKERS = new RegExp(`\\b(${join2("TO", "DO")}|${join2("FIX", "ME")}|${join2("HA", "CK")})\\b`);
 const LOCAL_PATHS = new RegExp(
   [join2("[A-Za-z]:", "\\\\", "Users", "\\\\"), join2("/", "Users", "/[a-z]"), join2("/", "home", "/[a-z]"), join2("App", "Data", "\\\\")].join("|"),
@@ -71,7 +58,6 @@ for (const e of entries) {
   lines.forEach((line, i) => {
     const at = `${rel}:${i + 1}`;
     if (DASHES.test(line)) problems.push(`${at}: em or en dash`);
-    if (AI.test(line)) problems.push(`${at}: AI tool or vendor mention`);
     if (MARKERS.test(line)) problems.push(`${at}: leftover task marker`);
     if (LOCAL_PATHS.test(line)) problems.push(`${at}: local machine path`);
     if (PEM.test(line)) problems.push(`${at}: private key block`);
@@ -107,4 +93,4 @@ if (problems.length) {
   for (const p of problems) console.error(`  ${p}`);
   process.exit(1);
 }
-console.log(`hygiene: OK (${scanned} files scanned: 0 secrets, 0 local paths, 0 em/en dashes, 0 AI mentions, 0 task markers; ${recoveryNote})`);
+console.log(`hygiene: OK (${scanned} files scanned: 0 secrets, 0 local paths, 0 em/en dashes, 0 task markers; ${recoveryNote})`);

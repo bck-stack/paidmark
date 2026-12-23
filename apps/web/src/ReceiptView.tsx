@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { bytesToHex, canonicalJson, canonicalReceipt, encodeMuxedContractLocal, fromE7, utf8 } from "@waybill/sdk/browser";
+import { fromE7 } from "@waybill/sdk/browser";
 import { api, explorerContract, type AppState, type ReceiptInfo } from "./api";
+import { accountNames } from "./accounts";
 import { PageShell } from "./components/Header";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, TxLink } from "./components/ui";
 import { currencyLabel, pct, usd } from "./format";
 import { useMode } from "./mode";
+import { verifyReceiptIntegrity, type ReceiptVerdict } from "./receiptVerify";
 import { STATUS_LABEL, download, receiptLink } from "./receipts";
 
-type Verdict = { ok: boolean; local: string; steps: { label: string; ok: boolean }[] };
-
-/** SHA-256 in this browser, straight through Web Crypto. */
-async function digestHex(text: string): Promise<string> {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(text) as BufferSource)));
-}
+type Verdict = ReceiptVerdict;
 
 /**
  * Frozen shareable receipt (`/?receipt=<id>`): the canonical receipt, its
@@ -47,19 +44,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
     try {
       // Fresh get_invoice + get_receipts reads; the canonical receipt is rebuilt here, not taken from the server.
       const detail = await api.invoice(invoiceId);
-      const escrow = info.receipt.escrowContractId;
-      const local = canonicalReceipt(detail.invoice, detail.receipts, escrow);
-      const localJson = canonicalJson(local);
-      const localHash = await digestHex(localJson);
-      const serverBytesHash = await digestHex(info.canonicalJson);
-      const steps = [
-        { label: "Escrow contract matches deployments/testnet.json", ok: !state || state.deployment.contracts.escrow.contractId === escrow },
-        { label: `W... address re-derived in this browser (CRC16-XModem StrKey)`, ok: encodeMuxedContractLocal(escrow, invoiceId) === info.receipt.muxedAddress },
-        { label: "Canonical JSON rebuilt from fresh on-chain reads equals the served bytes", ok: localJson === info.canonicalJson },
-        { label: "crypto.subtle SHA-256 of the served bytes equals the published fingerprint", ok: serverBytesHash === info.sha256 },
-        { label: "crypto.subtle SHA-256 of the rebuilt receipt equals the published fingerprint", ok: localHash === info.sha256 },
-      ];
-      setVerdict({ ok: steps.every((s) => s.ok), local: localHash, steps });
+      setVerdict(await verifyReceiptIntegrity({ info, detail, invoiceId, expectedEscrow: state?.deployment.contracts.escrow.contractId }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -79,14 +64,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
 
   const r = info.receipt;
   const currency = currencyLabel(r.invoiceCurrency);
-  const names: Record<string, string> = state
-    ? {
-        [state.deployment.accounts.contractorPasskeyAccount]: "Contractor",
-        [state.deployment.accounts.taxVault]: "Tax Vault",
-        [state.deployment.accounts.studioOps]: "Studio Ops",
-        [state.deployment.accounts.externalPayer]: "Contractor wallet",
-      }
-    : {};
+  const names = accountNames(state?.deployment.accounts);
 
   return (
     <PageShell>

@@ -109,9 +109,10 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
             </div>
           </>
         )}
-        <p className="text-[11px] text-ink-faint">
+        <p className="text-[11px] text-ink-faint" data-testid="savings-disclaimer">
           Wire and card costs are typical published retail benchmarks, not a quote from any specific bank or processor. Waybill values the invoice at the
-          live Reflector mid-market rate; the payer's network fee is paid by the Waybill sponsor through a FeeBumpTransaction.
+          live Reflector mid-market rate: 0% protocol FX markup (excludes third-party fiat on/off-ramp fees). The payer's network fee is paid by the
+          Waybill sponsor through a FeeBumpTransaction.
         </p>
       </div>
     </Card>
@@ -125,7 +126,7 @@ function RailColumn({ r, currency, note, highlight = false, extra }: { r: RailCo
       <p className={`mt-0.5 text-[12px] font-semibold ${highlight ? "text-forest" : "text-ink-faint"}`}>{r.settlement}</p>
       <div className="num mt-3 space-y-1 text-[12px]">
         <Row k={highlight ? "Payer gas fee" : "Fees"} v={highlight ? `${money(r.payerGasUsd)} (FeeBump)` : money(r.feeUsd)} />
-        <Row k={highlight ? "FX markup" : "FX spread / markup"} v={highlight ? "0% (mid-market)" : money(r.fxCostUsd)} />
+        <Row k={highlight ? "FX markup" : "FX spread / markup"} v={highlight ? "0% protocol markup" : money(r.fxCostUsd)} />
         <Row k="Total cost" v={`${money(r.totalCostUsd)} (${r.costPct.toFixed(2)}%)`} />
       </div>
       <p className="num mt-3 text-[20px] font-bold tracking-tight">{money(r.netUsd)}</p>

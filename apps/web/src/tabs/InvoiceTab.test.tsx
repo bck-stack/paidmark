@@ -1,0 +1,111 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ModeProvider } from "../mode";
+import { mockFetch } from "../test/fetchMock";
+import { MY_PASSKEY, TAX_VAULT, TX, USDC_STUDIO_OPS, USDC_TAX_VAULT, fakeSig, makeState, makeWallet, quote } from "../test/fixtures";
+import { InvoiceTab } from "./InvoiceTab";
+
+vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
+
+const tx = { txHash: TX, ledger: 1, explorerUrl: "x", cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: "G", feeSponsoredStroops: 1, userFeeStroops: 0 };
+const PREPARE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+function renderTab(withWallet: boolean) {
+  const calls = mockFetch({
+    "GET /api/quote\\?.*": (_b, path) => quote(new URLSearchParams(path.split("?")[1]).get("pay") ?? "USDC"),
+    "POST /api/invoices/create": () => ({ invoiceId: 1060, muxedAddress: "WRELAYER", txHash: TX, tx, quote: quote(), cancelCode: "d".repeat(32) }),
+    "POST /api/invoices/prepare-create": (b) => ({
+      requestId: PREPARE_ID,
+      prepareId: PREPARE_ID,
+      challengeHex32: "11".repeat(32),
+      challengeBase64Url: "ERER",
+      signer: (b as { creatorAccount: string }).creatorAccount,
+      action: "create_invoice(#1061)",
+      expiresAtLedger: 1,
+    }),
+    "POST /api/invoices/submit-create": () => ({ invoiceId: 1061, muxedAddress: "WPASSKEY", creator: MY_PASSKEY, txHash: TX, tx, quote: quote() }),
+  });
+  const onCreated = vi.fn();
+  render(
+    <ModeProvider>
+      <InvoiceTab state={makeState()} wallet={withWallet ? makeWallet() : null} onCreated={onCreated} openInvoice={vi.fn()} />
+    </ModeProvider>,
+  );
+  return { calls, onCreated };
+}
+
+/** Recipient addresses of the split rows, from the AddressLink titles. */
+const splitRecipients = () =>
+  ["Tax Vault", "Studio Ops"].map((name) => screen.getByText(name, { selector: "span" }).parentElement!.querySelector("a")!.getAttribute("title"));
+
+describe("InvoiceTab defaults", () => {
+  it("settles in USDC by default and keeps XLM selectable, with presets for both rails", async () => {
+    renderTab(false);
+    expect(screen.getByTestId("pay-USDC").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("pay-XLM").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("usdc-preset").textContent).toBe("EUR -> USDC demo");
+    expect(screen.getByTestId("xlm-preset").textContent).toBe("EUR -> XLM demo");
+    await waitFor(() => expect(screen.getByTestId("quote-box").textContent).toContain("USDC"));
+    fireEvent.click(screen.getByTestId("xlm-preset"));
+    expect(screen.getByTestId("pay-XLM").getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(screen.getByTestId("quote-box").textContent).toContain("XLM"));
+  });
+
+  it("routes USDC splits to the USDC trustline vaults and switches them back for XLM", async () => {
+    renderTab(false);
+    await waitFor(() => expect(splitRecipients()).toEqual([USDC_TAX_VAULT, USDC_STUDIO_OPS]));
+    fireEvent.click(screen.getByTestId("pay-XLM"));
+    await waitFor(() => expect(splitRecipients()[0]).toBe(TAX_VAULT));
+  });
+
+  it("states the savings calculator's FX scope honestly", () => {
+    renderTab(false);
+    expect(screen.getByTestId("savings-disclaimer").textContent).toContain("0% protocol FX markup (excludes third-party fiat on/off-ramp fees)");
+    expect(screen.getByTestId("savings-rail-waybill").textContent).toContain("0% protocol markup");
+  });
+
+  it("without a passkey offers only the zero-setup relayer issue path", () => {
+    renderTab(false);
+    expect(screen.getByTestId("create-invoice").textContent).toBe("Create Invoice on Testnet");
+    expect(screen.queryByTestId("create-invoice-passkey")).toBeNull();
+    expect(screen.getByTestId("seller-identity-note").textContent).toContain("Create a passkey in tab 1");
+  });
+});
+
+describe("InvoiceTab passkey seller identity", () => {
+  it("makes 'Issue with my Passkey' the primary action when a passkey is active, with the relayer as fallback", () => {
+    renderTab(true);
+    expect(screen.getByTestId("create-invoice-passkey").textContent).toBe("Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)");
+    expect(screen.getByTestId("create-invoice").textContent).toBe("Quick demo: issue via relayer");
+  });
+
+  it("issues through prepare-create and submit-create with the passkey account as creator", async () => {
+    const { calls, onCreated } = renderTab(true);
+    const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    const seller = await screen.findByTestId("created-seller");
+    expect(seller.textContent).toContain("Your passkey smart account");
+    const prep = calls.find((c) => c.path === "/api/invoices/prepare-create")!;
+    expect(prep.body).toMatchObject({ creatorAccount: MY_PASSKEY, pay: "USDC", currency: "EUR", amount: "10" });
+    expect((prep.body as { splits: { recipient: string }[] }).splits.map((s) => s.recipient)).toEqual([MY_PASSKEY, USDC_TAX_VAULT, USDC_STUDIO_OPS]);
+    const submit = calls.find((c) => c.path === "/api/invoices/submit-create")!;
+    expect(submit.body).toMatchObject({ prepareId: PREPARE_ID });
+    expect(submit.body).toHaveProperty("signatureHex64");
+    expect(calls.some((c) => c.path === "/api/invoices/create")).toBe(false);
+    expect(screen.queryByTestId("cancel-code")).toBeNull();
+    expect(screen.getByTestId("muxed-address").textContent).toBe("WPASSKEY");
+    expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("the relayer fallback creates through /api/invoices/create and shows the cancel code", async () => {
+    const { calls } = renderTab(true);
+    const button = screen.getByTestId("create-invoice") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect((await screen.findByTestId("created-seller")).textContent).toContain("Demo relayer (quick demo)");
+    expect(screen.getByTestId("cancel-code").textContent).toContain("d".repeat(32));
+    expect(calls.some((c) => c.path === "/api/invoices/prepare-create")).toBe(false);
+    expect(window.localStorage.getItem("waybill.cancelCodes")).toContain("1060");
+  });
+});

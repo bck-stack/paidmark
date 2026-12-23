@@ -51,7 +51,12 @@ export function TaxSummaryCard({ state }: { state: AppState | null }) {
     };
   }, [key, !!state]);
 
-  const roles = state ? { taxVaults: [state.deployment.accounts.taxVault], studioOps: [state.deployment.accounts.studioOps] } : null;
+  const roles = state
+    ? {
+        taxVaults: [state.deployment.accounts.taxVault, ...(state.deployment.accounts.usdcTaxVault ? [state.deployment.accounts.usdcTaxVault] : [])],
+        studioOps: [state.deployment.accounts.studioOps, ...(state.deployment.accounts.usdcStudioOps ? [state.deployment.accounts.usdcStudioOps] : [])],
+      }
+    : null;
   const summary = details && roles ? taxSplitSummary(details.map((d) => ({ invoice: d.invoice, receipts: d.receipts })), roles) : null;
   const routedTotal = (r: RoleTotals) => r.contractor + r.tax + r.studio;
 

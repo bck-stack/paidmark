@@ -4,7 +4,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { StrKey, WaybillContractError, errorMessage, recoveryCspFromHtml } from "@waybill/sdk";
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
-import { type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
+import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
 import { HttpError, type ApiService, type StateInfo } from "./types.js";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
@@ -87,6 +87,7 @@ export const schemas = {
     payer: address.nullable().optional(),
   }),
   fundPrepare: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
+  sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
   milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
@@ -103,6 +104,11 @@ export const schemas = {
   }),
   webhookTest: z.object({ invoiceId: z.number().int().min(1).max(2 ** 32).default(1003) }),
 };
+
+/** `create_invoice` signed by the seller's own passkey account (`creatorAccount` becomes the on-chain creator). */
+export const prepareCreateSchema = schemas.createInvoice.extend({
+  creatorAccount: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+});
 
 /**
  * Cheap pre-check before anything touches the chain: a cancel (or an
@@ -184,6 +190,8 @@ export interface AppOptions {
   webhooks?: WebhookHub;
   /** Recorded Testnet proof transactions, listed by the discovery endpoints. */
   proofs?: DiscoveryProof[];
+  /** Recorded showcase invoices (#1003, the USDC showcase), listed by the discovery endpoints. */
+  showcaseInvoices?: DiscoveryInvoice[];
 }
 
 const CSP_BASE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; base-uri 'self'";
@@ -331,6 +339,54 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
             invoiceId: r.invoiceId,
             summary: `Invoice #${r.invoiceId} created: ${input.reference}, ${input.amount} ${input.currency} payable in ${input.pay}`,
             data: { reference: input.reference, currency: input.currency, amount: input.amount, pay: input.pay, milestones: input.milestones.length, muxedAddress: r.muxedAddress, txHash: r.txHash },
+          }),
+      );
+    }),
+  );
+  // Passkey seller identity: the studio's own C... passkey account signs
+  // create_invoice as `creator` and later cancel_invoice as `invoice.creator`.
+  // Relayer-sourced and sponsor fee-bumped, so the seller pays 0 XLM.
+  app.post(
+    "/api/invoices/prepare-create",
+    writes,
+    wrap(async (req) => service.prepareCreate(prepareCreateSchema.parse(req.body))),
+  );
+  app.post(
+    "/api/invoices/submit-create",
+    writes,
+    wrap(async (req) => {
+      const b = schemas.sellerSubmit.parse(req.body);
+      return mutate(
+        () => service.submitCreate(b.prepareId, b),
+        (r) =>
+          emit({
+            eventType: "invoice.created",
+            invoiceId: r.invoiceId,
+            summary: `Invoice #${r.invoiceId} created by the seller's passkey account ${r.creator}`,
+            data: { creator: r.creator, method: "creator-passkey", muxedAddress: r.muxedAddress, txHash: r.txHash },
+          }),
+      );
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/prepare-cancel",
+    writes,
+    wrap(async (req) => service.prepareCancel(schemas.invoiceId.parse(req.params.id))),
+  );
+  app.post(
+    "/api/invoices/:id/submit-cancel",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const b = schemas.sellerSubmit.parse(req.body);
+      return mutate(
+        () => service.submitCancel(id, b.prepareId, b),
+        (r) =>
+          emit({
+            eventType: "invoice.refunded",
+            invoiceId: id,
+            summary: `Invoice #${id} cancelled by its creator's passkey: ${fromE7(r.refundedStroops)} returned to the payer`,
+            data: { refundedAmount: fromE7(r.refundedStroops), payer: r.payer, txHash: r.txHash, method: "cancel_invoice", authorizedBy: "creator-passkey" },
           }),
       );
     }),
@@ -522,7 +578,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   });
 
   // Agent and integrator discovery, built from the live request origin.
-  const discovery = (req: Request) => discoveryDocument(requestOrigin(req), service.health(), opts.proofs ?? [], webhooks);
+  const discovery = (req: Request) => discoveryDocument(requestOrigin(req), service.health(), opts.proofs ?? [], webhooks, opts.showcaseInvoices ?? []);
   app.get("/llms.txt", (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cache-Control", "public, max-age=300");

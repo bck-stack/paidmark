@@ -131,6 +131,32 @@ export interface PrepareInfo {
 }
 
 /**
+ * Passkey seller identity: `create_invoice` with the studio's own `C...`
+ * passkey account as `creator` (it signs `creator.require_auth()`).
+ */
+export interface PrepareCreateInput extends CreateInvoiceInput {
+  creatorAccount: string;
+}
+
+/** A passkey-signed seller action waiting for its WebAuthn assertion. */
+export interface SellerPrepareInfo extends PrepareInfo {
+  /** Pass back as `prepareId` to the matching submit route (same value as `requestId`). */
+  prepareId: string;
+  /** The 32-byte Soroban authorization payload, base64url: the WebAuthn challenge. */
+  challengeBase64Url: string;
+}
+
+export interface SubmitCreateResult {
+  invoiceId: number;
+  muxedAddress: string;
+  /** On-chain `creator`: the seller's own passkey smart account. */
+  creator: string;
+  txHash: string;
+  tx: TxInfo;
+  quote: FxQuoteJson;
+}
+
+/**
  * `simulate-external`: the server-held external wallet sends a plain SAC
  * transfer of the live quote to the invoice's `W...` address (no memo), then
  * the deposit is reconciled. `already-sent`: only reconciles a transfer that
@@ -240,6 +266,8 @@ export interface CancelResult {
   /** Refund recipient (null: the invoice was never funded). */
   payer: string | null;
   status: "Refunded";
+  /** Who authorized `cancel_invoice`: the creator's passkey, or the relayer with the invoice's cancel code. */
+  authorizedBy?: "creator-passkey" | "relayer-cancel-code";
 }
 
 export interface SelfTestCheck {
@@ -357,6 +385,14 @@ export interface ApiService {
   refund(id: number, execute: boolean, cancelCode?: string): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
   /** Needs the per-invoice `cancelCode` returned by `createInvoice` (403 `InvalidCancelCode` otherwise). */
   cancel(id: number, cancelCode: string | undefined): Promise<CancelResult>;
+  /** Passkey seller identity: challenge for `create_invoice` with `creatorAccount` as creator. */
+  prepareCreate(input: PrepareCreateInput): Promise<SellerPrepareInfo>;
+  /** Attaches the creator's WebAuthn assertion and submits `create_invoice` (fee-bumped). */
+  submitCreate(prepareId: string, sig: WebAuthnSigDataJson): Promise<SubmitCreateResult>;
+  /** Challenge for `cancel_invoice` on an open invoice whose creator is a passkey account. */
+  prepareCancel(id: number): Promise<SellerPrepareInfo>;
+  /** Attaches the creator's WebAuthn assertion and submits `cancel_invoice` (fee-bumped). */
+  submitCancel(id: number, prepareId: string, sig: WebAuthnSigDataJson): Promise<CancelResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;

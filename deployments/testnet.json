@@ -61,7 +61,10 @@
     "taxVault": "GDAH7GG2DKEGLNWMJK2C3B6EWBYDKYDTCBZ6GK3EVHQFWBAPBACZJLJI",
     "studioOps": "GBK6P4DIMCJWBFPINKK2L7LVIDOLZXGBHNTAETTOUTL5QZQXBPTBEZ5N",
     "externalPayer": "GABZYG5FQDBTFTQNNNKMKGEIBPN2IN3JSZH3JSOJX5ZSENG3HHYPQ5OE",
-    "recoveryDemoPasskeyAccount": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P"
+    "recoveryDemoPasskeyAccount": "CAJSB3Q7LOYLDWXY7YLUKFC6H3CZRUHWR75MVULXV54TKVLSQYIJ3F6P",
+    "usdcTaxVault": "GBGDKZMBSJR4PGFRJGY5SDROB3PCGNHUZ5VLELFQ4LM2GC4GVIQT7ZZL",
+    "usdcStudioOps": "GBTXY7VJHOMSQ5M2WEKRUOLIJECCNTQCEVNHG6PVS3Q2XTP5GUKWJ435",
+    "studioSellerPasskeyAccount": "CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY"
   },
   "invoices": [
     {
@@ -81,6 +84,13 @@
       "reference": "Website Rebuild Phase 2",
       "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD5MHXQ",
       "expectedStatus": "Funded"
+    },
+    {
+      "invoiceId": 1008,
+      "reference": "EU Brand Retainer (USDC)",
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD6BK5W",
+      "expectedStatus": "Funded",
+      "payAsset": "USDC"
     }
   ],
   "passkeyPreview": {
@@ -501,6 +511,73 @@
         "released_at": "1797984942",
         "released_ledger": 6392257
       }
+    },
+    {
+      "step": 16,
+      "title": "waybill-escrow.deposit_for_invoice #1008: live USDC showcase, 5.00 EUR billed and paid in Circle Testnet USDC (SDEX top-up) to CAP-84 WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD6BK5W, passkey-signed, fee-bumped, left Funded with 2 unreleased milestones (80/15/5 split)",
+      "txHash": "381cefed2f8b4ee89f8f5e90e30e2d44d117d257fe59fae6e1ab3437c703ee68",
+      "ledger": 6396008,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/381cefed2f8b4ee89f8f5e90e30e2d44d117d257fe59fae6e1ab3437c703ee68",
+      "cpuInstructions": 8752465,
+      "checkAuthCpuInstructions": 3284904,
+      "feeChargedStroops": 29543,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "passkeyAuthEntries": 1,
+      "contract": "waybill-escrow",
+      "invoiceId": 1008,
+      "settlementAsset": "USDC",
+      "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD6BK5W",
+      "amountStroops": "53421048",
+      "relatedTxs": [
+        {
+          "label": "create_invoice",
+          "txHash": "e3b77c219294f4bd0421ff749e86f823f3d7356418d1f96a24873d683d9954ea"
+        },
+        {
+          "label": "USDC SAC top-up (bought on the SDEX)",
+          "txHash": "69079e6024bb3bc3ac956a843c2a57e4dad220d02222c531a1ad954c2fcebcae"
+        }
+      ]
+    },
+    {
+      "step": 15,
+      "title": "waybill-escrow.create_invoice #1009 and cancel_invoice #1009: on-chain passkey seller identity; the studio's own passkey smart account CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY is the creator and signs both calls (WebAuthn __check_auth, FeeBumpTransaction, 0 XLM for the seller); cancel refunds the funded escrow to the payer",
+      "txHash": "5e627ee9c2085dba05775d6b0f83d894d2090638d17db8d5bbfc78e435493d9d",
+      "ledger": 6396012,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5e627ee9c2085dba05775d6b0f83d894d2090638d17db8d5bbfc78e435493d9d",
+      "cpuInstructions": 8162004,
+      "checkAuthCpuInstructions": 3327843,
+      "feeChargedStroops": 203738,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "passkeyAuthEntries": 1,
+      "contract": "waybill-escrow",
+      "invoiceId": 1009,
+      "creator": "CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY",
+      "cancelTxHash": "c66e6a961b24c26be99b35810b9bd65909b960c679bcaf217cd3d70574ab86d8",
+      "cancelCpuInstructions": 5664092,
+      "cancelCheckAuthCpuInstructions": 3252574,
+      "cancelFeeBumped": true,
+      "refundedStroops": "190027540",
+      "status": "Refunded",
+      "relatedTxs": [
+        {
+          "label": "cancel_invoice (creator passkey)",
+          "txHash": "c66e6a961b24c26be99b35810b9bd65909b960c679bcaf217cd3d70574ab86d8"
+        },
+        {
+          "label": "deposit_for_invoice (demo payer)",
+          "txHash": "98e7faa7ed337ccd2e804f1fd3db297ecf5527d4cf589e0605fb353f1bedbb57"
+        },
+        {
+          "label": "deploy_passkey_account (studio)",
+          "txHash": "e409dc3fb0c406f894549f1a85bc70181356781a2cd767f2f37b1a7a8c91b88e"
+        }
+      ]
     }
   ],
   "setupTransactions": [
@@ -549,141 +626,271 @@
       "txHash": "1bd7a1cf3f332145a7ebe8fb5a7ddc879d39db774f3fac7b5da0aa966176f623",
       "ledger": 6392248,
       "explorerUrl": "https://stellar.expert/explorer/testnet/tx/1bd7a1cf3f332145a7ebe8fb5a7ddc879d39db774f3fac7b5da0aa966176f623"
+    },
+    {
+      "title": "Open a Circle Testnet USDC trustline on the USDC tax vault (receive-only split recipient)",
+      "txHash": "5b6d6a365db08d4ab576f440cdf725340c03f7632ff72e60eace78d4994be52e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/5b6d6a365db08d4ab576f440cdf725340c03f7632ff72e60eace78d4994be52e"
+    },
+    {
+      "title": "Open a Circle Testnet USDC trustline on the USDC studio ops (receive-only split recipient)",
+      "txHash": "b02ff70b2d43c8d739c9ee714b6f0a667830a632d0a737eac01c32f06c904e0e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b02ff70b2d43c8d739c9ee714b6f0a667830a632d0a737eac01c32f06c904e0e"
     }
   ],
   "ttl": {
-    "extendedAt": "2026-12-23T00:16:16.066Z",
-    "ledger": 6392263,
+    "extendedAt": "2026-12-23T05:29:46.052Z",
+    "ledger": 6396025,
     "extendToLedgers": 700000,
     "secondsPerLedger": 5,
-    "rentPaidXlm": 13.3680339,
+    "rentPaidXlm": 1.0326323,
     "entries": [
       {
         "label": "waybill-fx-guard Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7092259,
-        "estimatedExpiry": "2027-02-01T12:29:16.063Z",
-        "txHash": "b595350c788a6143a3dd505c37520184221a275ab114fb2eaa6d7a0ad232bfcc"
+        "liveUntilLedger": 7096020,
+        "estimatedExpiry": "2027-02-01T17:42:41.048Z",
+        "txHash": "1d24793205c0ebaf448ff4be502aa4e021176ab27f78b241e85818b7e5f1530e"
       },
       {
         "label": "waybill-passkey-account Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7092260,
-        "estimatedExpiry": "2027-02-01T12:29:21.064Z",
-        "txHash": "d8685669b701bbaa3a7c772429ca7bfaa2f7bfefa7261c6d3e6156b0eb31ee92"
+        "liveUntilLedger": 7096021,
+        "estimatedExpiry": "2027-02-01T17:42:46.049Z",
+        "txHash": "77f7b1b888bad9ace860fbe33da95a3553eaaf257a377488649d0bc856db7716"
       },
       {
         "label": "waybill-account-factory Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7092261,
-        "estimatedExpiry": "2027-02-01T12:29:26.064Z",
-        "txHash": "65201a14c183088bc49c62aa2894c0dcc9812c1783eae8b6e6659fddefc549fc"
+        "liveUntilLedger": 7096022,
+        "estimatedExpiry": "2027-02-01T17:42:51.049Z",
+        "txHash": "b4ef4906181d7c54b86f4ae899a05aa4b1ad97d4b4bf9d6d2d1f129f438a0527"
       },
       {
         "label": "waybill-escrow Wasm code",
         "kind": "code",
-        "liveUntilLedger": 7092262,
-        "estimatedExpiry": "2027-02-01T12:29:31.064Z",
-        "txHash": "184d66c287ffbe5145c08ac5dc5a06ca9159a7df2aacc7791ba2652e17101625"
+        "liveUntilLedger": 7096023,
+        "estimatedExpiry": "2027-02-01T17:42:56.049Z",
+        "txHash": "29984807538119146a9e1bcb096047b536630a2bbab663618c5fce89bf2cbce1"
       },
       {
         "label": "waybill-fx-guard instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.049Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "waybill-account-factory instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "waybill-escrow instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "passkey account CCGWFF...5JRF instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "passkey account CDFJT3...4JUD instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "passkey account CAJSB3...3F6P instance",
         "kind": "instance",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
+      },
+      {
+        "label": "passkey account CDYLUP...WTLY instance",
+        "kind": "instance",
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Invoice(1001)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Receipts(1001)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Invoice(1002)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Invoice(1003)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Invoice(1004)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
       },
       {
         "label": "escrow Receipts(1004)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
+      },
+      {
+        "label": "escrow Invoice(1005)",
+        "kind": "data",
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
+      },
+      {
+        "label": "escrow Receipts(1005)",
+        "kind": "data",
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
+      },
+      {
+        "label": "escrow Invoice(1006)",
+        "kind": "data",
+        "liveUntilLedger": 7096024,
+        "estimatedExpiry": "2027-02-01T17:43:01.050Z",
+        "txHash": "aada5384658a0a2119e9b792929aa19c0dcb08a31293dafde914d65efdfc1f6e"
+      },
+      {
+        "label": "escrow Receipts(1006)",
+        "kind": "data",
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
+      },
+      {
+        "label": "escrow Invoice(1007)",
+        "kind": "data",
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
+      },
+      {
+        "label": "escrow Receipts(1007)",
+        "kind": "data",
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
+      },
+      {
+        "label": "escrow Invoice(1008)",
+        "kind": "data",
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
+      },
+      {
+        "label": "escrow Invoice(1009)",
+        "kind": "data",
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
       },
       {
         "label": "escrow Tracked(XLM SAC)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
       },
       {
         "label": "escrow Tracked(USDC SAC)",
         "kind": "data",
-        "liveUntilLedger": 7092263,
-        "estimatedExpiry": "2027-02-01T12:29:36.064Z",
-        "txHash": "b42d411bb00598cbfbbfd3a64070da5d985e643d4fd96d309bb77fe9e281177c"
+        "liveUntilLedger": 7096025,
+        "estimatedExpiry": "2027-02-01T17:43:06.050Z",
+        "txHash": "6d043ea4c5b1b3c827a929c46d4e9e98b33d2cc6e78a40834bbfb700a9e579ac"
       }
     ]
+  },
+  "usdcShowcase": {
+    "invoiceId": 1008,
+    "reference": "EU Brand Retainer (USDC)",
+    "invoiceAmount": "5.00 EUR",
+    "settlementAsset": "USDC",
+    "payAssetSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    "muxedAddress": "WCF27YO247KCHH3NYWGF6MBRJU46Q7GR2ZEWUFYSRTLJXW4EOOMHOAAAAAAAAAAD6BK5W",
+    "fundedStroops": "53421048",
+    "lockedFxRateE7": "10684209",
+    "milestones": [
+      {
+        "bps": 5000,
+        "label": "Brand kit"
+      },
+      {
+        "bps": 5000,
+        "label": "Launch assets"
+      }
+    ],
+    "splits": [
+      {
+        "bps": 8000,
+        "recipient": "CDFJT3FUZTPXXZX4RHYUP7BMZBP45APEVFSF7NCDPOWOWQBQAMVP4JUD"
+      },
+      {
+        "bps": 1500,
+        "recipient": "GBGDKZMBSJR4PGFRJGY5SDROB3PCGNHUZ5VLELFQ4LM2GC4GVIQT7ZZL"
+      },
+      {
+        "bps": 500,
+        "recipient": "GBTXY7VJHOMSQ5M2WEKRUOLIJECCNTQCEVNHG6PVS3Q2XTP5GUKWJ435"
+      }
+    ],
+    "payer": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
+    "createTx": "e3b77c219294f4bd0421ff749e86f823f3d7356418d1f96a24873d683d9954ea",
+    "fundingTx": "381cefed2f8b4ee89f8f5e90e30e2d44d117d257fe59fae6e1ab3437c703ee68",
+    "usdcTopUpTx": "69079e6024bb3bc3ac956a843c2a57e4dad220d02222c531a1ad954c2fcebcae",
+    "releaseSimulationPaidStroops": "53421048",
+    "proofStep": 16
+  },
+  "passkeySeller": {
+    "account": "CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY",
+    "rpId": "waybill.local",
+    "rpIdHash": "ba8a36753ca28d8877cf808c98ce619d95848b8cc350a683e661e969b95c4ce8",
+    "credentialIdHex": "246e3ec21d42218e7d6507a95e58e2cd",
+    "publicKeyHex": "0439b157aabb2ad72718c1a8aa4114b59326e60ded9cfc92b1643fed31e862abb7e50334085516317b66b54cf9315c2d920da38b30c0056591fc55b51d4e02b9a7",
+    "deployTx": "e409dc3fb0c406f894549f1a85bc70181356781a2cd767f2f37b1a7a8c91b88e",
+    "invoiceId": 1009,
+    "createTx": "5e627ee9c2085dba05775d6b0f83d894d2090638d17db8d5bbfc78e435493d9d",
+    "fundingTx": "98e7faa7ed337ccd2e804f1fd3db297ecf5527d4cf589e0605fb353f1bedbb57",
+    "cancelTx": "c66e6a961b24c26be99b35810b9bd65909b960c679bcaf217cd3d70574ab86d8",
+    "refundedStroops": "190027540",
+    "refundedTo": "CCGWFF2CXTUDZVD6ZKMB4AIQI2A5MWMQ2SV7W3OXMVTSY57XH7RB5JRF",
+    "authCount": 2,
+    "relayerCancelRejected": 403,
+    "proofStep": 15
   }
 }

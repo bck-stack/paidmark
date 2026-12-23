@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     stateCache,
     webhooks: webhooks.hub,
     proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
+    showcaseInvoices: deployment.invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, expectedStatus: i.expectedStatus, payAsset: i.payAsset })),
   });
   console.log(
     `[api] Telegram webhook /api/telegram/webhook: replies ${telegram.botToken ? "sent via Bot API" : "returned only (no bot token)"}, secret header ${telegram.webhookSecret ? "required" : "not checked"}, Mini App origin ${telegram.publicOrigin ?? "from each request"}`,

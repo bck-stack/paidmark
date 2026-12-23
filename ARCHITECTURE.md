@@ -19,7 +19,7 @@
 - `contracts/waybill-types`: shared `WaybillError` (codes 1 to 32, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
-- `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser).
+- `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
 
 ## Telegram bot and Mini App
 
@@ -86,6 +86,8 @@ Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key 
 
 `reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter)`; the arbiter (the API sponsor on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
 
+Overpayment: when the unallocated balance exceeds the target, only the target is locked and the excess stays unallocated in the contract (there is no sweep). The 0-stroops-stranded invariant (`funded = released + held + refunded` per invoice, `tracked = sum held` per token) covers locked escrow only; `GET /api/stats` reports the excess per token as `unallocatedStroops`.
+
 ## SEP-40 FX guard
 
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
@@ -132,9 +134,11 @@ any unreleased --release_milestone (payer)--> Released
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
 8. No escrow is locked forever: without the API or the arbiter, every unreleased milestone can leave escrow through the permissionless `claim_milestone_after_review` (delivered, undisputed, after the 7-day window) or `refund_expired` (after expiry, and for a disputed milestone once its 14-day arbiter timeout has passed).
 
-## Cancel codes
+## Seller identity and cancel codes
 
-`cancel_invoice` is creator-authorized, and for invoices made through the API the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) relays `cancel_invoice` only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
+`create_invoice` authenticates `creator` and `cancel_invoice` authenticates `invoice.creator`. A studio with a passkey account issues invoices as their creator: `POST /api/invoices/prepare-create` (`creatorAccount`) simulates the call and returns the auth payload, the browser signs it with WebAuthn, and `POST /api/invoices/submit-create` submits it fee-bumped; `prepare-cancel` / `submit-cancel` cancel the same way. Pending prepares are bound to their action and invoice.
+
+For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) relays `cancel_invoice` only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
 
 ## Storage and TTL
 

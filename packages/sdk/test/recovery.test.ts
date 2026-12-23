@@ -74,9 +74,9 @@ describe("offline recovery HTML", () => {
     expect(readFileSync(join(ROOT, RECOVERY_FILE), "utf8")).toBe(await renderRecoveryHtml(cfg));
   });
 
-  it("inline CRC16-XModem encoder matches @stellar/stellar-sdk for #1001, #1002, #1003 and edge ids", async () => {
+  it("inline CRC16-XModem encoder matches @stellar/stellar-sdk for #1001, #1002, #1003, the USDC showcase and edge ids", async () => {
     const page = pageApi(inlineScript(await renderRecoveryHtml(cfg)));
-    expect(cfg.invoices.map((i) => i.invoiceId)).toEqual([1001, 1002, 1003]);
+    expect(cfg.invoices.map((i) => i.invoiceId)).toEqual([1001, 1002, 1003, deployment.usdcShowcase!.invoiceId]);
     for (const inv of cfg.invoices) {
       const w = page.waybillMuxedAddress(ESCROW, inv.invoiceId);
       expect(w).toBe(encodeMuxedContractAddress(ESCROW, String(inv.invoiceId)));

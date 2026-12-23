@@ -230,6 +230,7 @@ export function Segmented<T extends string>({
           type="button"
           onClick={() => onChange(o.value)}
           data-testid={testIdPrefix ? `${testIdPrefix}-${o.value}` : undefined}
+          aria-pressed={value === o.value}
           className={`rounded-md px-3 py-1.5 text-[13px] font-semibold transition ${value === o.value ? "bg-white text-ink shadow-sm" : "text-ink-faint hover:text-ink"}`}
         >
           {o.label}

@@ -80,6 +80,7 @@ import {
   type MilestoneAction,
   type MilestoneReviewJson,
   type PasskeyAccountInfo,
+  type PrepareCreateInput,
   type PrepareInfo,
   type ReceiptInfo,
   type ReconcileInput,
@@ -88,9 +89,11 @@ import {
   type RotatePasskeyResult,
   type SelfTestCheck,
   type SelfTestResult,
+  type SellerPrepareInfo,
   type StateInfo,
   type StatsInfo,
   type StatsSnapshot,
+  type SubmitCreateResult,
   type TxInfo,
 } from "./types.js";
 
@@ -122,11 +125,16 @@ interface InvoiceTxs {
 type Log = (msg: string) => void;
 
 interface Pending {
-  action: "fund" | "release" | MilestoneAction;
+  action: "fund" | "release" | MilestoneAction | "create" | "cancel";
   invoiceId: number;
+  /** Address whose passkey must sign the payload. */
+  signer: string;
   invocation: PendingInvocation;
   expires: number;
 }
+
+/** Actions submitted through the generic `submitPrepared` (fund, release, deliver, dispute). */
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
 class Mutex {
@@ -789,30 +797,7 @@ export class LiveService implements ApiService {
   }
 
   async createInvoice(input: CreateInvoiceInput) {
-    const msErr = validateBps(input.milestones.map((m) => m.bps));
-    if (msErr) throw new HttpError(400, `milestones: ${msErr}`);
-    const splits = input.splits ?? [
-      { recipient: this.d.accounts.contractorPasskeyAccount, bps: 8000 },
-      { recipient: this.d.accounts.taxVault, bps: 1500 },
-      { recipient: this.d.accounts.studioOps, bps: 500 },
-    ];
-    const spErr = validateBps(splits.map((s) => s.bps));
-    if (spErr) throw new HttpError(400, `splits: ${spErr}`);
-    if (new Set(splits.map((s) => s.recipient)).size !== splits.length) throw new HttpError(400, "splits: duplicate recipient");
-    const expiry = Math.floor(Date.now() / 1000) + input.expiryDays * 86_400;
-    const r = await this.relay(this.escrowId(), "create_invoice", [
-      scv.address(this.channel.publicKey()),
-      scv.option(input.payer ? scv.address(input.payer) : null),
-      scv.string(input.reference),
-      scv.symbol(CURRENCY_SYMBOL[input.currency]),
-      scv.i128(toE7(input.amount)),
-      scv.address(this.payTokenFor(input.pay)),
-      scv.symbol(input.pay),
-      scv.u32(input.slippageBps),
-      scv.u64(expiry),
-      scv.vec(input.milestones.map((m) => scv.struct({ label: scv.string(m.label), bps: scv.u32(m.bps) }))),
-      scv.vec(splits.map((s) => scv.struct({ recipient: scv.address(s.recipient), bps: scv.u32(s.bps) }))),
-    ]);
+    const r = await this.relay(this.escrowId(), "create_invoice", await this.invoiceArgs(this.channel.publicKey(), input));
     const invoiceId = Number(r.returnValue);
     this.stateCache = null;
     return {
@@ -824,6 +809,159 @@ export class LiveService implements ApiService {
       // Only ever returned here, to the caller that created the invoice.
       cancelCode: deriveCancelCode(this.channel.rawSecretKey(), invoiceId),
     };
+  }
+
+  /**
+   * Default split when the caller sends none: 80% contractor passkey
+   * account, 15% tax vault, 5% studio ops. USDC invoices use the
+   * USDC-capable vaults (classic accounts need a USDC trustline to receive
+   * a USDC SAC transfer; the contractor `C...` account needs none).
+   */
+  defaultSplits(pay: "XLM" | "USDC"): { recipient: string; bps: number }[] {
+    const a = this.d.accounts;
+    const usdc = pay === "USDC";
+    return [
+      { recipient: a.contractorPasskeyAccount, bps: 8000 },
+      { recipient: (usdc && a.usdcTaxVault) || a.taxVault, bps: 1500 },
+      { recipient: (usdc && a.usdcStudioOps) || a.studioOps, bps: 500 },
+    ];
+  }
+
+  /**
+   * True when `recipient` can receive a USDC SAC transfer: any `C...`
+   * contract, or a `G...` account holding a Circle Testnet USDC trustline.
+   */
+  async canReceiveUsdc(recipient: string): Promise<boolean> {
+    if (StrKey.isValidContract(recipient)) return true;
+    const res = await fetch(`${this.d.horizonUrl}/accounts/${recipient}`);
+    if (!res.ok) return false;
+    const j = (await res.json()) as { balances?: { asset_code?: string; asset_issuer?: string }[] };
+    return (j.balances ?? []).some((b) => b.asset_code === "USDC" && b.asset_issuer === TESTNET_USDC_ISSUER);
+  }
+
+  /** Validated `create_invoice` arguments with `creator` as the invoice's on-chain creator. */
+  private async invoiceArgs(creator: string, input: CreateInvoiceInput): Promise<xdr.ScVal[]> {
+    const msErr = validateBps(input.milestones.map((m) => m.bps));
+    if (msErr) throw new HttpError(400, `milestones: ${msErr}`);
+    const splits = input.splits ?? this.defaultSplits(input.pay);
+    const spErr = validateBps(splits.map((s) => s.bps));
+    if (spErr) throw new HttpError(400, `splits: ${spErr}`);
+    if (new Set(splits.map((s) => s.recipient)).size !== splits.length) throw new HttpError(400, "splits: duplicate recipient");
+    if (input.pay === "USDC") {
+      // A release pays every recipient in one atomic call, so one recipient
+      // without a trustline would block every milestone of the invoice.
+      for (const s of splits) {
+        if (!(await this.canReceiveUsdc(s.recipient))) {
+          throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet USDC trustline, so a USDC release could not pay it; use a C... account or a G... account with a USDC trustline`, "RecipientNoUsdcTrustline");
+        }
+      }
+    }
+    const expiry = Math.floor(Date.now() / 1000) + input.expiryDays * 86_400;
+    return [
+      scv.address(creator),
+      scv.option(input.payer ? scv.address(input.payer) : null),
+      scv.string(input.reference),
+      scv.symbol(CURRENCY_SYMBOL[input.currency]),
+      scv.i128(toE7(input.amount)),
+      scv.address(this.payTokenFor(input.pay)),
+      scv.symbol(input.pay),
+      scv.u32(input.slippageBps),
+      scv.u64(expiry),
+      scv.vec(input.milestones.map((m) => scv.struct({ label: scv.string(m.label), bps: scv.u32(m.bps) }))),
+      scv.vec(splits.map((s) => scv.struct({ recipient: scv.address(s.recipient), bps: scv.u32(s.bps) }))),
+    ];
+  }
+
+  /**
+   * Passkey seller identity, step 1: simulates `create_invoice` with the
+   * studio's own passkey account as `creator` and returns the 32-byte auth
+   * payload its passkey signs (`creator.require_auth()`). The relayer is the
+   * inner source and the sponsor fee-bumps, so the seller pays 0 XLM.
+   */
+  async prepareCreate(input: PrepareCreateInput): Promise<SellerPrepareInfo> {
+    if (!(await this.isPasskeyAccount(input.creatorAccount))) {
+      throw new HttpError(400, "creatorAccount must be a deployed waybill-passkey-account (C...)", "CreatorNotPasskey");
+    }
+    const args = await this.invoiceArgs(input.creatorAccount, input);
+    const next = await this.chain
+      .read<EscrowStatsJson>(this.escrowId(), "get_stats")
+      .then((r) => String(r.value.next_invoice_id))
+      .catch(() => "next");
+    return this.sellerPrepare(await this.prepare("create", 0, input.creatorAccount, "create_invoice", args, undefined, `create_invoice(#${next}, creator ${input.creatorAccount})`));
+  }
+
+  /** Passkey seller identity, step 2: attaches the creator's assertion and submits the fee-bumped `create_invoice`. */
+  async submitCreate(prepareId: string, sigJson: WebAuthnSigDataJson): Promise<SubmitCreateResult> {
+    const p = this.takePending(prepareId, "create");
+    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    const invoiceId = Number(r.returnValue);
+    this.stateCache = null;
+    this.log(`passkey seller ${p.signer} created invoice #${invoiceId} (${r.hash})`);
+    return {
+      invoiceId,
+      muxedAddress: deriveInvoiceAddress(this.escrowId(), invoiceId),
+      creator: p.signer,
+      txHash: r.hash,
+      tx: txInfo(r),
+      quote: await this.liveQuote(invoiceId),
+    };
+  }
+
+  /**
+   * Passkey seller cancel, step 1: `cancel_invoice` needs
+   * `invoice.creator.require_auth()`, so an invoice whose creator is a
+   * passkey account is cancelled by that passkey (no cancel code involved).
+   */
+  async prepareCancel(id: number): Promise<SellerPrepareInfo> {
+    const inv = await this.readInvoice(id);
+    if (!(await this.isPasskeyAccount(inv.creator))) {
+      throw new HttpError(
+        409,
+        `invoice ${id} was created by ${inv.creator}, which is not a passkey account; invoices created by the demo relayer cancel with their cancelCode`,
+        "CreatorNotPasskey",
+      );
+    }
+    if (inv.status === "Completed" || inv.status === "Refunded") {
+      throw new HttpError(409, `invoice ${id} is ${inv.status}; only open invoices can be cancelled`, "InvalidInvoiceState");
+    }
+    return this.sellerPrepare(await this.prepare("cancel", id, inv.creator, "cancel_invoice", [scv.u64(id)]));
+  }
+
+  /** Passkey seller cancel, step 2: submits the creator-signed, fee-bumped `cancel_invoice`. */
+  async submitCancel(id: number, prepareId: string, sigJson: WebAuthnSigDataJson): Promise<CancelResult> {
+    const p = this.takePending(prepareId, "cancel", id);
+    const inv = await this.readInvoice(id);
+    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    this.stateCache = null;
+    this.log(`passkey seller ${p.signer} cancelled invoice #${id} (${r.hash})`);
+    return {
+      invoiceId: id,
+      txHash: r.hash,
+      tx: txInfo(r),
+      refundedStroops: String(r.returnValue ?? "0"),
+      payer: inv.payer,
+      status: "Refunded",
+      authorizedBy: "creator-passkey",
+    };
+  }
+
+  private sellerPrepare(p: PrepareInfo): SellerPrepareInfo {
+    return { ...p, prepareId: p.requestId, challengeBase64Url: Buffer.from(hexToBytes(p.challengeHex32)).toString("base64url") };
+  }
+
+  /**
+   * Takes a pending seller action out of the map. A request id prepared for
+   * another action or invoice is refused (409) and stays usable.
+   */
+  private takePending(prepareId: string, action: "create" | "cancel", invoiceId?: number): Pending {
+    this.purgePending();
+    const p = this.pending.get(prepareId);
+    if (!p) throw new HttpError(404, "unknown or expired prepare id", "RequestExpired");
+    if (p.action !== action || (invoiceId !== undefined && p.invoiceId !== invoiceId)) {
+      throw new HttpError(409, `prepare id ${prepareId} was issued for ${p.action} of invoice ${p.invoiceId || "(new)"}, not ${action}${invoiceId !== undefined ? ` of invoice ${invoiceId}` : ""}`, "PrepareMismatch");
+    }
+    this.pending.delete(prepareId);
+    return p;
   }
 
   async fundDemo(id: number) {
@@ -930,6 +1068,7 @@ export class LiveService implements ApiService {
     method: string,
     args: xdr.ScVal[],
     amount?: bigint,
+    label?: string,
   ): Promise<PrepareInfo> {
     this.purgePending();
     let invocation: PendingInvocation;
@@ -942,12 +1081,12 @@ export class LiveService implements ApiService {
       throw new HttpError(422, `simulation rejected ${method}: ${contractErrorName(e)}`, "SimulationFailed");
     }
     const requestId = randomUUID();
-    this.pending.set(requestId, { action, invoiceId, invocation, expires: Date.now() + PENDING_TTL_MS });
+    this.pending.set(requestId, { action, invoiceId, signer, invocation, expires: Date.now() + PENDING_TTL_MS });
     return {
       requestId,
       challengeHex32: bytesToHex(invocation.payload),
       signer,
-      action: `${method}(${invoiceId})`,
+      action: label ?? `${method}(${invoiceId})`,
       expiresAtLedger: invocation.validUntil,
       amountStroops: amount?.toString(),
     };
@@ -957,6 +1096,9 @@ export class LiveService implements ApiService {
     this.purgePending();
     const p = this.pending.get(requestId);
     if (!p) throw new HttpError(404, "unknown or expired request id", "RequestExpired");
+    if (!GENERIC_ACTIONS.has(p.action)) {
+      throw new HttpError(409, `request id ${requestId} was issued for ${p.action}; submit it to /api/invoices/${p.action === "create" ? "submit-create" : `${p.invoiceId}/submit-cancel`}`, "PrepareMismatch");
+    }
     this.pending.delete(requestId);
     const sig = sigDataFromJson(sigJson);
     const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
@@ -1162,11 +1304,12 @@ export class LiveService implements ApiService {
       throw new HttpError(409, `invoice ${id} is ${inv.status}; only open invoices can be cancelled`, "InvalidInvoiceState");
     }
     if (inv.creator !== this.channel.publicKey()) {
-      throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can cancel it`, "Unauthorized");
+      const hint = StrKey.isValidContract(inv.creator) ? "; a passkey creator cancels with POST /api/invoices/:id/prepare-cancel and submit-cancel" : "";
+      throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can cancel it${hint}`, "Unauthorized");
     }
     const r = await this.relay(this.escrowId(), "cancel_invoice", [scv.u64(id)]);
     this.stateCache = null;
-    return { invoiceId: id, txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue ?? "0"), payer: inv.payer, status: "Refunded" };
+    return { invoiceId: id, txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue ?? "0"), payer: inv.payer, status: "Refunded", authorizedBy: "relayer-cancel-code" };
   }
   /**
    * Canonical receipt of a funded invoice and its SHA-256 fingerprint. The

@@ -7,6 +7,7 @@ import type { ApiService, HealthInfo, StateInfo } from "../src/types.js";
 export const C = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 export const G = "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
 export const TX_HASH = "ab".repeat(32);
+export const PREPARE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 export const tx = {
   txHash: TX_HASH,
@@ -70,6 +71,26 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
       executed: execute ? { txHash: TX_HASH, tx, refundedStroops: "100000000" } : null,
     }),
     cancel: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, refundedStroops: "100000000", payer: C, status: "Refunded" as const }),
+    prepareCreate: async (input) => ({
+      requestId: PREPARE_ID,
+      prepareId: PREPARE_ID,
+      challengeHex32: "11".repeat(32),
+      challengeBase64Url: Buffer.from("11".repeat(32), "hex").toString("base64url"),
+      signer: input.creatorAccount,
+      action: "create_invoice(#1030)",
+      expiresAtLedger: 1,
+    }),
+    submitCreate: async () => ({ invoiceId: 1030, muxedAddress: "WAAA", creator: C, txHash: TX_HASH, tx, quote: {} as never }),
+    prepareCancel: async (id) => ({
+      requestId: PREPARE_ID,
+      prepareId: PREPARE_ID,
+      challengeHex32: "22".repeat(32),
+      challengeBase64Url: Buffer.from("22".repeat(32), "hex").toString("base64url"),
+      signer: C,
+      action: `cancel_invoice(${id})`,
+      expiresAtLedger: 1,
+    }),
+    submitCancel: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, refundedStroops: "50000000", payer: G, status: "Refunded" as const, authorizedBy: "creator-passkey" as const }),
     reconcile: async (id, input) => ({
       mode: input.mode,
       invoiceId: id,

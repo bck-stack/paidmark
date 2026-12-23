@@ -86,6 +86,22 @@ export interface PrepareInfo {
   amountStroops?: string;
 }
 
+/** Passkey seller challenge (`prepare-create`, `prepare-cancel`). */
+export interface SellerPrepareInfo extends PrepareInfo {
+  prepareId: string;
+  challengeBase64Url: string;
+}
+
+export interface CancelResult {
+  invoiceId: number;
+  txHash: string;
+  tx: TxInfo;
+  refundedStroops: string;
+  payer: string | null;
+  status: "Refunded";
+  authorizedBy?: "creator-passkey" | "relayer-cancel-code";
+}
+
 export interface ReconcileResult {
   mode: "simulate-external" | "already-sent";
   invoiceId: number;
@@ -173,23 +189,35 @@ export interface RotatePasskeyResult {
   tx: TxInfo;
 }
 
-/** Demo-invoice shape used by the 1-click "fresh live demo invoice" flows (25 EUR in XLM, 50/50). */
-export const FRESH_DEMO_INVOICE = {
-  reference: "Website Rebuild Phase 2 (live demo)",
-  currency: "EUR",
-  amount: "25",
-  pay: "XLM",
-  slippageBps: 150,
-  expiryDays: 30,
-  milestones: [
-    { label: "Delivery", bps: 5000 },
-    { label: "Sign-off", bps: 5000 },
-  ],
-} as const;
+/** Settlement assets a fresh demo invoice can use. */
+export type PayAsset = "XLM" | "USDC";
 
-/** Creates a fresh 25 EUR invoice and funds it from the demo payer passkey; returns its id. */
-export async function openFreshDemoInvoice(): Promise<number> {
-  const c = await api.createInvoice(FRESH_DEMO_INVOICE);
+/**
+ * Demo-invoice shape used by the 1-click "fresh live demo invoice" flows,
+ * 50/50 milestones. USDC (the default rail) bills 5 EUR, well under the
+ * demo payer's 25 USDC SDEX top-up cap; XLM bills 25 EUR.
+ */
+export function freshDemoInvoice(pay: PayAsset = "USDC") {
+  return {
+    reference: pay === "USDC" ? "EU Brand Retainer (live USDC demo)" : "Website Rebuild Phase 2 (live demo)",
+    currency: "EUR",
+    amount: pay === "USDC" ? "5" : "25",
+    pay,
+    slippageBps: 150,
+    expiryDays: 30,
+    milestones: [
+      { label: "Delivery", bps: 5000 },
+      { label: "Sign-off", bps: 5000 },
+    ],
+  } as const;
+}
+
+/**
+ * Creates a fresh demo invoice in `pay` (USDC or XLM) and funds it from the
+ * demo payer passkey (the API buys missing Testnet USDC on the SDEX); returns its id.
+ */
+export async function openFreshDemoInvoice(pay: PayAsset = "USDC"): Promise<number> {
+  const c = await api.createInvoice(freshDemoInvoice(pay));
   await api.fundDemo(c.invoiceId);
   return c.invoiceId;
 }
@@ -354,9 +382,16 @@ export const api = {
       { execute },
     ),
   cancel: (id: number, cancelCode: string) =>
-    call<{ invoiceId: number; txHash: string; tx: TxInfo; refundedStroops: string; payer: string | null; status: "Refunded" }>("POST", `/api/invoices/${id}/cancel`, {
+    call<CancelResult>("POST", `/api/invoices/${id}/cancel`, {
       cancelCode,
     }),
+  /** Passkey seller identity: `create_invoice` challenge with the seller's own `C...` account as creator. */
+  prepareCreate: (body: Record<string, unknown> & { creatorAccount: string }) => call<SellerPrepareInfo>("POST", "/api/invoices/prepare-create", body),
+  submitCreate: (body: { prepareId: string } & WebAuthnSigDataJson) =>
+    call<{ invoiceId: number; muxedAddress: string; creator: string; txHash: string; tx: TxInfo; quote: FxQuoteJson }>("POST", "/api/invoices/submit-create", body),
+  /** `cancel_invoice` challenge for an invoice whose creator is a passkey account. */
+  prepareCancel: (id: number) => call<SellerPrepareInfo>("POST", `/api/invoices/${id}/prepare-cancel`),
+  submitCancel: (id: number, body: { prepareId: string } & WebAuthnSigDataJson) => call<CancelResult>("POST", `/api/invoices/${id}/submit-cancel`, body),
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson } from "@waybill/sdk/browser";
-import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type InvoiceDetail, type TxInfo } from "../api";
+import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type TxInfo } from "../api";
+import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase } from "../components/ui";
 import { useMode } from "../mode";
@@ -187,14 +188,17 @@ export function EscrowTab({
     }
   };
 
-  // cancel_invoice needs the creator's signature; the API can only sign for
-  // invoices it created (its relayer channel is their creator), and only
-  // with the invoice's cancel code, which only the browser that created the
-  // invoice holds (or someone who pastes it below).
-  const openForCancel =
-    !!inv && !!state?.apiCreator && inv.creator === state.apiCreator && (inv.status === "Draft" || inv.status === "Funded" || inv.status === "PartiallyReleased");
+  // cancel_invoice needs the creator's signature (`invoice.creator.require_auth()`).
+  // Passkey-issued invoices: the creator's own passkey in this browser signs it.
+  // Relayer-issued quick demos: the API signs for its relayer channel, and
+  // only with the invoice's cancel code, which only the browser that created
+  // the invoice holds (or someone who pastes it below).
+  const isOpen = !!inv && (inv.status === "Draft" || inv.status === "Funded" || inv.status === "PartiallyReleased");
+  const passkeyCancellable = isOpen && !!wallet && inv.creator === wallet.meta.accountAddress;
+  const openForCancel = isOpen && !passkeyCancellable && !!state?.apiCreator && inv.creator === state.apiCreator;
   const cancelCode = inv && openForCancel ? getCancelCode(inv.id) : null;
-  const cancellable = openForCancel && !!cancelCode;
+  const cancellable = passkeyCancellable || (openForCancel && !!cancelCode);
+  const seller = inv ? sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress }) : null;
 
   const applyPastedCode = () => {
     if (!inv) return;
@@ -208,11 +212,18 @@ export function EscrowTab({
   };
 
   const cancelInvoice = async () => {
-    if (!inv || !cancelCode) return;
+    if (!inv || (!passkeyCancellable && !cancelCode)) return;
     setBusy("cancel");
     setError(null);
     try {
-      const r = await api.cancel(Number(inv.id), cancelCode);
+      let r: CancelResult;
+      if (passkeyCancellable && wallet) {
+        const prep = await api.prepareCancel(Number(inv.id));
+        const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+        r = await api.submitCancel(Number(inv.id), { prepareId: prep.prepareId, ...sigDataToJson(sig) });
+      } else {
+        r = await api.cancel(Number(inv.id), cancelCode!);
+      }
       setCancelled({ txHash: r.txHash, refundedStroops: r.refundedStroops, payer: r.payer });
       setConfirmCancel(false);
       await load(Number(inv.id));
@@ -225,14 +236,8 @@ export function EscrowTab({
   };
 
   const escrowId = state?.deployment.contracts.escrow.contractId ?? "";
-  const names: Record<string, string> = state
-    ? {
-        [state.deployment.accounts.contractorPasskeyAccount]: "Contractor",
-        [state.deployment.accounts.taxVault]: "Tax Vault",
-        [state.deployment.accounts.studioOps]: "Studio Ops",
-        ...(wallet ? { [wallet.meta.accountAddress]: "My passkey" } : {}),
-      }
-    : {};
+  const names = accountNames(state?.deployment.accounts, wallet?.meta.accountAddress);
+  const showcase = (state?.deployment.invoices ?? []).filter((i) => i.expectedStatus === "Funded" && invoices.some((x) => x.id === String(i.invoiceId)));
   const milestoneTxs = detail && inv ? releaseTxs(detail, txByMilestone[inv.id] ?? {}) : {};
   const receipt = detail && inv ? toReceipt(detail, escrowId, milestoneTxs) : null;
 
@@ -255,6 +260,26 @@ export function EscrowTab({
       <div className="min-w-0 lg:col-span-2">
         <TaxSummaryCard state={state} />
       </div>
+      {showcase.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-cobalt/25 bg-cobalt-wash px-4 py-3 lg:col-span-2" data-testid="showcase-picker">
+          <span className="text-[12px] font-semibold text-cobalt">{plain ? "Live invoices you can approve now:" : "Funded showcase invoices (live release testing):"}</span>
+          {showcase.map((s) => (
+            <button
+              key={s.invoiceId}
+              type="button"
+              onClick={() => onSelect(s.invoiceId)}
+              data-testid={`showcase-${s.invoiceId}`}
+              aria-current={current === s.invoiceId ? "true" : undefined}
+              className={`min-w-0 rounded-full border px-3 py-1 text-[12px] font-semibold transition ${
+                current === s.invoiceId ? "border-cobalt bg-white text-cobalt" : "border-cobalt/25 bg-white/70 text-ink-soft hover:text-ink"
+              }`}
+            >
+              #{s.invoiceId} {s.reference}
+              {s.reference.includes(s.payAsset ?? "XLM") ? "" : ` (${s.payAsset ?? "XLM"})`}
+            </button>
+          ))}
+        </div>
+      )}
       <Card>
         <CardHeader title={copy.invoicesTitle} subtitle={`${state?.stats.total_invoices ?? 0} on-chain, showcase invoices first`} />
         <div className="space-y-2 border-b border-line px-4 py-3">
@@ -334,6 +359,17 @@ export function EscrowTab({
             <div className="grid gap-6 p-5 xl:grid-cols-2">
               <div className="min-w-0">
                 <KV k="Deposit address" v={<span className="mono text-[11px] break-anywhere">{inv.muxedAddress}</span>} />
+                {seller && (
+                  <KV
+                    k={plain ? "Issued by" : "On-chain creator"}
+                    v={
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5" data-testid="invoice-seller">
+                        <Badge tone={seller.kind === "relayer" ? "muted" : "cobalt"}>{seller.label}</Badge>
+                        <AddressLink address={inv.creator} />
+                      </span>
+                    }
+                  />
+                )}
                 <KV k="Payer" v={inv.payer ? <AddressLink address={inv.payer} /> : "binds on first deposit"} />
                 <KV k="Funding" v={inv.funding_method === "None" ? "not funded" : inv.funding_method === "DirectReconcile" ? "direct SAC transfer, reconciled" : "deposit_for_invoice to W..."} />
                 <KV k="Funded" v={`${fromE7(inv.funded_amount, 7)} ${inv.pay_symbol}`} />
@@ -536,16 +572,20 @@ export function EscrowTab({
                       <>
                         <span className="text-[12px] text-brick">
                           {plain
-                            ? "Cancel this invoice? Money not yet paid out goes back to the payer. This cannot be undone."
-                            : "Calls waybill-escrow.cancel_invoice: unreleased escrow is refunded to the payer and the invoice becomes Refunded. Irreversible."}
+                            ? `Cancel this invoice? Money not yet paid out goes back to the payer. This cannot be undone.${passkeyCancellable ? " Your passkey signs the cancellation." : ""}`
+                            : `Calls waybill-escrow.cancel_invoice: unreleased escrow is refunded to the payer and the invoice becomes Refunded. Irreversible.${passkeyCancellable ? " Authorized by invoice.creator (your passkey account), fee-bumped." : " Authorized by the relayer with this invoice's HMAC cancelCode."}`}
                         </span>
                         <Button variant="primary" onClick={cancelInvoice} busy={busy === "cancel"} disabled={busy !== null} testId="cancel-confirm">
-                          Yes, cancel invoice
+                          {passkeyCancellable ? "Yes, sign with my passkey" : "Yes, cancel invoice"}
                         </Button>
                         <Button variant="ghost" onClick={() => setConfirmCancel(false)} disabled={busy !== null}>
                           Keep it
                         </Button>
                       </>
+                    ) : passkeyCancellable ? (
+                      <Button variant="secondary" onClick={() => setConfirmCancel(true)} disabled={busy !== null} testId="cancel-passkey-button">
+                        Cancel Invoice with my Passkey (0 XLM Fee)
+                      </Button>
                     ) : (
                       <Button variant="secondary" onClick={() => setConfirmCancel(true)} disabled={busy !== null} testId="cancel-invoice-button">
                         {inv.status === "Draft" ? "Cancel draft invoice" : "Cancel unreleased invoice"}

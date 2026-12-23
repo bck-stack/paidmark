@@ -90,7 +90,7 @@ export function StatsView() {
     { label: "Invoices", value: String(s.invoices.total), note: `${s.invoices.funded} funded, ${s.invoices.completed} completed`, testId: "stat-invoices" },
     { label: mode === "plain" ? "Total paid in" : "Total USD settled", value: usd2(s.totalSettledUsdE7), note: "USD locked at funding (get_stats)", testId: "stat-usd" },
     { label: "Milestones released", value: String(s.invoices.milestonesReleased), note: `${s.invoices.directReconciliations} memo-less direct reconciliations`, testId: "stat-milestones" },
-    { label: mode === "plain" ? "Money lost to rounding" : "Stroops stranded", value: s.strandedStroops, note: "tracked balance = sum held, routed + held + refunded = settled", testId: "stat-stranded" },
+    { label: mode === "plain" ? "Money lost to rounding" : "Stroops stranded", value: s.strandedStroops, note: "locked-escrow invariant: tracked balance = sum held, funded = released + held + refunded", testId: "stat-stranded" },
     { label: "Ledger TTL", value: s.ttl.status, note: s.ttl.estimatedExpiry ? `earliest entry lives to ${s.ttl.estimatedExpiry.slice(0, 10)}` : "no TTL record", testId: "stat-ttl" },
   ];
 
@@ -170,6 +170,13 @@ export function StatsView() {
                 {s.escrowBalance.some((b) => b.unallocatedStroops !== "0") && (
                   <KV k="Unallocated deposits awaiting reconcile" v={s.escrowBalance.map((b) => `${fromE7(b.unallocatedStroops, 7)} ${b.asset}`).join(", ")} />
                 )}
+              </div>
+              <p className="mt-2 text-[11px] leading-snug text-ink-faint" data-testid="stranded-scope">
+                {mode === "plain"
+                  ? "\"0 stroops stranded\" covers money locked into invoices. If someone sends more than an invoice asks for straight to its W... address, the invoice locks only what it is owed and the extra stays unallocated in the contract, listed above."
+                  : "0 stroops stranded is the locked-escrow accounting invariant (funded = released + held + refunded per invoice; tracked = sum held per token). A direct W... transfer that overpays is locked as unallocated.min(target) by reconcile_direct_muxed_deposit; any excess stays unallocated in the contract balance (balance - tracked)."}
+              </p>
+              <div className="divide-y divide-line">
                 <KV k="TTL (earliest recorded entry)" v={`ledger ${s.ttl.minLiveUntilLedger.toLocaleString("en-US")}, ${s.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left`} />
                 <KV k="Reflector EURC / USDC / XLM" v={`$${fromE7(s.reflector.eurc_usd_e7, 4)} / $${fromE7(s.reflector.usdc_usd_e7, 4)} / $${fromE7(s.reflector.xlm_usd_e7, 4)}`} />
                 <KV k="Oracle" v={`${s.reflector.stale ? "stale" : "fresh"}, USDC peg ${s.reflector.usdc_depeg_healthy ? "healthy" : "broken"}`} />

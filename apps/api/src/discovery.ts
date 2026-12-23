@@ -17,6 +17,14 @@ export interface DiscoveryProof {
   txHash: string;
 }
 
+/** A recorded showcase invoice (deployments/testnet.json `invoices`). */
+export interface DiscoveryInvoice {
+  invoiceId: number;
+  reference: string;
+  expectedStatus: string;
+  payAsset?: string;
+}
+
 const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/;
 
 /**
@@ -48,7 +56,11 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/passkey/verify", description: "Verify a WebAuthn assertion on-chain (simulation)" },
   { method: "GET", path: "/api/passkey/:accountId", description: "Active credential id, pinned RP ID hash and CAP-71 recovery guardian of a passkey account" },
   { method: "POST", path: "/api/passkey/rotate", description: "CAP-71 guardian recovery: rotate_passkey via delegate_auth, fee-bumped, same C... address" },
-  { method: "POST", path: "/api/invoices/create", description: "Create an FX-locked milestone invoice" },
+  { method: "POST", path: "/api/invoices/create", description: "Create an FX-locked milestone invoice with the demo relayer as creator (returns a one-time cancelCode)" },
+  { method: "POST", path: "/api/invoices/prepare-create", description: "Passkey seller identity: create_invoice challenge with creatorAccount (the studio's C... passkey account) as on-chain creator" },
+  { method: "POST", path: "/api/invoices/submit-create", description: "Submit the creator-signed create_invoice ({ prepareId, ...assertion }), fee-bumped, 0 XLM for the seller" },
+  { method: "POST", path: "/api/invoices/:id/prepare-cancel", description: "cancel_invoice challenge for an open invoice whose creator is a passkey account" },
+  { method: "POST", path: "/api/invoices/:id/submit-cancel", description: "Submit the creator-signed cancel_invoice, fee-bumped: refunds unreleased escrow to the payer" },
   { method: "POST", path: "/api/invoices/:id/fund-demo", description: "Fund an invoice from the server-held demo passkey" },
   { method: "POST", path: "/api/invoices/:id/fund/prepare", description: "Challenge for a payer passkey to sign" },
   { method: "POST", path: "/api/invoices/:id/fund/submit", description: "Submit the signed funding" },
@@ -80,18 +92,20 @@ export const CLI_COMMANDS = [
   "waybill verify-passkey",
 ];
 
-export function discoveryDocument(origin: string, health: HealthInfo, proofs: DiscoveryProof[], webhooks: WebhookHub) {
+export function discoveryDocument(origin: string, health: HealthInfo, proofs: DiscoveryProof[], webhooks: WebhookHub, invoices: DiscoveryInvoice[] = []) {
   const c = health.contracts;
+  const usdc = invoices.find((i) => i.payAsset === "USDC");
   return {
     name: "Waybill",
     description:
-      "Seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30: passkey smart accounts, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
+      "Bill in euros, get paid in USDC: seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
     version: "waybill-discovery-v1",
     origin,
     network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },
     links: {
       app: `${origin}/`,
       checkout: `${origin}/?invoice=1003`,
+      ...(usdc ? { usdcCheckout: `${origin}/?invoice=${usdc.invoiceId}` } : {}),
       receipt: `${origin}/?receipt=1001`,
       stats: `${origin}/?view=stats`,
       recovery: `${origin}/recovery`,
@@ -139,6 +153,12 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
       },
     },
     cli: { package: "@waybill/cli", commands: CLI_COMMANDS },
+    showcaseInvoices: invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, status: i.expectedStatus, settlement: i.payAsset ?? "XLM", checkout: `${origin}/?invoice=${i.invoiceId}` })),
+    sellerIdentity: {
+      passkeyCreator: "POST /api/invoices/prepare-create with creatorAccount (C... passkey account), then POST /api/invoices/submit-create; cancel with POST /api/invoices/:id/prepare-cancel and submit-cancel",
+      relayerQuickDemo: "POST /api/invoices/create: the demo relayer is the creator and the response carries a one-time HMAC cancelCode",
+      feesPaidBySeller: "0 XLM (FeeBumpTransaction)",
+    },
     proofs: proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${p.txHash}` })),
   };
 }
@@ -161,6 +181,7 @@ export function llmsTxt(doc: DiscoveryDocument): string {
     "",
     `- App: ${doc.links.app}`,
     `- Client checkout (invoice #1003): ${doc.links.checkout}`,
+    ...("usdcCheckout" in doc.links && doc.links.usdcCheckout ? [`- Client checkout (USDC showcase invoice): ${doc.links.usdcCheckout}`] : []),
     `- Frozen receipt (invoice #1001): ${doc.links.receipt}`,
     `- Live stats and SHA-256 heartbeat: ${doc.links.stats}`,
     `- Offline refund exit: ${doc.links.recovery}`,
@@ -180,6 +201,15 @@ export function llmsTxt(doc: DiscoveryDocument): string {
     "## API",
     "",
     ...doc.api.routes.map((r) => `- ${r.method} ${r.url}: ${r.description}`),
+    "",
+    "## Seller identity",
+    "",
+    `- Passkey seller: ${doc.sellerIdentity.passkeyCreator}`,
+    `- Quick demo: ${doc.sellerIdentity.relayerQuickDemo}`,
+    `- Fees paid by the seller: ${doc.sellerIdentity.feesPaidBySeller}`,
+    ...(doc.showcaseInvoices.length
+      ? ["", "## Showcase invoices", "", ...doc.showcaseInvoices.map((i) => `- #${i.invoiceId} ${i.reference} (${i.settlement}, recorded ${i.status}): ${i.checkout}`)]
+      : []),
     "",
     "## Signed webhooks",
     "",

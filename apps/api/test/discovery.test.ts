@@ -125,3 +125,38 @@ describe("agent and integrator discovery", () => {
     expect(app.get("trust proxy")).toBe(1);
   });
 });
+
+describe("discovery lists the USDC showcase and the passkey seller routes", () => {
+  let server: Server;
+  let port = 0;
+  const showcaseInvoices = [
+    { invoiceId: 1003, reference: "Website Rebuild Phase 2", expectedStatus: "Funded" },
+    { invoiceId: 1008, reference: "EU Brand Retainer (USDC)", expectedStatus: "Funded", payAsset: "USDC" },
+  ];
+
+  beforeAll(async () => {
+    ({ server, port } = await listen(createApp(makeService(), { proofs, showcaseInvoices })));
+  });
+
+  afterAll(() => {
+    server.close();
+  });
+
+  it("links the USDC showcase checkout and explains passkey vs relayer seller identity", async () => {
+    const t = (await rawGet(port, "/llms.txt", RENDER)).body;
+    expect(t).toContain("> Bill in euros, get paid in USDC");
+    expect(t).toContain("- Client checkout (USDC showcase invoice): https://waybill-pay.onrender.com/?invoice=1008");
+    expect(t).toContain("## Seller identity");
+    expect(t).toContain("POST https://waybill-pay.onrender.com/api/invoices/prepare-create");
+    expect(t).toContain("POST https://waybill-pay.onrender.com/api/invoices/:id/submit-cancel");
+    expect(t).toContain("- #1008 EU Brand Retainer (USDC) (USDC, recorded Funded): https://waybill-pay.onrender.com/?invoice=1008");
+    expect(t).not.toMatch(/[\u2013\u2014]/);
+    const j = JSON.parse((await rawGet(port, "/.well-known/waybill.json", RENDER)).body);
+    expect(j.links.usdcCheckout).toBe("https://waybill-pay.onrender.com/?invoice=1008");
+    expect(j.showcaseInvoices.map((i: { settlement: string }) => i.settlement)).toEqual(["XLM", "USDC"]);
+    expect(j.sellerIdentity.feesPaidBySeller).toBe("0 XLM (FeeBumpTransaction)");
+    expect(j.api.routes.map((x: { path: string }) => x.path)).toEqual(
+      expect.arrayContaining(["/api/invoices/prepare-create", "/api/invoices/submit-create", "/api/invoices/:id/prepare-cancel", "/api/invoices/:id/submit-cancel"]),
+    );
+  });
+});

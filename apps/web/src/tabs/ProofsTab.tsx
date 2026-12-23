@@ -8,11 +8,18 @@ import { useMode } from "../mode";
 const SCOPE: { feature: string; testnet: string; mainnet: string }[] = [
   { feature: "Contracts", testnet: "All 4 Waybill contracts deployed and exercised (this page)", mainnet: "Not deployed. Needs an external audit first." },
   { feature: "Reflector FX", testnet: "Live Reflector external CEX and DEX feed (Testnet oracle)", mainnet: "Same SEP-40 interface; Mainnet oracle id is configured, not used" },
-  { feature: "Settlement assets", testnet: "Native XLM and Circle Testnet USDC end to end (live SDEX top-up, Proofs #12 and #13)", mainnet: "Circle USDC and EURC SACs would be registered by the admin" },
+  { feature: "Settlement assets", testnet: "Circle Testnet USDC (default rail) and native XLM end to end: live SDEX top-up (Proofs #12, #13 and #16), USDC showcase invoice left Funded", mainnet: "Circle USDC and EURC SACs would be registered by the admin" },
+  { feature: "Seller identity", testnet: "Invoices issued and cancelled by the studio's own passkey smart account as on-chain creator (Proof #15); quick demos use the relayer", mainnet: "Same contract calls; the relayer path would be removed or rate limited per studio" },
   { feature: "Passkeys", testnet: "WebAuthn ES256 and WebCrypto P-256, verified by secp256r1_verify, RP ID hash pinned per account", mainnet: "Identical contract code; production needs a hosted relying party domain" },
   { feature: "Gas sponsor", testnet: "Friendbot-funded sponsor and relayer, per-IP rate limits", mainnet: "Needs a funded sponsor, abuse controls and fee budgets" },
   { feature: "Demo payer", testnet: "Server-held Testnet passkey so judges can pay without a wallet", mainnet: "Removed. Payers always sign with their own passkey" },
 ];
+
+/** Extra transactions of a multi-step proof (for example Proof #15: create, fund, cancel). */
+function relatedTxs(p: AppState["deployment"]["proofs"][number]): { label: string; txHash: string }[] {
+  const r = p.relatedTxs;
+  return Array.isArray(r) ? r.filter((x): x is { label: string; txHash: string } => !!x && typeof x.label === "string" && /^[0-9a-f]{64}$/.test(String(x.txHash))) : [];
+}
 
 export function ProofsTab({ state }: { state: AppState | null }) {
   const { copy } = useMode();
@@ -65,7 +72,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
       </Card>
 
       <Card className="min-w-0">
-        <CardHeader title="Live proof transactions" subtitle={`${d.proofs.length} real Testnet transactions recorded by scripts/deploy-testnet.mjs`} />
+        <CardHeader title="Live proof transactions" subtitle={`${d.proofs.length} real Testnet transactions recorded by the deploy and proof scripts in deployments/testnet.json`} />
         <div className="overflow-x-auto">
           <table className="w-full text-[13px]" data-testid="proofs-table">
             <thead className="bg-paper text-left text-[11px] uppercase tracking-wide text-ink-faint">
@@ -85,6 +92,11 @@ export function ProofsTab({ state }: { state: AppState | null }) {
                   <td className="max-w-[520px] px-3 py-2.5 break-anywhere">{p.title}</td>
                   <td className="px-3 py-2.5">
                     <TxLink hash={p.txHash} />
+                    {relatedTxs(p).map((r) => (
+                      <span key={r.txHash} className="block text-[11px] text-ink-faint">
+                        {r.label}: <TxLink hash={r.txHash} />
+                      </span>
+                    ))}
                   </td>
                   <td className="num px-3 py-2.5 text-right">
                     {cpu(p.cpuInstructions)}
@@ -192,6 +204,9 @@ export function ProofsTab({ state }: { state: AppState | null }) {
               ["Contractor passkey account", d.accounts.contractorPasskeyAccount],
               ["Tax vault", d.accounts.taxVault],
               ["Studio ops", d.accounts.studioOps],
+              ...(d.accounts.usdcTaxVault ? [["Tax vault (USDC trustline)", d.accounts.usdcTaxVault]] : []),
+              ...(d.accounts.usdcStudioOps ? [["Studio ops (USDC trustline)", d.accounts.usdcStudioOps]] : []),
+              ...(d.accounts.studioSellerPasskeyAccount ? [["Studio seller passkey account (Proof #15)", d.accounts.studioSellerPasskeyAccount]] : []),
               ["Fee-bump sponsor (deploy)", d.accounts.deployerAndFeeSponsor],
               ["Relayer channel", d.accounts.relayer],
             ].map(([k, v]) => (

@@ -1,0 +1,132 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { saveCancelCode, type InvoiceDetail, type InvoiceView } from "../api";
+import { ModeProvider } from "../mode";
+import { mockFetch } from "../test/fetchMock";
+import { API_CREATOR, CONTRACTOR, DEMO_PAYER, MY_PASSKEY, TX, fakeSig, makeDetail, makeInvoice, makeState, makeWallet } from "../test/fixtures";
+import { EscrowTab } from "./EscrowTab";
+
+vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
+
+const tx = { txHash: TX, ledger: 1, explorerUrl: "x", cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: "G", feeSponsoredStroops: 1, userFeeStroops: 0 };
+const PREPARE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const now = Math.floor(Date.now() / 1000);
+
+function renderTab(inv: InvoiceView, opts: { detail?: InvoiceDetail; others?: InvoiceView[]; wallet?: boolean } = {}) {
+  const all = [inv, ...(opts.others ?? [])];
+  const calls = mockFetch({
+    "GET /api/invoices/\\d+": (_b, path) => {
+      const id = path.split("/").pop();
+      const found = all.find((i) => i.id === id)!;
+      return found.id === inv.id && opts.detail ? opts.detail : makeDetail(found);
+    },
+    [`POST /api/invoices/${inv.id}/prepare-cancel`]: () => ({
+      requestId: PREPARE_ID,
+      prepareId: PREPARE_ID,
+      challengeHex32: "22".repeat(32),
+      challengeBase64Url: "IiIi",
+      signer: inv.creator,
+      action: `cancel_invoice(${inv.id})`,
+      expiresAtLedger: 1,
+    }),
+    [`POST /api/invoices/${inv.id}/submit-cancel`]: () => ({ invoiceId: Number(inv.id), txHash: TX, tx, refundedStroops: inv.funded_amount, payer: DEMO_PAYER, status: "Refunded", authorizedBy: "creator-passkey" }),
+    [`POST /api/invoices/${inv.id}/cancel`]: () => ({ invoiceId: Number(inv.id), txHash: TX, tx, refundedStroops: inv.funded_amount, payer: DEMO_PAYER, status: "Refunded", authorizedBy: "relayer-cancel-code" }),
+  });
+  render(
+    <ModeProvider>
+      <EscrowTab state={makeState(all)} wallet={opts.wallet === false ? null : makeWallet()} selected={Number(inv.id)} onSelect={vi.fn()} onChanged={vi.fn()} />
+    </ModeProvider>,
+  );
+  return calls;
+}
+
+describe("EscrowTab cancel: passkey creator vs relayer cancel code", () => {
+  it("an invoice issued by my passkey cancels with my passkey through prepare-cancel and submit-cancel, no cancel code", async () => {
+    const inv = makeInvoice({ id: "1031", creator: MY_PASSKEY, reference: "Studio retainer" });
+    const calls = renderTab(inv);
+    const button = await screen.findByTestId("cancel-passkey-button");
+    expect(button.textContent).toBe("Cancel Invoice with my Passkey (0 XLM Fee)");
+    expect(screen.getByTestId("invoice-seller").textContent).toContain("Your passkey smart account");
+    expect(screen.queryByTestId("cancel-invoice-button")).toBeNull();
+    expect(screen.queryByTestId("cancel-code-entry")).toBeNull();
+    fireEvent.click(button);
+    const confirm = screen.getByTestId("cancel-confirm");
+    expect(confirm.textContent).toBe("Yes, sign with my passkey");
+    fireEvent.click(confirm);
+    const result = await screen.findByTestId("cancel-result");
+    expect(result.textContent).toContain("5.3421048 USDC");
+    const paths = calls.filter((c) => c.method === "POST").map((c) => c.path);
+    expect(paths).toEqual(["/api/invoices/1031/prepare-cancel", "/api/invoices/1031/submit-cancel"]);
+    expect(calls.find((c) => c.path.endsWith("/submit-cancel"))!.body).toMatchObject({ prepareId: PREPARE_ID });
+  });
+
+  it("a relayer-issued invoice cancels with the cancel code held in this browser", async () => {
+    const inv = makeInvoice({ id: "1032", creator: API_CREATOR });
+    saveCancelCode(1032, "a".repeat(32));
+    const calls = renderTab(inv);
+    const button = await screen.findByTestId("cancel-invoice-button");
+    expect(button.textContent).toBe("Cancel unreleased invoice");
+    expect(screen.queryByTestId("cancel-passkey-button")).toBeNull();
+    expect(screen.getByTestId("invoice-seller").textContent).toContain("Demo relayer (quick demo)");
+    fireEvent.click(button);
+    fireEvent.click(screen.getByTestId("cancel-confirm"));
+    await screen.findByTestId("cancel-result");
+    const cancel = calls.find((c) => c.method === "POST")!;
+    expect(cancel.path).toBe("/api/invoices/1032/cancel");
+    expect(cancel.body).toEqual({ cancelCode: "a".repeat(32) });
+  });
+
+  it("a relayer-issued invoice without a code in this browser only offers to paste one", async () => {
+    renderTab(makeInvoice({ id: "1033", creator: API_CREATOR }));
+    await screen.findByTestId("cancel-code-entry");
+    expect(screen.queryByTestId("cancel-invoice-button")).toBeNull();
+    expect(screen.queryByTestId("cancel-passkey-button")).toBeNull();
+  });
+
+  it("someone else's passkey invoice shows its seller but no cancel action", async () => {
+    renderTab(makeInvoice({ id: "1034", creator: CONTRACTOR }));
+    expect((await screen.findByTestId("invoice-seller")).textContent).toContain("Passkey smart account");
+    expect(screen.queryByTestId("cancel-invoice")).toBeNull();
+    expect(screen.queryByTestId("cancel-code-entry")).toBeNull();
+  });
+});
+
+describe("EscrowTab milestone review and showcase", () => {
+  it("shows a delivered milestone in its review window", async () => {
+    const inv = makeInvoice({ id: "1035", creator: MY_PASSKEY });
+    const detail = makeDetail(inv);
+    detail.milestoneReview![0] = { ...detail.milestoneReview![0]!, delivered_at: String(now - 600), review_ends_at: String(now + 7 * 86_400) };
+    renderTab(inv, { detail });
+    const review = await screen.findByTestId("review-0");
+    expect(review.textContent).toContain("Marked delivered by the contractor");
+    expect(screen.getByText("In review")).toBeTruthy();
+    expect(screen.queryByTestId("review-1")).toBeNull();
+    expect(screen.getByTestId("contractor-protection").textContent).toContain("7 days to dispute");
+  });
+
+  it("shows a disputed milestone with the arbiter deadline", async () => {
+    const inv = makeInvoice({ id: "1036" });
+    const detail = makeDetail(inv);
+    detail.milestoneReview![1] = {
+      ...detail.milestoneReview![1]!,
+      delivered_at: String(now - 3 * 86_400),
+      review_ends_at: String(now + 4 * 86_400),
+      disputed: true,
+      disputed_at: String(now - 86_400),
+      dispute_timeout_at: String(now + 13 * 86_400),
+    };
+    renderTab(inv, { detail });
+    expect((await screen.findByTestId("review-1")).textContent).toContain("The client disputed this milestone");
+    expect(screen.getByText("Disputed")).toBeTruthy();
+  });
+
+  it("features both funded showcase invoices: #1003 (XLM) and the USDC showcase", async () => {
+    const inv = makeInvoice({ id: "1008" });
+    renderTab(inv, { others: [makeInvoice({ id: "1003", pay_symbol: "XLM", reference: "Website Rebuild Phase 2" })] });
+    const picker = await screen.findByTestId("showcase-picker");
+    expect(screen.getByTestId("showcase-1003").textContent).toBe("#1003 Website Rebuild Phase 2 (XLM)");
+    expect(screen.getByTestId("showcase-1008").textContent).toBe("#1008 EU Brand Retainer (USDC)");
+    expect(picker.textContent).toContain("Live invoices you can approve now");
+    await waitFor(() => expect(screen.getByTestId("milestones")).toBeTruthy());
+  });
+});

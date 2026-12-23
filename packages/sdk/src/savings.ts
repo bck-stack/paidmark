@@ -55,7 +55,7 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
     feeBps: 0,
     fxMarkupBps: 0,
     payerGasUsd: "0",
-    note: "$0.00 payer gas (FeeBumpTransaction sponsor), 0% FX markup at the live Reflector mid-market rate",
+    note: "$0.00 payer gas (FeeBumpTransaction sponsor), 0% protocol FX markup at the live Reflector mid-market rate (excludes third-party fiat on/off-ramp fees)",
   },
 };
 

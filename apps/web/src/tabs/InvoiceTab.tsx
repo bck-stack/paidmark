@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@waybill/sdk/browser";
 import { api, type AppState, type TxInfo } from "../api";
+import { splitVaults } from "../accounts";
 import { Qr } from "../components/Qr";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
@@ -24,7 +25,7 @@ interface Created {
   invoiceId: number;
   muxedAddress: string;
   txHash: string;
-  /** Per-invoice cancel code, also saved in this browser (`waybill.cancelCodes`). */
+  /** Per-invoice cancel code, also saved in this browser (`waybill.cancelCodes`); relayer-issued invoices only. */
   cancelCode?: string;
   quote: FxQuoteJson;
   pay: string;
@@ -32,6 +33,9 @@ interface Created {
   amount: string;
   payerMode: "demo" | "wallet";
   reference: string;
+  /** `passkey`: the seller's own passkey account is the on-chain creator; `relayer`: the demo relayer is. */
+  issuedBy: "passkey" | "relayer";
+  creator: string | null;
 }
 
 /** Tab 2: a Single Invoice builder (default) or a multi-contractor Payroll Batch. */
@@ -74,8 +78,9 @@ function SingleInvoice({
   const plain = mode === "plain";
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
-  const [amount, setAmount] = useState("25");
-  const [pay, setPay] = useState<"XLM" | "USDC">("XLM");
+  const [amount, setAmount] = useState("10");
+  // "Bill in euros. Get paid in USDC.": USDC is the default rail, XLM the second one.
+  const [pay, setPay] = useState<"XLM" | "USDC">("USDC");
   const [slippage, setSlippage] = useState(150);
   const [milestones, setMilestones] = useState<Row[]>([
     { label: "Delivery", bps: 5000 },
@@ -92,12 +97,23 @@ function SingleInvoice({
 
   useEffect(() => {
     if (!state || splits) return;
+    const v = splitVaults(state.deployment.accounts, pay);
     setSplits([
       { name: "Contractor", recipient: wallet?.meta.accountAddress ?? state.deployment.accounts.contractorPasskeyAccount, bps: 8000 },
-      { name: "Tax Vault", recipient: state.deployment.accounts.taxVault, bps: 1500 },
-      { name: "Studio Ops", recipient: state.deployment.accounts.studioOps, bps: 500 },
+      { name: "Tax Vault", recipient: v.taxVault, bps: 1500 },
+      { name: "Studio Ops", recipient: v.studioOps, bps: 500 },
     ]);
-  }, [state, wallet, splits]);
+  }, [state, wallet, splits, pay]);
+
+  // USDC needs a trustline on classic recipients: switch the vault rows with the rail.
+  const accounts = state?.deployment.accounts;
+  useEffect(() => {
+    if (!accounts) return;
+    const v = splitVaults(accounts, pay);
+    setSplits((prev) =>
+      prev?.map((s) => (s.name === "Tax Vault" ? { ...s, recipient: v.taxVault } : s.name === "Studio Ops" ? { ...s, recipient: v.studioOps } : s)) ?? prev,
+    );
+  }, [accounts, pay]);
 
   useEffect(() => {
     if (!wallet && payerMode === "wallet") setPayerMode("demo");
@@ -128,30 +144,62 @@ function SingleInvoice({
     setAmount("10");
     setPayerMode("demo");
   };
+  const xlmPreset = () => {
+    setReference("Website Rebuild Phase 2 (XLM)");
+    setCurrency("EUR");
+    setPay("XLM");
+    setAmount("25");
+    setPayerMode("demo");
+  };
   /** The live demo buys at most 25 Testnet USDC per funding. */
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
   const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
   const spError = useMemo(() => (splits ? validateBps(splits.map((s) => s.bps)) : "loading"), [splits]);
 
+  const invoiceBody = () => ({
+    reference,
+    currency,
+    amount,
+    pay,
+    slippageBps: slippage,
+    expiryDays: 30,
+    milestones,
+    splits: (splits ?? []).map(({ recipient, bps }) => ({ recipient, bps })),
+    payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
+  });
+
+  /** Quick demo: the API's relayer is the on-chain creator; the browser keeps the invoice's cancel code. */
   const create = async () => {
     if (!splits) return;
     setBusy("create");
     setError(null);
     setFunded(null);
     try {
-      const r = await api.createInvoice({
-        reference,
-        currency,
-        amount,
-        pay,
-        slippageBps: slippage,
-        expiryDays: 30,
-        milestones,
-        splits: splits.map(({ recipient, bps }) => ({ recipient, bps })),
-        payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
-      });
-      setCreated({ ...r, pay, currency, amount, payerMode, reference });
+      const r = await api.createInvoice(invoiceBody());
+      setCreated({ ...r, pay, currency, amount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
+      onCreated();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /**
+   * Passkey seller identity: the seller's own `C...` passkey account signs
+   * `create_invoice` as `creator`; the sponsor fee-bumps it (0 XLM).
+   */
+  const createWithPasskey = async () => {
+    if (!splits || !wallet) return;
+    setBusy("create-passkey");
+    setError(null);
+    setFunded(null);
+    try {
+      const prep = await api.prepareCreate({ ...invoiceBody(), creatorAccount: wallet.meta.accountAddress });
+      const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+      const r = await api.submitCreate({ prepareId: prep.prepareId, ...sigDataToJson(sig) });
+      setCreated({ invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
       onCreated();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -202,11 +250,18 @@ function SingleInvoice({
         <div className="space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
             <span className="min-w-0 text-[12px] text-forest">
-              {plain ? "Try a live euro invoice paid in digital dollars (USDC)." : "Live EUR -> USDC settlement: Reflector EURC/USDC quote, Circle Testnet USDC SAC."}
+              {plain
+                ? "Bill in euros, get paid in USDC (digital dollars) by default. XLM is the second option."
+                : "Default rail: EUR -> USDC (Reflector EURC/USDC quote, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
             </span>
-            <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
-              EUR -&gt; USDC demo
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
+                EUR -&gt; USDC demo
+              </Button>
+              <Button variant="ghost" onClick={xlmPreset} disabled={busy !== null} testId="xlm-preset">
+                EUR -&gt; XLM demo
+              </Button>
+            </div>
           </div>
           <Field label="Reference">
             <input className={inputClass} value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} />
@@ -225,7 +280,7 @@ function SingleInvoice({
                   : undefined
               }
             >
-              <Segmented value={pay} onChange={setPay} options={[{ value: "XLM", label: "XLM" }, { value: "USDC", label: "USDC" }]} />
+              <Segmented value={pay} onChange={setPay} testIdPrefix="pay" options={[{ value: "USDC", label: "USDC" }, { value: "XLM", label: "XLM" }]} />
             </Field>
             <Field label={`Amount (${currency})`}>
               <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
@@ -319,9 +374,40 @@ function SingleInvoice({
             </p>
           )}
           <ErrorNote error={error} />
-          <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
-            Create Invoice on Testnet
-          </Button>
+          {wallet ? (
+            <div className="space-y-2" data-testid="issue-options">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="cobalt"
+                  onClick={createWithPasskey}
+                  busy={busy === "create-passkey"}
+                  disabled={!!msError || !!spError || !quote || busy !== null}
+                  testId="create-invoice-passkey"
+                >
+                  Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)
+                </Button>
+                <Button variant="secondary" onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
+                  Quick demo: issue via relayer
+                </Button>
+              </div>
+              <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">
+                {plain
+                  ? "Your passkey account becomes the invoice's seller on-chain, so only your passkey can cancel it. The quick demo option issues it from Waybill's demo relayer instead and gives you a cancel code."
+                  : `create_invoice(creator = ${wallet.meta.accountAddress.slice(0, 6)}...${wallet.meta.accountAddress.slice(-4)}): creator.require_auth() runs your account's WebAuthn __check_auth, fee-bumped by the sponsor. The relayer option uses the API channel as creator and returns an HMAC cancelCode.`}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
+                Create Invoice on Testnet
+              </Button>
+              <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">
+                {plain
+                  ? "Issued from Waybill's demo relayer, no setup needed. Create a passkey in tab 1 to issue invoices as your own on-chain seller identity."
+                  : "Creator: the demo relayer (API channel account, HMAC cancelCode). Deploy a passkey in tab 1 to sign create_invoice as your own C... creator."}
+              </p>
+            </div>
+          )}
         </div>
       </Card>
 
@@ -376,6 +462,17 @@ function SingleInvoice({
                     <KV k="Amount due" v={`${fromE7(created.quote.pay_amount_stroops, 4)} ${created.pay}`} />
                     <KV k="Invoice" v={`${created.amount} ${created.currency}`} />
                     <KV k="Created in tx" v={<TxLink hash={created.txHash} />} />
+                    <KV
+                      k={plain ? "Issued by" : "On-chain creator"}
+                      v={
+                        <span className="inline-flex flex-wrap items-center gap-2" data-testid="created-seller">
+                          <Badge tone={created.issuedBy === "passkey" ? "cobalt" : "muted"}>
+                            {created.issuedBy === "passkey" ? "Your passkey smart account" : "Demo relayer (quick demo)"}
+                          </Badge>
+                          {created.creator && <AddressLink address={created.creator} />}
+                        </span>
+                      }
+                    />
                     {created.cancelCode && (
                       <KV
                         k={plain ? "Cancel code (saved in this browser)" : "cancelCode (localStorage)"}

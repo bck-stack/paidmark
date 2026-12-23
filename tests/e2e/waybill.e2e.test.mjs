@@ -9,7 +9,10 @@
  * parity with @stellar/stellar-sdk, bookkeeping / receipt / tax CSVs, the
  * SHA-256 receipt fingerprint (/api/invoices/:id/receipt, /?receipt=1001),
  * live stats (/api/stats, POST /api/stats/check, /?view=stats), the savings
- * calculator against live Reflector rates, and deployments/live-runs.json.
+ * calculator against live Reflector rates, deployments/live-runs.json, the
+ * live USDC showcase invoice (EUR billed, Circle Testnet USDC settled) and
+ * Proof #15 (create_invoice and cancel_invoice signed by the studio's own
+ * passkey account as creator), plus input validation of the seller routes.
  *
  * It submits nothing: every call is a read or a simulation, so reruns are
  * deterministic and cost 0 XLM. Needs `pnpm build` first.
@@ -159,6 +162,60 @@ describe("API on an ephemeral port", () => {
     const r = await post(`/api/invoices/${OPEN_INVOICE}/reconcile`, { mode: "already-sent" });
     assert.equal(r.status, 409);
     assert.equal(r.body.code, "InvalidInvoiceState");
+  });
+});
+
+describe("USDC settlement and passkey seller identity on the live escrow", () => {
+  it("the USDC showcase invoice is billed in EUR, settles in Circle Testnet USDC and has its checkout route", async () => {
+    const showcase = deployment.invoices.find((i) => i.payAsset === "USDC");
+    assert.ok(showcase, "no USDC showcase invoice recorded");
+    assert.equal(deployment.usdcShowcase.invoiceId, showcase.invoiceId);
+    const { status, body } = await json(`/api/invoices/${showcase.invoiceId}`);
+    assert.equal(status, 200);
+    const inv = body.invoice;
+    assert.equal(inv.invoice_currency, "EURC");
+    assert.equal(inv.pay_symbol, "USDC");
+    assert.equal(inv.pay_token, deployment.references.usdcSac);
+    assert.equal(inv.muxedAddress, deriveInvoiceAddress(ESCROW, showcase.invoiceId));
+    assert.ok(["Funded", "PartiallyReleased", "Completed"].includes(inv.status), inv.status);
+    assert.deepEqual(inv.splits.map((s) => s.bps), [8000, 1500, 500]);
+    assert.deepEqual(inv.splits.slice(1).map((s) => s.recipient), [deployment.accounts.usdcTaxVault, deployment.accounts.usdcStudioOps]);
+    const page = await fetch(`${base}/?invoice=${showcase.invoiceId}`);
+    assert.equal(page.status, 200);
+    assert.ok((await page.text()).includes('<div id="root">'));
+    const proof = deployment.proofs.find((p) => p.step === 16);
+    assert.equal(proof.invoiceId, showcase.invoiceId);
+    assert.equal(proof.settlementAsset, "USDC");
+  });
+
+  it("Proof #15: the studio passkey account is the on-chain creator of a cancelled, refunded invoice", async () => {
+    const seller = deployment.passkeySeller;
+    const proof = deployment.proofs.find((p) => p.step === 15);
+    assert.ok(seller && proof, "Proof #15 not recorded");
+    assert.equal(proof.txHash, seller.createTx);
+    assert.equal(proof.cancelTxHash, seller.cancelTx);
+    assert.equal(proof.creator, seller.account);
+    assert.equal(proof.feeBumped, true);
+    assert.ok(proof.checkAuthCpuInstructions > 0);
+    const { body } = await json(`/api/invoices/${seller.invoiceId}`);
+    assert.equal(body.invoice.creator, seller.account);
+    assert.equal(body.invoice.status, "Refunded");
+    assert.equal(body.invoice.refunded_amount, seller.refundedStroops);
+    const signer = await json(`/api/passkey/${seller.account}`);
+    assert.equal(signer.status, 200);
+    assert.equal(signer.body.rpIdHashHex, deployment.rpIdPinning.rpIdHash);
+    assert.ok(signer.body.authCount >= 2, `auth_count ${signer.body.authCount}`);
+  });
+
+  it("passkey seller routes validate input and refuse invoices whose creator is not a passkey (0 XLM)", async () => {
+    assert.equal((await post("/api/invoices/prepare-create", { reference: "x", currency: "EUR", amount: "1", pay: "USDC", milestones: [{ label: "a", bps: 10000 }] })).status, 400);
+    assert.equal((await post("/api/invoices/submit-create", { prepareId: "not-a-uuid" })).status, 400);
+    const relayerInvoice = await post(`/api/invoices/${OPEN_INVOICE}/prepare-cancel`);
+    assert.equal(relayerInvoice.status, 409);
+    assert.equal(relayerInvoice.body.code, "CreatorNotPasskey");
+    const closed = await post(`/api/invoices/${deployment.passkeySeller.invoiceId}/prepare-cancel`);
+    assert.equal(closed.status, 409);
+    assert.equal(closed.body.code, "InvalidInvoiceState");
   });
 });
 
@@ -350,7 +407,10 @@ describe("verified receipts, live stats and heartbeat", () => {
       "Run Live Check Now",
       "STATS INTEGRITY VERIFIED",
       "Cross-Border Fee & FX Savings Calculator",
-      "Get paid in euros. Zero wallet setup.",
+      "Bill in euros. Get paid in USDC.",
+      "Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)",
+      "Cancel Invoice with my Passkey (0 XLM Fee)",
+      "0% protocol FX markup (excludes third-party fiat on/off-ramp fees)",
       "Seed-free, gasless, memo-less stablecoin invoicing on Stellar Protocol 30.",
       "Live Stats",
     ]) {
