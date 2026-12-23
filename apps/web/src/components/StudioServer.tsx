@@ -19,7 +19,7 @@ const LABEL: Record<string, string> = {
 /** What the last try brought, and when the next one is due. */
 export function tryNote(e: NotifiedEvent, now: number): string {
   const times = e.attempts === 1 ? "1 try" : `${e.attempts} tries`;
-  if (e.deliveredAt) return e.attempts === 1 ? "told at once" : `told after ${times}`;
+  if (e.deliveredAt) return e.attempts === 1 ? "told on the first try" : `told after ${times}`;
   if (e.attempts === 0) return "sending";
   const answer = e.lastStatus === null ? "no answer" : `answer ${e.lastStatus}`;
   if (e.stopped || !e.nextAttemptAt) return `${times}, ${answer}, stopped`;
@@ -145,7 +145,7 @@ export function StudioServer({ invoiceId, milestones, refreshKey }: { invoiceId:
             ) : (
               <div key={i} className="min-w-0 rounded-lg border border-dashed border-line bg-paper p-2 text-[12px] text-ink-faint" data-testid={`studio-file-${i}`}>
                 <div className="flex h-28 w-full items-center justify-center rounded bg-white/60 text-[13px]">Locked</div>
-                <span className="mt-1 block truncate">{m.label}: opens when paid</span>
+                <span className="mt-1 block truncate">{m.label}</span>
               </div>
             ),
           )}

@@ -52,6 +52,14 @@ function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null, bo
 }
 
 describe("ClientCheckout", () => {
+  it("says what is still locked after a payout, not what was locked at first", async () => {
+    renderCheckout(makeInvoice({ status: "PartiallyReleased", released: [true, false], released_amount: "26710524" }));
+    await screen.findByTestId("checkout-view");
+    expect(screen.queryByText(/Locked in escrow/)).toBeNull();
+    expect(screen.getByTestId("checkout-still-locked").textContent).toBe("Still in escrow: 2.6710 USDC");
+    expect(screen.getByTestId("checkout-still-locked").parentElement!.textContent).toContain("Paid: 5.3421 USDC");
+  });
+
   it("renders a Funded USDC invoice: status, CAP-84 no-memo callout, W... address, USDC amounts and splits", async () => {
     const inv = makeInvoice();
     renderCheckout(inv);

@@ -123,3 +123,11 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 **A wallet that cannot type a `W...` address.** Most wallets accept `G...` and `C...` destinations only, and a plain transfer to the shared escrow needs an arbiter to say who paid (finding 33). The escrow now derives a `C...` address from the invoice and the payer. The address exists before its contract does, so the client can pay it like any other account, and whoever calls `fund_from_box` can only move the money into that invoice or back to that payer.
 
 **One signature step for two kinds of keys.** A passkey answers a WebAuthn challenge, a wallet extension signs a `HashIdPreimage`. Both turn out to cover the same 32 bytes, so the API prepares one authorization entry and accepts either answer. A client with Freighter pays and approves with a signature and no network fee, and nothing in the contract had to change.
+
+## 13. Telling the studio's server
+
+**A signature without a sender.** The API signed webhooks for a while but sent them nowhere. Sending after each API call would have been the easy way, and it loses the message when either side is down and misses everything that another client does with the contract. The escrow already emits an event for each step, so the ledger is the queue: the API reads the contract's events, keeps per invoice what was acknowledged, and repeats the rest in order.
+
+**An empty page is not the end.** `getEvents` looks at 10,000 ledgers per request, about 14 hours, and answers with an empty page when nothing matched there. The search for plain transfers stopped at the first short page, so a transfer that arrived a day after the invoice was made was never found. The reader now follows the cursor until it reaches the newest ledger; the whole 7-day window takes about 2 seconds.
+
+**The same source, two hashes.** Built on Windows, two of the five contracts differ from the Linux build of the same commit with the same compiler. A hash that only one computer can reproduce proves little, so the deployed files come from the CI build, the compiler version is pinned, and CI compares its own build with the code on the ledger.

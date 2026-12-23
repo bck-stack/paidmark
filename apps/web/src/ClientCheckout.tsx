@@ -137,6 +137,8 @@ export function ClientCheckout({
   const drift = isDraft && detail.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
   const withinGuard = drift === null || drift <= inv.max_slippage_bps;
   const payoutBase = BigInt(dueStroops || "0");
+  const stillLocked = payoutBase - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
+  const untouched = !isDraft && stillLocked === payoutBase;
   const splitShares = splitAmount(payoutBase, inv.splits.map((s) => s.bps));
   const names = accountNames(state?.deployment.accounts, wallet?.meta.accountAddress);
   const seller = sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress });
@@ -269,7 +271,7 @@ export function ClientCheckout({
             {fromE7(inv.invoice_amount_e7, 2)} {currency}
           </p>
           <p className="num mt-2 text-[14px] text-ink-soft">
-            {isDraft ? "Amount due now: " : "Locked in escrow: "}
+            {isDraft ? "Amount due now: " : untouched ? "Locked in escrow: " : "Paid: "}
             <span className="font-semibold text-ink">
               {fromE7(dueStroops, 4)} {inv.pay_symbol}
             </span>
@@ -277,6 +279,11 @@ export function ClientCheckout({
               <span className="text-ink-faint">
                 {" "}
                 at {fromE7(inv.locked_fx_rate_e7, 7)} {inv.pay_symbol} per {currency}
+              </span>
+            )}
+            {!isDraft && !untouched && stillLocked > 0n && (
+              <span className="block" data-testid="checkout-still-locked">
+                Still in escrow: {fromE7(String(stillLocked), 4)} {inv.pay_symbol}
               </span>
             )}
           </p>

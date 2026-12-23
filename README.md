@@ -5,10 +5,10 @@
 **Bill in euros. Get paid in USDC.** Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.
 
 <p align="center">
-  <a href="https://paidmark.onrender.com"><img src="docs/images/pay-with-face-id.gif" width="360" alt="A real run on a phone screen: a client opens a 2 EUR invoice, pays 2.1358 USDC with Face ID as a first-time user, and approves the first milestone."></a>
+  <a href="https://paidmark.onrender.com"><img src="docs/images/pay-with-face-id.gif" width="360" alt="A real run on a phone screen: a client opens a 2 EUR invoice, pays 2.1359 USDC with Face ID as a first-time user, and approves the first milestone."></a>
 </p>
 
-<p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/8129134e67a7b024c1b10b9d4982049a3e56464532b6581d5c3f5c8bf66dd9bd) and [approves](https://stellar.expert/explorer/testnet/tx/cdbad4471b0b8c2c99d3731bf28b25a5dc3c2053fdcd62f92bda317353712289).</em></p>
+<p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/fc4992c7da41c3ca92960f66a03db551ff5e3a0040f4ef86f186c9fa1498cec0) and [approves](https://stellar.expert/explorer/testnet/tx/179d13fd61d2a8abb0b9369378d408bf6da8f5875519b6c56bacc9e64211b82e).</em></p>
 
 **[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1009) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/waybill_pay_bot) · [Technical reference](docs/TECHNICAL.md)
 
@@ -84,7 +84,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 `pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
 
-Tests: `pnpm test` (542 TypeScript), `cargo test --workspace` (158 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (543 TypeScript), `cargo test --workspace` (158 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 

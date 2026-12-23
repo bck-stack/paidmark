@@ -94,7 +94,7 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
             invoice #{inv.id}
           </a>{" "}
           <button type="button" onClick={() => onOpenEscrow(Number(inv.id))} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-escrow">
-            and its payouts
+            and its milestones
           </button>
         </p>
       )}

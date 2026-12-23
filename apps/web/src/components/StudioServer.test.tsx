@@ -68,7 +68,7 @@ describe("StudioServer", () => {
   });
 
   it.each([
-    [ev(), "told at once"],
+    [ev(), "told on the first try"],
     [ev({ attempts: 0, deliveredAt: null }), "sending"],
     [down, "2 tries, answer 503, next in 5 s"],
     [ev({ deliveredAt: null, lastStatus: null, nextAttemptAt: "2026-12-24T10:15:00Z" }), "1 try, no answer, next in 15 min"],
