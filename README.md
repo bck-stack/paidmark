@@ -7,7 +7,7 @@
 | What | Link |
 | --- | --- |
 | Live App | https://waybill-pay.onrender.com |
-| Live Client Checkout, USDC showcase (#1014) | https://waybill-pay.onrender.com/?invoice=1014 |
+| Live Client Checkout, USDC showcase (#1010) | https://waybill-pay.onrender.com/?invoice=1010 |
 | Live Client Checkout, XLM showcase (#1003) | https://waybill-pay.onrender.com/?invoice=1003 |
 | Live Stats & SHA-256 Heartbeat | https://waybill-pay.onrender.com/?view=stats |
 | Offline Recovery HTML | https://waybill-pay.onrender.com/recovery |
@@ -29,8 +29,8 @@ Freelancers, agencies and remote payroll teams want 5-second stablecoin settleme
 | Problem | Protocol 30 building block | Waybill contract |
 | --- | --- | --- |
 | Seed phrases and gas | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) inside `CustomAccountInterface::__check_auth`, delegated recovery signers (CAP-71), `FeeBumpTransaction` sponsorship | `waybill-passkey-account`, `waybill-account-factory` |
-| Memos | CAP-84 muxed contract addresses: `W... = (escrow contract, invoice id)` | `waybill-escrow` |
-| FX risk | Reflector fiat feed for the real EUR/USD rate, RedStone cross-check on XLM and USDC, staleness, depeg and slippage guards | `waybill-fx-guard` |
+| Memos | CAP-84 muxed contract addresses: `W... = (escrow contract, invoice id)`; for wallets that only send plain transfers, a contract address derived per invoice and payer | `waybill-escrow`, `waybill-deposit-box` |
+| FX risk | Reflector fiat feed for the real EUR/USD rate, cross-checked against Chainlink (EUR) and RedStone (XLM, USDC), staleness, depeg and slippage guards | `waybill-fx-guard` |
 
 ### How it compares
 
@@ -38,7 +38,7 @@ Freelancers, agencies and remote payroll teams want 5-second stablecoin settleme
 | --- | --- | --- | --- |
 | Price | billed in EUR or USD, settled in USDC or XLM at an on-chain oracle rate | escrow amount set in a Stellar asset such as USDC | billed in fiat, FX spread set by the bank or processor |
 | Client signs with | a passkey (FaceID, TouchID, Windows Hello); the fee is sponsored | a Stellar wallet that signs the API's unsigned transaction | bank app or card |
-| Deposit address | one `W...` address per invoice on one shared contract | the escrow contract's address | IBAN plus a reference text |
+| Deposit address | one address per invoice and payer that takes a plain transfer from any wallet, plus one `W...` address per invoice for passkey payments | the escrow contract's address | IBAN plus a reference text |
 | Release | each milestone splits to up to 5 recipients in one call | single release or multi release, each payout to its own receiver | no escrow |
 | Client goes silent | contractor claims after a 7-day review window; unreleased funds refund after expiry | release signer and dispute resolver roles decide | collections |
 
@@ -46,7 +46,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026.
 
 ### Invoicing and client checkout
 
-The invoice builder (tab 2) bills EUR or USD, settles in USDC by default, and keeps XLM as a second rail; **EUR -> USDC demo** and **EUR -> XLM demo** fill in both. It shows the live Reflector quote, milestones (up to 5) and the split (up to 5 recipients). Each invoice gets a shareable client checkout at `/?invoice=<id>`: status, amount, live quote with the slippage guard, a QR code with a **No memo required (CAP-84)** callout, the full `W...` address with **Copy Address**, milestones, split recipients and who issued the invoice. The client pays with **Pay Gaslessly on Testnet (Demo Payer)**, **Pay with my Passkey (Gasless)**, or an external wallet through a SEP-0007 `web+stellar:pay?destination=W...&amount=...` URI (never a memo) or a ready-to-copy `stellar contract invoke ... -- transfer --to W... --amount <stroops>` command (**Copy CLI Command**), then **Reconcile Already-Sent Deposit**. Release buttons say who signs: **Approve & Release Milestone with My Passkey (0 XLM Fee)** when the payer is the passkey created in this browser, and **Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)** on showcase invoices paid by the server-held Testnet demo key. Showcase checkouts, tab 1 and tab 2 also offer **Try with your own Passkey (Be the Client)**: without a passkey it points to tab 1; with one, **Create & Open 2 EUR -> USDC Invoice for My Passkey** (or XLM) creates a Draft bound to `payer = your C... account` and opens its checkout, where you click **Pay with my Passkey (Gasless)** and then release with your own key. When an invoice is already `Completed` or `Refunded`, **Open a fresh live demo invoice ->** creates and funds a new one on the same rail (5 EUR in USDC, or 25 EUR in XLM), so there is always a milestone left to approve.
+The invoice builder (tab 2) bills EUR or USD, settles in USDC by default, and keeps XLM as a second rail; **EUR -> USDC demo** and **EUR -> XLM demo** fill in both. It shows the live Reflector quote, milestones (up to 5) and the split (up to 5 recipients). Each invoice gets a shareable client checkout at `/?invoice=<id>`: status, amount, live quote with the slippage guard, the full `W...` address with **Copy Address**, milestones, split recipients and who issued the invoice. The client pays with **Pay Gaslessly on Testnet (Demo Payer)**, **Pay with my Passkey (Gasless)**, or **Any Stellar Wallet**: the payer enters the account that owns the payment and gets a deposit address of their own (`C...`) with a QR code, a SEP-0007 `web+stellar:pay` link and a ready-to-copy `stellar` CLI command, never a memo. The page watches that address and locks the payment by itself once it covers the invoice; it also says how much is missing after a partial payment. Release buttons say who signs: **Approve & Release Milestone with My Passkey (0 XLM Fee)** when the payer is the passkey created in this browser, and **Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)** on showcase invoices paid by the server-held Testnet demo key. Showcase checkouts, tab 1 and tab 2 also offer **Try with your own Passkey (Be the Client)**: without a passkey it points to tab 1; with one, **Create & Open 2 EUR -> USDC Invoice for My Passkey** (or XLM) creates a Draft bound to `payer = your C... account` and opens its checkout, where you click **Pay with my Passkey (Gasless)** and then release with your own key. When an invoice is already `Completed` or `Refunded`, **Open a fresh live demo invoice ->** creates and funds a new one on the same rail (5 EUR in USDC, or 25 EUR in XLM), so there is always a milestone left to approve.
 
 ### Passkey seller and buyer identity
 
@@ -56,7 +56,7 @@ The invoice builder (tab 2) bills EUR or USD, settles in USDC by default, and ke
 
 ### USDC settlement
 
-Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflector fiat feed, not with the market price of a euro stablecoin, and settle in Circle Testnet USDC (SAC `CBIEL...DAMA`) or XLM. Contract accounts (`C...`) hold USDC without a trustline; classic `G...` recipients need one, so USDC invoices split to USDC-capable vaults by default, and the API refuses (400 `RecipientNoUsdcTrustline`) a USDC split to a classic account without a USDC trustline, before anything is signed. `fund-demo` buys the demo payer's missing USDC on the Testnet SDEX (`pathPaymentStrictReceive`, bounded `sendMax`, at most 25 USDC per funding) and sends it by SAC transfer. Invoice **#1014** (5.00 EUR billed, 5.3433745 USDC locked, milestones 50/50, split 80/15/5 to the contractor passkey account and two USDC trustline vaults) is left `Funded` for live testing (Proof #16); Proofs #12 and #13 are an earlier USDC invoice settled end to end.
+Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflector fiat feed, not with the market price of a euro stablecoin, and settle in Circle Testnet USDC (SAC `CBIEL...DAMA`) or XLM. Contract accounts (`C...`) hold USDC without a trustline; classic `G...` recipients need one, so USDC invoices split to USDC-capable vaults by default, and the API refuses (400 `RecipientNoUsdcTrustline`) a USDC split to a classic account without a USDC trustline, before anything is signed. `fund-demo` buys the demo payer's missing USDC on the Testnet SDEX (`pathPaymentStrictReceive`, bounded `sendMax`, at most 25 USDC per funding) and sends it by SAC transfer. Invoice **#1010** (5.00 EUR billed, 5.3409081 USDC locked, milestones 50/50, split 80/15/5 to the contractor passkey account and two USDC trustline vaults) is left `Funded` for live testing (Proof #16); Proofs #12 and #13 are an earlier USDC invoice settled end to end.
 
 ### Getting USDC in and out
 
@@ -64,16 +64,20 @@ Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflect
 - **USDC from another chain (Circle CCTP V2, domain 27).** The checkout builds the `depositForBurnWithHook` parameters for Ethereum, Base, Arbitrum, OP, Polygon or Avalanche testnets, decodes Circle's attestation, checks that the message routes through `CctpForwarder` to the buyer's `C...` account, and relays `mint_and_forward` with the fee sponsored. One passkey tap then pays the invoice.
 - **Pay button.** `/embed/waybill-button.js` puts a "Pay with Waybill" link on any website: one script tag, 0 dependencies, 0 network requests.
 
+### Paying from any wallet
+
+A passkey signs `deposit_for_invoice`; a normal wallet can only send tokens. For those payers the escrow derives an address from the invoice id and the payer (`deposit_box(invoice_id, payer)`), and any wallet that can send XLM or USDC to a contract address can pay it. `fund_from_box` then locks the balance into that invoice, and `refund_box` returns money that came too late or twice to that payer. Both can be called by anyone and need no signature from the arbiter or the payer, because the address itself says whose money it is and what it is for. The browser derives the address on its own and refuses to show one the server disagrees with (Proofs #19 and #20).
+
 ### CAP-84 `W...` routing
 
-One escrow contract, one address per invoice: invoice `1014` on escrow `CAWJ...RKL5` is paid at `WAWJ...D62HEO`, `1003` at `WAWJ...D5MJII`; `pnpm waybill address <id>` derives any id from the deployment file. `deposit_for_invoice` reads the invoice id from the address itself. A plain SAC `transfer` from any wallet to `W...` can be locked into the invoice afterwards with `reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)`. Only the escrow arbiter (a key of its own, separate from the fee sponsor) may call it: it first verifies the CAP-67 `transfer` event (`from`, `to`, `to_muxed_id == invoice_id`, `amount`) and passes that transaction's hash as `tx_ref`, which the contract accepts once (`TxAlreadyReconciled` #28). A permissionless reconcile would let someone lock another payer's deposit into an invoice bound to themselves and cancel it.
+One escrow contract, one address per invoice: invoice `1010` on escrow `CDZC...MUPT` is paid at `WDZC...D6KX5Q`, `1003` at `WDZC...D5O3VW`; `pnpm waybill address <id>` derives any id from the deployment file. `deposit_for_invoice` reads the invoice id from the address itself. A plain SAC `transfer` sent to `W...` itself can be locked into the invoice afterwards with `reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)`. Only the escrow arbiter (a key of its own, separate from the fee sponsor) may call it: it first verifies the CAP-67 `transfer` event (`from`, `to`, `to_muxed_id == invoice_id`, `amount`) and passes that transaction's hash as `tx_ref`, which the contract accepts once (`TxAlreadyReconciled` #28). A permissionless reconcile would let someone lock another payer's deposit into an invoice bound to themselves and cancel it.
 
 ### Milestone escrow and splits
 
-- **FX lock.** At creation the escrow records a quote: EUR/USD from the Reflector fiat feed, XLM and USDC from the Reflector crypto feed. When a fresh RedStone price for XLM or USDC is more than 200 bps away, the quote fails (`OracleDivergence` #33). At funding the escrow quotes live again, rejects moves beyond the invoice's slippage guard (default 150 bps), stale prices (older than 900 s, 3,600 s for the fiat feed), prices dated more than 60 s in the future (`FuturePriceTimestamp` #27) and USDC or USDT outside $0.98 to $1.02, then locks the amount and rate.
+- **FX lock.** At creation the escrow records a quote: EUR/USD from the Reflector fiat feed, XLM and USDC from the Reflector crypto feed. Every price has a second source, Chainlink for EUR and RedStone for XLM and USDC; when a fresh second price is more than 200 bps away, the quote fails (`OracleDivergence` #33). At funding the escrow quotes live again, rejects moves beyond the invoice's slippage guard (default 150 bps), stale prices (older than 900 s, 3,600 s for the fiat feed), prices dated more than 60 s in the future (`FuturePriceTimestamp` #27) and USDC or USDT outside $0.98 to $1.02, then locks the amount and rate.
 - **Requote.** If the rate moved past the guard before the client paid, the creator refreshes a `Draft` with `requote_invoice` (passkey or `cancelCode`); the invoice, its `W...` address and its link stay the same (Proof #18).
 - **Atomic splits with 0 dust.** Each release splits across up to 5 recipients; the last milestone takes the exact remainder and the last recipient absorbs rounding. "0 stroops stranded" is the locked-escrow accounting invariant: per invoice `funded = released + held + refunded`, and per token the contract's tracked balance equals what every invoice still holds. Money that no invoice holds (an overpaid, underpaid, repeated or late direct `W...` transfer) is counted separately as unallocated on `/?view=stats`.
-- **Stray deposits go back.** `refund_unallocated_deposit(token, recipient, amount, tx_ref)` returns such a transfer to the account that sent it. It is arbiter-only, limited to `balance - tracked`, so it can never touch a funded invoice, and each `tx_ref` works once (`TxAlreadyReconciled`). The checkout offers it as **Return my deposit** (Proof #17).
+- **Stray deposits go back.** Money in a deposit box returns through `refund_box`, without a trusted party. For a transfer to the shared `W...` address, `refund_unallocated_deposit(token, recipient, amount, tx_ref)` returns such a transfer to the account that sent it. It is arbiter-only, limited to `balance - tracked`, so it can never touch a funded invoice, and each `tx_ref` works once (`TxAlreadyReconciled`). The checkout offers both as **Return my deposit** (Proofs #17 and #20).
 - **Contractor protection.** The lead contractor (first split recipient) can `mark_milestone_delivered`; the client then has 7 days to `dispute_milestone`, after which anyone can `claim_milestone_after_review`. While a delivered milestone is in review or disputed, `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) or `MilestoneDisputed` (#30). The arbiter settles disputes with `resolve_dispute` within 14 days (`DISPUTE_TIMEOUT_SECS`); after that the dispute stops blocking `refund_expired`, so escrow is never locked forever.
 - **Refunds.** Unreleased funds go back to the payer after expiry (permissionless `refund_expired`) or on creator cancellation (`cancel_invoice`).
 - **Offline refund exit.** `recovery/waybill-refund-exit.html` is one self-contained file (0 external scripts, 0 stylesheets, 0 CDNs, `default-src 'none'` CSP) that derives any invoice's `W...` address offline and prints the `stellar contract invoke` commands for `get_invoice` and `refund_expired`.
@@ -106,10 +110,10 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 129, cli 9, api 233, web 65 (436 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 144, cli 9, api 249, web 74 (476 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 27 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (145); 581 tests in total with Vitest
-stellar contract build             # 4 Soroban Wasm files
+cargo test --workspace             # Rust unit and integration tests (158); 634 tests in total with Vitest
+stellar contract build             # 5 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json
 pnpm hygiene                       # repo hygiene gate, including the 0-CDN recovery page audit
@@ -122,26 +126,27 @@ node scripts/create-usdc-showcase.mjs   # create and fund a new USDC showcase in
 node scripts/prove-anchor-sep45.mjs     # sign in to the SDF Test Anchor with a passkey account (SEP-45, SEP-24)
 ```
 
-`pnpm smoke` needs no secrets. In a fresh clone without `.env` the API runs with ephemeral keys, so its arbiter key is not the deployed escrow arbiter. The smoke test detects this, checks that reconcile answers 409 `ArbiterNotManaged` and that a draft cancels only with its `cancelCode`, and reports the 4 arbiter-signed checks as SKIP: 39 passed, 0 failed, 4 skipped. With the deployer's `.env` all 42 checks run end to end.
+`pnpm smoke` needs no secrets. In a fresh clone without `.env` the API runs with ephemeral keys, so its arbiter key is not the deployed escrow arbiter. The smoke test detects this, checks that reconcile answers 409 `ArbiterNotManaged` and that a draft cancels only with its `cancelCode`, and reports the arbiter-signed check as SKIP: 42 passed, 0 failed, 1 skipped. With the deployer's `.env` all 42 checks run end to end.
 
 ## CLI
 
 ```text
 $ pnpm waybill status
-Stellar Testnet  protocol 30  ledger 6401505
-Reflector        EUR/USD $1.0685  USDC $0.9999  XLM $0.1141
-RedStone         XLM $0.1138  USDC $0.9997  (within 200 bps)
+Stellar Testnet  protocol 30  ledger 6404950
+Reflector        EUR/USD $1.0678  USDC $0.9997  XLM $0.1141
+Chainlink        EUR/USD $1.0682  (2 bps apart)
+RedStone         XLM $0.1138  USDC $0.9998  (within 200 bps)
 Oracle guard     fresh  USDC peg healthy
-Escrow           19 invoices, 13 funded, 8 completed, 3 direct reconciliations, next id 1020
+Escrow           15 invoices, 10 funded, 5 completed, 1 direct reconciliations, next id 1016
 
 $ pnpm waybill quote --currency EUR --amount 250 --pay XLM
-250.00 EUR = 2,340.6219497 XLM
+250.00 EUR = 2,338.6529079 XLM
 
 $ pnpm waybill address 1003
-WAWJTYECUID75CTAJA6GQ4VQZMII2I7Z37DA7QJJU5ZS66ZKLVRMQAAAAAAAAAAD5MJII
+WDZCCJSM3YD4TUAR3OH55CLHGLBSWLK4WYVFVNOLXC3QP33WMLDZMAAAAAAAAAAD5O3VW
 
 $ pnpm waybill verify-passkey
-on-chain secp256r1_verify (waybill-account-factory.verify_assertion, RP ID waybill.local pinned): true  cpu 3720920
+on-chain secp256r1_verify (waybill-account-factory.verify_assertion, RP ID waybill.local pinned): true  cpu 3720926
 wrong-origin assertion (rpId waybill-login.evil, same key): rejected with RpIdMismatch
 ```
 
@@ -151,41 +156,44 @@ Also `pnpm waybill invoice <id>` for live invoice, milestone and receipt data. O
 
 | Contract | Contract id | Wasm |
 | --- | --- | --- |
-| `waybill-fx-guard` | [`CCITDHEQ3T23R4XUSGHKLDT73HCSVPJTWJCVADMGSVBAANOFLLXWV7G3`](https://stellar.expert/explorer/testnet/contract/CCITDHEQ3T23R4XUSGHKLDT73HCSVPJTWJCVADMGSVBAANOFLLXWV7G3) | 19,205 B |
-| `waybill-account-factory` | [`CCW5M7KBEITQK7NURBXAJWDSXL344KUAS7GL4XGD4DQE7MYORBD2KIKL`](https://stellar.expert/explorer/testnet/contract/CCW5M7KBEITQK7NURBXAJWDSXL344KUAS7GL4XGD4DQE7MYORBD2KIKL) | 10,523 B |
-| `waybill-escrow` | [`CAWJTYECUID75CTAJA6GQ4VQZMII2I7Z37DA7QJJU5ZS66ZKLVRMRKL5`](https://stellar.expert/explorer/testnet/contract/CAWJTYECUID75CTAJA6GQ4VQZMII2I7Z37DA7QJJU5ZS66ZKLVRMRKL5) | 41,257 B |
-| `waybill-passkey-account` | one instance per user, deployed by the factory (Wasm `225742d1...f91a`) | 14,080 B |
+| `waybill-fx-guard` | [`CCEFZQZMA7TMU54VOIX2O6J2OZE3WWQXLREZPUBDE34YMIUIQNWSHMSB`](https://stellar.expert/explorer/testnet/contract/CCEFZQZMA7TMU54VOIX2O6J2OZE3WWQXLREZPUBDE34YMIUIQNWSHMSB) | 20,757 B |
+| `waybill-account-factory` | [`CBBPFRH57AAUKZ6BR5BK6YIHCF25ND4NXT4BOMXF4YBW6H4K5MCUFQWO`](https://stellar.expert/explorer/testnet/contract/CBBPFRH57AAUKZ6BR5BK6YIHCF25ND4NXT4BOMXF4YBW6H4K5MCUFQWO) | 10,543 B |
+| `waybill-escrow` | [`CDZCCJSM3YD4TUAR3OH55CLHGLBSWLK4WYVFVNOLXC3QP33WMLDZMUPT`](https://stellar.expert/explorer/testnet/contract/CDZCCJSM3YD4TUAR3OH55CLHGLBSWLK4WYVFVNOLXC3QP33WMLDZMUPT) | 45,412 B |
+| `waybill-passkey-account` | one instance per user, deployed by the factory (Wasm `bdb256f6...6544`) | 14,100 B |
+| `waybill-deposit-box` | one instance per invoice and payer, deployed by the escrow (Wasm `32c1cd93...9b80`) | 1,301 B |
 
-All 4 deployed Wasm hashes match `stellar contract build` byte-for-byte. `scripts/extend-ttl.mjs` extended the code entries, the contract instances, the passkey accounts and the recorded invoices to ledger 7,101,229 or later (about 1 February 2027).
+All 5 deployed Wasm hashes match `stellar contract build` byte-for-byte. `scripts/extend-ttl.mjs` extended the code entries, the contract instances, the passkey accounts and the recorded invoices to ledger 7,104,910 or later (about 2 February 2027).
 
-References: Reflector crypto feed `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`, Reflector fiat feed `CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`, RedStone adapter `CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3`, Circle `CctpForwarder` `CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ`, native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, Testnet USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. USDC split vaults (receive-only `G...` accounts with a USDC trustline): tax `GAQL...VOS3`, studio ops `GDVC...OPL7`.
+References: Reflector crypto feed `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63`, Reflector fiat feed `CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`, Chainlink Data Feeds proxy `CBUF6IADAWPWIDWRTHJNINKXHG2UTIQ6TU2F2HRAXWAI7OT3KJPKK6O4`, RedStone adapter `CBIHT4HVRIT5OMVLSXZ44J2ZAXYBDDGOSCN3LTN2DOC6SWHDS5IP6BK3`, Circle `CctpForwarder` `CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ`, native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, Testnet USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. USDC split vaults (receive-only `G...` accounts with a USDC trustline): tax `GA57...RCXV`, studio ops `GDLL...SPZL`.
 
 ### Proof transactions
 
-Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17, 18), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15) and `scripts/create-usdc-showcase.mjs` (16). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
+Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17 to 20), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15) and `scripts/create-usdc-showcase.mjs` (16). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
 
 | # | What it proves | Tx | CPU instructions | `__check_auth` | Fee bump |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `fx-guard.quote_settlement`: 25 EUR to XLM from the Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against RedStone | [994f7b7046ae...](https://stellar.expert/explorer/testnet/tx/994f7b7046aef22f7bb2d646fd70648da4b1c31bd6824fbfc6908637a58ee508) | 3,870,915 |  | no |
-| 2 | `account-factory.deploy_passkey_account`: demo payer passkey account, pinned to RP ID `waybill.local` | [872d5acee110...](https://stellar.expert/explorer/testnet/tx/872d5acee110d0306e881e318786d90a11d475ee9a346a3294af6ffc92df6f80) | 1,623,676 |  | yes |
-| 3 | `account-factory.deploy_passkey_account`: contractor passkey account, pinned to RP ID `waybill.local` | [0140f46c091a...](https://stellar.expert/explorer/testnet/tx/0140f46c091a423237c36c2237187b369432b72e5c6912b1451f0c9c0fa5de4a) | 1,623,676 |  | yes |
-| 4 | `escrow.create_invoice` #1001: 25 EUR, milestones 50/50, split 80/15/5 | [65ee88c61724...](https://stellar.expert/explorer/testnet/tx/65ee88c61724a394f723e38993de3786b60fd548b4310bc290eb590a76cece92) | 5,045,471 |  | no |
-| 5 | `escrow.deposit_for_invoice` #1001: XLM to `WAWJ...D5FIKI`, no memo, passkey-signed | [054e79e6a8b6...](https://stellar.expert/explorer/testnet/tx/054e79e6a8b624aa3ac0602a48126a10cd428a991d4bef5540e2faeef0ba461a) | 9,523,708 | 3,277,398 | yes |
-| 6 | `escrow.release_milestone` #1001 m0: WebAuthn `secp256r1` `__check_auth`, gasless `FeeBumpTransaction` | [eb5941a509f9...](https://stellar.expert/explorer/testnet/tx/eb5941a509f942a1b60bef58256448d8d8836fbdbed123e8847f202f89df02f3) | 6,125,486 | 3,231,000 | yes |
-| 7 | `escrow.release_milestone` #1001 m1: invoice Completed, 3-way split with 0 stroop dust | [812059a0dbb3...](https://stellar.expert/explorer/testnet/tx/812059a0dbb3ad37ecd147ae1351c5bb8c76f73e3aac28971d216521cc972e72) | 6,260,101 | 3,228,181 | yes |
-| 8 | Plain SAC `transfer` from an external wallet straight to invoice #1002's `W...` address | [b3a893690022...](https://stellar.expert/explorer/testnet/tx/b3a893690022e74a449f4abb765846c814d6a05f321ff88b3faa9804924af1be) | 274,328 |  | no |
-| 9 | `escrow.reconcile_direct_muxed_deposit` #1002: arbiter-signed memo-less reconciliation with Proof #8 tx hash as single-use `tx_ref` | [38e6ce7d2e4f...](https://stellar.expert/explorer/testnet/tx/38e6ce7d2e4f7d55804ca4c2ddc93797a6f60243f5a9faa173b03f739be99ee9) | 6,524,645 |  | no |
-| 10 | `escrow.deposit_for_invoice` #1003: funded and left open for live release testing | [5122cd16f0ef...](https://stellar.expert/explorer/testnet/tx/5122cd16f0ef7dce7988c1b686c4f4774f50e8154d9194334c8c08970a52f016) | 9,567,342 | 3,278,064 | yes |
-| 11 | `passkey-account.verify_assertion_preview` on the RP-ID-pinned demo payer: `waybill.local` verifies; `waybill-login.evil` rejected with `RpIdMismatch` (#26) | [c0983a726533...](https://stellar.expert/explorer/testnet/tx/c0983a726533d14d7c6e0121621ecf797da988801e95e7c7f2d4ffaa1024cbc7) | 3,754,724 |  | no |
-| 12 | `escrow.deposit_for_invoice` #1006: live Testnet **USDC** (`2.50 EUR` in Circle USDC), passkey-signed | [8a2ec8240ab9...](https://stellar.expert/explorer/testnet/tx/8a2ec8240ab993192345a48cb0aefbb68ccfba002d6ab5617e8a90366731bff2) | 9,547,669 | 3,274,316 | yes |
-| 13 | `escrow.release_milestone` #1006 final milestone: live **USDC** invoice `Completed`, 80/20 split to passkey contractor + studio with 0 stroop dust | [760ac0fb5ecc...](https://stellar.expert/explorer/testnet/tx/760ac0fb5ecc696ad5df2c0becc2aad311f9a4a4b6b3dbb23c4b83f81cef978b) | 6,109,506 | 3,234,904 | yes |
-| 14 | `passkey-account.rotate_passkey` on `CC6S...3YKE`: live **CAP-71** guardian recovery via `delegate_auth` (`ADDRESS_WITH_DELEGATES`), same `C...` address; guardian SAC transfer rejected | [82059f07cedb...](https://stellar.expert/explorer/testnet/tx/82059f07cedb23ffbb22d717b8d0dc77032e9e61e4387fe739471f53fb00e4f1) | 2,013,844 |  | yes |
-| 15 | **Passkey seller identity**: `escrow.create_invoice` #1007 with the studio passkey account `CDTD...XCX5` as `creator`, then `cancel_invoice` #1007 signed by the same passkey ([cdd73cefca8e...](https://stellar.expert/explorer/testnet/tx/cdd73cefca8e94c64a07a302d1abe97d2b716a9fe03f7b5754d459c51e991662)), refunding the funded 18.7064319 XLM to the payer; the relayer cancel route answered 403 | [c72a566aa3b3...](https://stellar.expert/explorer/testnet/tx/c72a566aa3b3a2e4abb6cd47c02f34375256e690fe05243f494db492acf83505) | 8,984,518 | 3,316,780 | yes |
-| 16 | `escrow.deposit_for_invoice` #1014: **USDC showcase**, 5.00 EUR billed and 5.3433745 USDC paid to `WAWJ...D62HEO` after an SDEX top-up ([2339f83b2aca...](https://stellar.expert/explorer/testnet/tx/2339f83b2aca4b301f446c1eaf344f36cc090e2f34ba84165e0f319312cbc6ad)), passkey-signed, left `Funded` with 2 unreleased milestones (80/15/5) | [985d22b6dac0...](https://stellar.expert/explorer/testnet/tx/985d22b6dac0afc27c14864cf96e9ac86023bd42cc39decf93717fa5b9bfaca3) | 9,575,939 | 3,266,614 | yes |
-| 17 | `escrow.refund_unallocated_deposit`: an underpaid direct transfer to invoice #1004 ([57a88eec0f53...](https://stellar.expert/explorer/testnet/tx/57a88eec0f531e638ddf071f1ae5237084051fcc99c4982f180c4262387df936)) returned in full, 116.8309957 XLM, to its sender; a second refund of the same transfer fails with `TxAlreadyReconciled` (#28) | [5dc64d7036dd...](https://stellar.expert/explorer/testnet/tx/5dc64d7036dd25d4802e41d56668c9d1c2554fe6076e852eb7a5f6c4d8bd4efe) | 1,995,680 |  | yes |
-| 18 | `escrow.requote_invoice` #1005: the creator refreshes the quote of a `Draft` from the live FX guard | [5cc08921493b...](https://stellar.expert/explorer/testnet/tx/5cc08921493bb8562a2fc21de1e90ca2094530cf5577888d3c83993985f8028c) | 4,986,645 |  | no |
+| 1 | `fx-guard.quote_settlement`: 25 EUR to XLM from the Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone | [12fa40934875...](https://stellar.expert/explorer/testnet/tx/12fa409348752c6284464a7c35de1267858a1cea132245f8dbf305ffbf7e95a0) | 5,882,101 |  | no |
+| 2 | `account-factory.deploy_passkey_account`: demo payer passkey account, pinned to RP ID `waybill.local` | [d91636fa317f...](https://stellar.expert/explorer/testnet/tx/d91636fa317f9efb83890d8f454c8fd49f1ddecf760f9020fb6646ea5d9890a6) | 1,621,040 |  | yes |
+| 3 | `account-factory.deploy_passkey_account`: contractor passkey account, pinned to RP ID `waybill.local` | [302e73ab380b...](https://stellar.expert/explorer/testnet/tx/302e73ab380b763e34d1f40c15d5f8fd074de90b9c64130735bcb1dc286cafc3) | 1,621,040 |  | yes |
+| 4 | `escrow.create_invoice` #1001: 25 EUR, milestones 50/50, split 80/15/5 | [badb9cab5409...](https://stellar.expert/explorer/testnet/tx/badb9cab54097908f3d50a605d680b1015a0716cae857c794f6f31173080598a) | 7,134,254 |  | no |
+| 5 | `escrow.deposit_for_invoice` #1001: XLM to `WDZC...D5H2XW`, no memo, passkey-signed | [bc6c7bc21a0a...](https://stellar.expert/explorer/testnet/tx/bc6c7bc21a0a009d60d31413beb04c027c329aed0a31322468be34711b5c94af) | 11,631,321 | 3,280,515 | yes |
+| 6 | `escrow.release_milestone` #1001 m0: WebAuthn `secp256r1` `__check_auth`, gasless `FeeBumpTransaction` | [9293ec1203e6...](https://stellar.expert/explorer/testnet/tx/9293ec1203e6d01544de4fc6b0bc86a0fdc01314595bf49d88c00c18fe5ff982) | 6,199,639 | 3,237,516 | yes |
+| 7 | `escrow.release_milestone` #1001 m1: invoice Completed, 3-way split with 0 stroop dust | [acd8d1d0d6a1...](https://stellar.expert/explorer/testnet/tx/acd8d1d0d6a113dd63d93c8a6b47692044e706bb6e0fc3f1c2f71a246e1cd838) | 6,337,800 | 3,237,515 | yes |
+| 8 | Plain SAC `transfer` from an external wallet straight to invoice #1002's `W...` address | [b885de7f3ac7...](https://stellar.expert/explorer/testnet/tx/b885de7f3ac76ba8401a772b04690a36440dd2b625f44a95622e0dd643267054) | 274,328 |  | no |
+| 9 | `escrow.reconcile_direct_muxed_deposit` #1002: arbiter-signed memo-less reconciliation with Proof #8 tx hash as single-use `tx_ref` | [4967545c8237...](https://stellar.expert/explorer/testnet/tx/4967545c82376bee208555e79b5e9c4427ed323307694e0833a8a3552e4145d5) | 8,639,236 |  | no |
+| 10 | `escrow.deposit_for_invoice` #1003: funded and left open for live release testing | [d58e160349a0...](https://stellar.expert/explorer/testnet/tx/d58e160349a07d9414abcacbce970a7604e85ff07c40d91b4d4c9b5af820a971) | 11,673,448 | 3,280,359 | yes |
+| 11 | `passkey-account.verify_assertion_preview` on the RP-ID-pinned demo payer: `waybill.local` verifies; `waybill-login.evil` rejected with `RpIdMismatch` (#26) | [04e8fea13d56...](https://stellar.expert/explorer/testnet/tx/04e8fea13d56a3a134dc5a3bb0855e50c78ac458edfe253fa848f3d210079ce6) | 3,754,732 |  | no |
+| 12 | `escrow.deposit_for_invoice` #1007: live Testnet **USDC** (`2.50 EUR` in Circle USDC), passkey-signed | [c45f8f059bd9...](https://stellar.expert/explorer/testnet/tx/c45f8f059bd91d72be0fa48a944394b30a09fb9ed6698ac28e061b4f618093d7) | 11,661,745 | 3,286,335 | yes |
+| 13 | `escrow.release_milestone` #1007 final milestone: live **USDC** invoice `Completed`, 80/20 split to passkey contractor + studio with 0 stroop dust | [549fddfd968a...](https://stellar.expert/explorer/testnet/tx/549fddfd968a5b24b9a130bb65464f65c15ec9e6b545d98d92e706d2ed028486) | 6,199,561 | 3,246,663 | yes |
+| 14 | `passkey-account.rotate_passkey` on `CCW2...6L2X`: live **CAP-71** guardian recovery via `delegate_auth` (`ADDRESS_WITH_DELEGATES`), same `C...` address; guardian SAC transfer rejected | [bce4b4acf56a...](https://stellar.expert/explorer/testnet/tx/bce4b4acf56ab9d39e9ca0d546f99fa5fca087de01f42e94750aceecee39f98d) | 2,013,854 |  | yes |
+| 15 | **Passkey seller identity**: `escrow.create_invoice` #1008 with the studio passkey account `CBOV...7274` as `creator`, then `cancel_invoice` #1008 signed by the same passkey ([e2673e9e5d89...](https://stellar.expert/explorer/testnet/tx/e2673e9e5d899af4341942f22d433107fafadb14f2306d6d817220802de70efd)), refunding the funded 18.7602298 XLM to the payer; the relayer cancel route answered 403 | [ed5f8598dc69...](https://stellar.expert/explorer/testnet/tx/ed5f8598dc699a44fd9d379efcaf461f3142ca2982a9c7520168cc2fbae8dd40) | 11,081,968 | 3,320,723 | yes |
+| 16 | `escrow.deposit_for_invoice` #1010: **USDC showcase**, 5.00 EUR billed and 5.3409081 USDC paid to `WDZC...D6KX5Q`, passkey-signed, left `Funded` with 2 unreleased milestones (80/15/5) | [b5171c99d430...](https://stellar.expert/explorer/testnet/tx/b5171c99d43083e9e1c40799c2db7fcdfc0b3beee4a33ff300bffbd3af3e2e8e) | 11,693,533 | 3,280,901 | yes |
+| 17 | `escrow.refund_unallocated_deposit`: an underpaid direct transfer to invoice #1004 ([3444dd03c12f...](https://stellar.expert/explorer/testnet/tx/3444dd03c12f75352c3cb21dce45c9d9275a15303c92e04b11a90516b5f56921)) returned in full, 117.2514360 XLM, to its sender; a second refund of the same transfer fails with `TxAlreadyReconciled` (#28) | [779a2c921090...](https://stellar.expert/explorer/testnet/tx/779a2c921090928b4569338f566d4c5b58678a01162d8bfbcc74e55a6362288b) | 2,058,955 |  | yes |
+| 18 | `escrow.requote_invoice` #1005: the creator refreshes the quote of a `Draft` from the live FX guard | [ff418a1a463c...](https://stellar.expert/explorer/testnet/tx/ff418a1a463c7e82c8209c823b58a648e56f20c7037d942e1e404f77b1d638e0) | 7,071,781 |  | no |
+| 19 | `escrow.fund_from_box` #1006: a plain transfer from an outside wallet to the payer's deposit address ([c0ae55c8ac6d...](https://stellar.expert/explorer/testnet/tx/c0ae55c8ac6d498faf030482c679c9889d9f4dd87bb0ebdf7c63c1cfd97479d5)) locked into the invoice by an unrelated account; no arbiter, no payer signature | [1de3d0444483...](https://stellar.expert/explorer/testnet/tx/1de3d0444483418e28fc078c3ed0c19dfc13c6621dfbef6a71cc6f25fbaf979b) | 8,850,504 |  | yes |
+| 20 | `escrow.refund_box` #1006: a second transfer that came after funding ([c8d64552a213...](https://stellar.expert/explorer/testnet/tx/c8d64552a213131bfbd17c17011f06366ed7881eeaa5860358c4e7bde3009078), 3 XLM) returned in full to the payer, again submitted by an unrelated account | [23856721a067...](https://stellar.expert/explorer/testnet/tx/23856721a0676b3d6d65c6da06e07086910156b64f4bd09fb5c6b7c7b76d3963) | 1,548,153 |  | yes |
 
-In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,336,619,915 stroops with 0 dust. Before #1014 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs) and #1014 (Funded, USDC showcase).
+In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,345,028,720 stroops with 0 dust. Before #1010 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs), #1006 (Funded from a deposit box) and #1010 (Funded, USDC showcase).
 
 ## Using the app
 
@@ -193,8 +201,8 @@ The header carries the **Plain | Technical** toggle (persisted, mirrored in `?mo
 
 1. **Passkey Wallet.** Create a biometric or instant passkey; the account is deployed with 0 XLM user fee, pinned to the page's RP ID, and receives 300 Testnet XLM of settlement funds. **Attach CAP-71 Recovery Guardian** is checked by default and returns a recovery code. **Sign & Verify On-Chain** shows a real assertion verified by the deployed account. **Lost Device? Recover Account (CAP-71 Guardian Rotation)** rotates to a fresh key on the same `C...` address.
 2. **Issue & Fund Invoice.** The **Cross-Border Fee & FX Savings Calculator** compares a bank wire ($35 + 3.5% FX spread), a card processor (2.9% + $0.30 + 1.5% FX markup) and Waybill ($0.00 payer gas, 0% protocol FX markup (excludes third-party fiat on/off-ramp fees)) at live Reflector rates; the wire and card figures are typical published retail benchmarks, not quotes. *Single Invoice* defaults to 10 EUR settled in USDC; issue it with your passkey or the relayer, then pay its `W...` address with the demo payer (which buys its missing USDC on the SDEX first) or your own passkey. *Payroll Batch* creates one invoice, `W...` address and Pay Link per contractor.
-3. **Milestones & Escrow.** A strip of live showcase invoices (#1003 in XLM, #1014 in USDC) sits above the list, which opens on #1003. Automated test runs (`Smoke...`, `QA...`) sit behind **Show automated test runs (N)**. The **Tax & Split Summary** totals every funded invoice from on-chain receipts with a **0 stroops stranded** badge. Approve milestones with a passkey, mark delivered, dispute or claim after review, and cancel: **Cancel Invoice with my Passkey (0 XLM Fee)** for invoices your passkey issued, or **Cancel unreleased invoice** with the stored `cancelCode` for relayer-issued ones. The same creators can refresh the rate of an unpaid draft. Export bookkeeping CSV, receipts as JSON or CSV, print, share a verified receipt or download the offline recovery HTML.
-4. **On-Chain Proofs.** Contracts, the 18 proof transactions (with their related transactions), RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
+3. **Milestones & Escrow.** A strip of live showcase invoices (#1003 in XLM, #1010 in USDC) sits above the list, which opens on #1003. Automated test runs (`Smoke...`, `QA...`) sit behind **Show automated test runs (N)**. The **Tax & Split Summary** totals every funded invoice from on-chain receipts with a **0 stroops stranded** badge. Approve milestones with a passkey, mark delivered, dispute or claim after review, and cancel: **Cancel Invoice with my Passkey (0 XLM Fee)** for invoices your passkey issued, or **Cancel unreleased invoice** with the stored `cancelCode` for relayer-issued ones. The same creators can refresh the rate of an unpaid draft. Export bookkeeping CSV, receipts as JSON or CSV, print, share a verified receipt or download the offline recovery HTML.
+4. **On-Chain Proofs.** Contracts, the 20 proof transactions (with their related transactions), RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
 
 ## API
 
@@ -211,7 +219,10 @@ The full route list is at `/llms.txt`. Routes for the flows above:
 | `POST /api/invoices/:id/fund-demo`, `.../fund/prepare`, `.../fund/submit` | Demo payer or browser passkey funding to the `W...` address. For USDC the sponsor buys the shortfall plus 0.5 USDC on the SDEX (at most 25 USDC) and returns the top-up as `topUpTxHash`. `fund-demo` only funds invoices up to 50 EUR / 55 USD (`invoice_amount_e7 <= 500_000_000` EUR, `<= 550_000_000` USD), otherwise 400 `DemoAmountLimitExceeded`; `fund/prepare` only tops a passkey up within the same ceiling, and above it the passkey must already hold the funds. |
 | `POST /api/invoices/:id/release/prepare`, `.../release/submit`, `.../release` | Passkey-signed or demo milestone release. |
 | `POST /api/invoices/:id/milestones/:idx/deliver/prepare`, `.../dispute/prepare`, `POST /api/invoices/:id/milestones/submit`, `.../milestones/:idx/claim` | Contractor review window. |
-| `POST /api/invoices/:id/reconcile` | Arbiter-signed reconcile of a plain SAC transfer to `W...` after its transfer event is verified (403 `PayerNotVerified`, 409 `TxAlreadyReconciled`, 409 `ArbiterNotManaged`). |
+| `GET /api/invoices/:id/deposit-box?payer=` | The payer's deposit address for this invoice, its balance, the live amount due, and whether it can fund the invoice or be returned. |
+| `POST /api/invoices/:id/fund-from-box` | `{ mode: "already-sent", payer }` locks the deposit; `{ mode: "demo-wallet" }` first sends it from the server's Testnet wallet (XLM, up to 50 EUR / 55 USD). 422 `AmountTooLow` when the balance does not cover the invoice. |
+| `POST /api/invoices/:id/refund-box` | `{ payer }`: returns a deposit the invoice cannot take any more (409 `NothingToRefund`, 409 `DepositStillPayable`). |
+| `POST /api/invoices/:id/reconcile` | Arbiter-signed reconcile of a plain SAC transfer to the shared `W...` address after its transfer event is verified (403 `PayerNotVerified`, 409 `TxAlreadyReconciled`, 409 `ArbiterNotManaged`). |
 | `POST /api/invoices/:id/refund-unallocated` | `{ payer }`: finds the transfers this sender made to the invoice's `W...` address and returns what no invoice holds, only to that sender (409 `NothingToRefund`, 409 `ReconcilableDeposit` when the deposit can still pay the invoice). |
 | `GET /api/anchor/info`, `POST /api/anchor/sep45/challenge`, `.../sep45/token`, `.../sep24/interactive` | SDF Test Anchor sign-in with a passkey account, USDC deposit and withdrawal. |
 | `GET /api/cctp/config`, `GET /api/cctp/attestation/:domain/:txHash`, `POST /api/cctp/receive` | Circle CCTP V2: live contract check, decoded attestation, relayed `mint_and_forward`. |
@@ -229,12 +240,12 @@ Upstream errors from RPC or Horizon are returned as readable text with code `Ups
 | Fees and FX | 0 XLM user fees (sponsor fee bumps) and 0% protocol FX markup at the Reflector mid-market rate | Third-party fiat on/off-ramp fees are outside Waybill and not included in the savings calculator |
 | Seller identity | Studios can issue and cancel from their own passkey account (Proof #15) | The relayer quick-demo path is kept for zero-setup testing; its cancel code lives in the creating browser |
 | Passkey recovery | CAP-71 guardian rotation; the guardian can only invoke `rotate_passkey`, but rotation grants future signing power | On Testnet the guardian is an API key of its own, gated by a per-account recovery code; production should use an independent multisig or hardware guardian |
-| Demo payer | Server-held Testnet software passkey so anyone can pay without a biometric device; its release button says **as Demo Client (Server Test Key)**. Sponsor-paid funding (`fund-demo`, `simulate-external`, passkey top-ups) is capped at 50 EUR / 55 USD per invoice (400 `DemoAmountLimitExceeded`) | Would not exist in production; larger invoices need the payer's own Testnet funds |
+| Demo payer | Server-held Testnet software passkey so anyone can pay without a biometric device; its release button says **as Demo Client (Server Test Key)**. Sponsor-paid funding (`fund-demo`, the `demo-wallet` deposit, passkey top-ups) is capped at 50 EUR / 55 USD per invoice (400 `DemoAmountLimitExceeded`) | Would not exist in production; larger invoices need the payer's own Testnet funds |
 | Slippage | `waybill-escrow` quotes live FX at funding and rejects drift from the recorded quote beyond `max_slippage_bps` (default 150 bps, up to 1,000 bps at creation); the creator refreshes a drifted draft with `requote_invoice` | A requote needs the creator's signature, so a payer who meets a drifted draft waits for the studio |
-| Direct transfers | Reconciled by the escrow arbiter after it verifies the transfer event; what no invoice holds is returned to its sender; single-use `tx_ref` for both | The arbiter is trusted to verify; RPC keeps events for about 7 days; see `SECURITY.md` |
+| Plain transfers | A deposit address per invoice and payer, locked or returned by anyone, no trusted party (Proofs 19 and 20). Transfers to the shared `W...` address are reconciled or returned by the escrow arbiter after it verifies the transfer event | Only for `W...` transfers: the arbiter is trusted to verify, and RPC keeps events for about 7 days; see `SECURITY.md` |
 | Disputes | 7-day review window; arbiter decides within a 14-day on-chain timeout | No independent arbitration service; a silent arbiter means the payer side wins by default (refund after expiry) |
-| Smoke test | `pnpm smoke` needs no secrets: 39 passed, 0 failed, 4 skipped | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
-| External wallets | `stellar` CLI 30 and `@stellar/stellar-sdk` 17.5 send SAC transfers to `W...` addresses today; the checkout shows a ready-to-copy `stellar contract invoke ... -- transfer --to W...` command, a SEP-0007 URI, and a server-held Testnet wallet that simulates the transfer (XLM only, up to 50 EUR / 55 USD) | Consumer browser wallets and exchanges still need CAP-84 muxed contract support to pay `W...` addresses directly |
+| Smoke test | `pnpm smoke` needs no secrets: 42 passed, 0 failed, 1 skipped | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
+| External wallets | The deposit address is a `C...` contract address, paid with a plain token transfer; exercised with the `stellar` CLI, `@stellar/stellar-sdk` 17.5 and a server-held Testnet wallet (XLM only, up to 50 EUR / 55 USD) | Not tried from an exchange: a sender that only supports classic `G...` payments cannot pay a contract address. Refunds go to the account the payer named, not to the sending account |
 | Biometric passkeys | Real WebAuthn; needs `localhost` or an https domain as relying party | IP-address origins (such as 127.0.0.1) cannot use platform passkeys, so the app offers the instant P-256 key there |
 
 ## Additional integrations
@@ -247,7 +258,7 @@ Upstream errors from RPC or Horizon are returned as readable text with code `Ups
 ## Repository layout
 
 ```text
-contracts/   waybill-types, waybill-fx-guard, waybill-passkey-account, waybill-account-factory, waybill-escrow
+contracts/   waybill-types, waybill-fx-guard, waybill-passkey-account, waybill-account-factory, waybill-escrow, waybill-deposit-box
 packages/    sdk (@waybill/sdk), cli (@waybill/cli)
 apps/        api (Express relayer, Telegram webhook, static host), web (React 19, Vite, Tailwind 4, Vitest + jsdom tests)
 scripts/     deploy-testnet, prove-usdc-invoice, prove-passkey-seller, prove-anchor-sep45, create-usdc-showcase, extend-ttl, smoke-test, run-live-heartbeat, check-hygiene, build-recovery

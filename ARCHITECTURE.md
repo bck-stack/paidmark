@@ -12,8 +12,11 @@
                                          as relayer, wrap in FeeBumpTransaction  waybill-escrow
                                          paid by sponsor, send, poll               invoices, W... deposits, milestones, splits,
                                                                                    review window, reconcile, refund, requote
+                                                                                 waybill-deposit-box
+                                                                                   one address per invoice and payer
  GET /api/state, /quote  ------------->  read-only simulations                   waybill-fx-guard
                                                                                    Reflector SEP-40 (EUR/USD fiat feed; XLM, USDC)
+                                                                                   Chainlink proxy (EUR cross-check)
                                                                                    RedStone adapter (XLM, USDC cross-check)
 ```
 
@@ -85,19 +88,32 @@ The passkey account is never a transaction source and never pays fees. The relay
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
-`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))`, and accepts a deposit that an FX tick left slightly short, down to `max_slippage_bps` below both quotes, where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter)`; the arbiter (a dedicated API key on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
+## Deposit boxes: paying with a plain transfer
+
+```text
+payer account --> deposit_box(invoice, payer) = C... address   (derived in the browser, contract not deployed yet)
+any wallet    --> token.transfer(from, C..., amount)           (no memo, no signature on Waybill)
+anyone        --> escrow.fund_from_box(invoice, payer)         deploys the box, owner-only pay() into the escrow, invoice Funded
+anyone        --> escrow.refund_box(invoice, payer, token)     once the invoice cannot take the money: back to the payer
+```
+
+A token balance can sit on a contract address before the contract exists, so the address works as soon as it is computed; the first `fund_from_box` or `refund_box` deploys the 1.3 KB box. The address is `sha256(HashIdPreimage::ContractId(network, escrow, salt))` with `salt = sha256(invoice_id as 8 big-endian bytes || XDR(ScVal payer))`; `deriveDepositBoxAddress` in `@waybill/sdk` computes it without the Stellar SDK and is checked against the SDK's XDR types and the deployed contract. Because the address names both the invoice and the payer, funding needs no signature and no arbiter. The API watches the addresses it showed in the last hour, so a payer can close the page after sending.
+
+## Plain transfers to the shared `W...` address
+
+`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles a plain SAC transfer that went to the escrow's own `W...` address. It locks `min(unallocated, max(live quote, creation quote))`, and accepts a deposit that an FX tick left slightly short, down to `max_slippage_bps` below both quotes, where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter, deposit_box_wasm)`; the arbiter (a dedicated API key on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
 
 Unallocated money: an overpayment, a repeated or late transfer, or a deposit too small to fund the invoice stays outside every invoice (`balance - tracked`, reported per token as `unallocatedStroops` by `GET /api/stats`). `refund_unallocated_deposit(token, recipient, amount, tx_ref)` returns it: arbiter-only, `amount <= balance - tracked` (else `InsufficientUnallocated` #34), and `tx_ref` shares the `ReconciledTx` registry, so one transfer either funds an invoice or is refunded, never both. The API sends it only to the account that made the transfer. The 0-stroops-stranded invariant (`funded = released + held + refunded` per invoice, `tracked = sum held` per token) covers locked escrow.
 
 Requote: `requote_invoice(invoice_id)` needs the creator's auth and a `Draft` before expiry. It replaces the recorded quote with the live one, so the slippage guard is measured from the new rate; id, `W...` address, milestones and splits do not change.
 
-## FX guard: Reflector and RedStone
+## FX guard: Reflector, Chainlink and RedStone
 
-Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed and are compared with RedStone: when both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale RedStone price skips the comparison, so an outage of the second source does not stop payments.
+Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed. Each price has a second source: the Chainlink EURC/USD feed for `EUR`, RedStone for `XLM` and `USDC`. When both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale second price skips the comparison, so an outage of a second source does not stop payments.
 
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
 
-- staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 86,400 s for RedStone) gives `StaleOraclePrice`;
+- staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 86,400 s for Chainlink and RedStone) gives `StaleOraclePrice`;
 - future skew: `ts > now && ts - now > MAX_FUTURE_SKEW_SECS` (60 s) gives `FuturePriceTimestamp` (#27); `health()` reports either case as `stale`;
 - depeg: for USDC and USDT, `|usd_e7 - 10_000_000| > 10_000_000 * tolerance_bps / 10_000` (200 bps) gives `StablecoinDepegged`;
 - quote: `pay_amount = ceil(invoice_amount_e7 * invoice_price_e7 / pay_price_e7)`, a single rounding step, up, so the payee never receives less than the invoice value.
@@ -140,7 +156,7 @@ any unreleased --release_milestone (payer)--> Released
 3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token.
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
 5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or disputed less than 14 days ago.
-6. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
+6. A deposit box pays only its own invoice or its own payer. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
 8. No escrow is locked forever: without the API or the arbiter, every unreleased milestone can leave escrow through the permissionless `claim_milestone_after_review` (delivered, undisputed, after the 7-day window) or `refund_expired` (after expiry, and for a disputed milestone once its 14-day arbiter timeout has passed).
 
