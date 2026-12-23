@@ -129,7 +129,10 @@ async function main() {
       simulatedPaid += paid;
       log(`release_milestone #${id} m${idx} simulates: ${r.value.payouts.map((p) => `${p.bps / 100}% ${p.amount}`).join(", ")} stroops`);
     }
-    if (simulatedPaid !== BigInt(inv.funded_amount)) throw new Error(`simulated payouts ${simulatedPaid} differ from funded ${inv.funded_amount}`);
+    // Both simulations start from the unreleased invoice, so each rounds down on its own. On-chain the
+    // last release takes the exact remaining balance, which is at most one stroop per milestone more.
+    const remainder = BigInt(inv.funded_amount) - simulatedPaid;
+    if (remainder < 0n || remainder >= BigInt(inv.milestones.length)) throw new Error(`simulated payouts ${simulatedPaid} differ from funded ${inv.funded_amount}`);
 
     const after = readDeployment();
     after.accounts = { ...after.accounts, usdcTaxVault: dep.accounts.usdcTaxVault, usdcStudioOps: dep.accounts.usdcStudioOps };

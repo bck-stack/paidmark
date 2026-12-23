@@ -131,6 +131,35 @@ describe("EscrowTab milestone review and showcase", () => {
   });
 });
 
+describe("EscrowTab requote", () => {
+  const result = { txHash: TX, tx, paySymbol: "USDC", previousPayAmountStroops: "53421048", quotedPayAmountStroops: "56000000", quotedFxRateE7: "11200000" };
+
+  it("the creator's passkey moves an unpaid invoice to the live rate", async () => {
+    const inv = makeInvoice({ id: "1041", status: "Draft", creator: MY_PASSKEY, payer: null });
+    const calls = mockFetch({
+      "GET /api/invoices/1041": () => makeDetail(inv),
+      "POST /api/invoices/1041/prepare-requote": () => ({ requestId: PREPARE_ID, prepareId: PREPARE_ID, challengeHex32: "44".repeat(32), challengeBase64Url: "RERE", signer: MY_PASSKEY, action: "requote_invoice(1041)", expiresAtLedger: 1 }),
+      "POST /api/invoices/1041/submit-requote": () => ({ ...result, invoiceId: 1041, authorizedBy: "creator-passkey" }),
+    });
+    render(
+      <ModeProvider>
+        <EscrowTab state={makeState([inv])} wallet={makeWallet()} selected={1041} onSelect={vi.fn()} onChanged={vi.fn()} />
+      </ModeProvider>,
+    );
+    const button = await screen.findByTestId("requote-button");
+    expect(button.textContent).toBe("Update to Live Rate with my Passkey (0 XLM Fee)");
+    fireEvent.click(button);
+    expect((await screen.findByTestId("requote-result")).textContent).toContain("5.3421048 to 5.6000000 USDC");
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/invoices/1041/prepare-requote", "/api/invoices/1041/submit-requote"]);
+  });
+
+  it("is offered only for an unpaid invoice this browser may change", async () => {
+    renderTab(makeInvoice({ id: "1042", creator: MY_PASSKEY }));
+    await screen.findByTestId("cancel-passkey-button");
+    expect(screen.queryByTestId("requote-button")).toBeNull();
+  });
+});
+
 describe("EscrowTab release labels", () => {
   it("a demo-payer invoice releases 'as Demo Client' with the server test key", async () => {
     renderTab(makeInvoice({ id: "1037" }));

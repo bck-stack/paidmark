@@ -1,10 +1,10 @@
 /**
  * CAP-71 guardian recovery codes.
  *
- * When the API deploys a passkey account with the API sponsor as its
+ * When the API deploys a passkey account with its own guardian key as the
  * recovery guardian, anyone could otherwise ask the API to rotate that
  * account's passkey. The deploy response therefore carries a recovery code,
- * `HMAC-SHA256(sponsor seed, domain || account)`, and `POST
+ * `HMAC-SHA256(guardian seed, domain || account)`, and `POST
  * /api/passkey/rotate` only signs as guardian when the caller presents it.
  * The code is stateless (it survives API restarts), unique per account and
  * never logged. It is not returned when the account already existed, since

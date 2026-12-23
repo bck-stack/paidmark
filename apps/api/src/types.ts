@@ -322,6 +322,18 @@ export interface CancelResult {
   authorizedBy?: "creator-passkey" | "relayer-cancel-code";
 }
 
+export interface RequoteResult {
+  invoiceId: number;
+  txHash: string;
+  tx: TxInfo;
+  paySymbol: string;
+  previousPayAmountStroops: string;
+  /** Live quote now stored on the invoice; the slippage guard measures from here. */
+  quotedPayAmountStroops: string;
+  quotedFxRateE7: string;
+  authorizedBy: "creator-passkey" | "relayer-cancel-code";
+}
+
 export interface SelfTestCheck {
   id: string;
   name: string;
@@ -495,6 +507,12 @@ export interface ApiService {
   prepareCancel(id: number): Promise<SellerPrepareInfo>;
   /** Attaches the creator's WebAuthn assertion and submits `cancel_invoice` (fee-bumped). */
   submitCancel(id: number, prepareId: string, sig: WebAuthnSigDataJson): Promise<CancelResult>;
+  /** `requote_invoice` on an unpaid, unexpired relayer-created invoice; needs the same per-invoice `cancelCode` as `cancel`. */
+  requote(id: number, cancelCode: string | undefined): Promise<RequoteResult>;
+  /** Challenge for `requote_invoice` on an unpaid invoice whose creator is a passkey account. */
+  prepareRequote(id: number): Promise<SellerPrepareInfo>;
+  /** Attaches the creator's WebAuthn assertion and submits `requote_invoice` (fee-bumped). */
+  submitRequote(id: number, prepareId: string, sig: WebAuthnSigDataJson): Promise<RequoteResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;

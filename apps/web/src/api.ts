@@ -107,7 +107,7 @@ export interface PrepareInfo {
   amountStroops?: string;
 }
 
-/** Passkey seller challenge (`prepare-create`, `prepare-cancel`). */
+/** Passkey seller challenge (`prepare-create`, `prepare-cancel`, `prepare-requote`). */
 export interface SellerPrepareInfo extends PrepareInfo {
   prepareId: string;
   challengeBase64Url: string;
@@ -121,6 +121,17 @@ export interface CancelResult {
   payer: string | null;
   status: "Refunded";
   authorizedBy?: "creator-passkey" | "relayer-cancel-code";
+}
+
+export interface RequoteResult {
+  invoiceId: number;
+  txHash: string;
+  tx: TxInfo;
+  paySymbol: string;
+  previousPayAmountStroops: string;
+  quotedPayAmountStroops: string;
+  quotedFxRateE7: string;
+  authorizedBy: "creator-passkey" | "relayer-cancel-code";
 }
 
 export interface ReconcileResult {
@@ -452,6 +463,10 @@ export const api = {
   /** `cancel_invoice` challenge for an invoice whose creator is a passkey account. */
   prepareCancel: (id: number) => call<SellerPrepareInfo>("POST", `/api/invoices/${id}/prepare-cancel`),
   submitCancel: (id: number, body: { prepareId: string } & WebAuthnSigDataJson) => call<CancelResult>("POST", `/api/invoices/${id}/submit-cancel`, body),
+  /** `requote_invoice`: an unpaid invoice takes the live rate as its new reference quote. */
+  requote: (id: number, cancelCode: string) => call<RequoteResult>("POST", `/api/invoices/${id}/requote`, { cancelCode }),
+  prepareRequote: (id: number) => call<SellerPrepareInfo>("POST", `/api/invoices/${id}/prepare-requote`),
+  submitRequote: (id: number, body: { prepareId: string } & WebAuthnSigDataJson) => call<RequoteResult>("POST", `/api/invoices/${id}/submit-requote`, body),
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),

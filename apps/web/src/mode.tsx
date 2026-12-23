@@ -64,6 +64,7 @@ export const COPY = {
         "invoice.funded": "Payment received",
         "milestone.released": "Milestone paid out",
         "invoice.completed": "Invoice completed",
+        "invoice.requoted": "Rate updated",
         "invoice.refunded": "Refunded",
         "invoice.reconciled": "Wallet payment matched",
       } as Record<string, string>,

@@ -81,6 +81,7 @@ import {
   HttpError,
   type ApiService,
   type CancelResult,
+  type RequoteResult,
   type CctpAttestationInfo,
   type CctpConfigInfo,
   type CctpReceiveResult,
@@ -148,7 +149,7 @@ interface InvoiceTxs {
 type Log = (msg: string) => void;
 
 interface Pending {
-  action: "fund" | "release" | MilestoneAction | "create" | "cancel";
+  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote";
   invoiceId: number;
   /** Address whose passkey must sign the payload. */
   signer: string;
@@ -1019,6 +1020,54 @@ export class LiveService implements ApiService {
     };
   }
 
+  /** 409 unless the invoice is an unpaid draft that has not expired, the only state `requote_invoice` accepts. */
+  private assertRequotable(id: number, inv: { status: string; expiry_ts: string | number }): void {
+    if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}; only an unpaid invoice can take a new rate`, "InvalidInvoiceState");
+    if (Date.now() / 1000 > Number(inv.expiry_ts)) throw new HttpError(409, `invoice ${id} has expired; create a new one`, "InvalidInvoiceState");
+  }
+
+  private requoteResult(id: number, inv: { pay_symbol: string; quoted_pay_amount_stroops: string }, r: InvokeResult, authorizedBy: RequoteResult["authorizedBy"]): RequoteResult {
+    const quote = r.returnValue as Pick<FxQuoteJson, "pay_amount_stroops" | "fx_rate_e7">;
+    this.stateCache = null;
+    return {
+      invoiceId: id,
+      txHash: r.hash,
+      tx: txInfo(r),
+      paySymbol: inv.pay_symbol,
+      previousPayAmountStroops: String(inv.quoted_pay_amount_stroops),
+      quotedPayAmountStroops: String(quote.pay_amount_stroops),
+      quotedFxRateE7: String(quote.fx_rate_e7),
+      authorizedBy,
+    };
+  }
+
+  /**
+   * Passkey seller requote, step 1: `requote_invoice` replaces the creation
+   * quote of an unpaid invoice with the live one, so it stays payable after
+   * the settlement asset moved past the slippage guard.
+   */
+  async prepareRequote(id: number): Promise<SellerPrepareInfo> {
+    const inv = await this.readInvoice(id);
+    if (!(await this.isPasskeyAccount(inv.creator))) {
+      throw new HttpError(
+        409,
+        `invoice ${id} was created by ${inv.creator}, which is not a passkey account; invoices created by the demo relayer requote with their cancelCode`,
+        "CreatorNotPasskey",
+      );
+    }
+    this.assertRequotable(id, inv);
+    return this.sellerPrepare(await this.prepare("requote", id, inv.creator, "requote_invoice", [scv.u64(id)]));
+  }
+
+  /** Passkey seller requote, step 2: submits the creator-signed, fee-bumped `requote_invoice`. */
+  async submitRequote(id: number, prepareId: string, sigJson: WebAuthnSigDataJson): Promise<RequoteResult> {
+    const p = this.takePending(prepareId, "requote", id);
+    const inv = await this.readInvoice(id);
+    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    this.log(`passkey seller ${p.signer} requoted invoice #${id} (${r.hash})`);
+    return this.requoteResult(id, inv, r, "creator-passkey");
+  }
+
   private sellerPrepare(p: PrepareInfo): SellerPrepareInfo {
     return { ...p, prepareId: p.requestId, challengeBase64Url: Buffer.from(hexToBytes(p.challengeHex32)).toString("base64url") };
   }
@@ -1027,7 +1076,7 @@ export class LiveService implements ApiService {
    * Takes a pending seller action out of the map. A request id prepared for
    * another action or invoice is refused (409) and stays usable.
    */
-  private takePending(prepareId: string, action: "create" | "cancel", invoiceId?: number): Pending {
+  private takePending(prepareId: string, action: "create" | "cancel" | "requote", invoiceId?: number): Pending {
     this.purgePending();
     const p = this.pending.get(prepareId);
     if (!p) throw new HttpError(404, "unknown or expired prepare id", "RequestExpired");
@@ -1607,6 +1656,19 @@ export class LiveService implements ApiService {
     this.stateCache = null;
     return { invoiceId: id, txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue ?? "0"), payer: inv.payer, status: "Refunded", authorizedBy: "relayer-cancel-code" };
   }
+
+  /** Creator-authorized `requote_invoice` for an invoice created through this API, guarded by the same per-invoice code as `cancel`. */
+  async requote(id: number, cancelCode: string | undefined): Promise<RequoteResult> {
+    this.requireCancelCode(id, cancelCode);
+    const inv = await this.readInvoice(id);
+    this.assertRequotable(id, inv);
+    if (inv.creator !== this.channel.publicKey()) {
+      const hint = StrKey.isValidContract(inv.creator) ? "; a passkey creator requotes with POST /api/invoices/:id/prepare-requote and submit-requote" : "";
+      throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can requote it${hint}`, "Unauthorized");
+    }
+    return this.requoteResult(id, inv, await this.relay(this.escrowId(), "requote_invoice", [scv.u64(id)]), "relayer-cancel-code");
+  }
+
   /**
    * Canonical receipt of a funded invoice and its SHA-256 fingerprint. The
    * fingerprint covers on-chain data only (invoice, receipts, splits and the

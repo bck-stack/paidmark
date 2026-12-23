@@ -90,6 +90,17 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
       action: `cancel_invoice(${id})`,
       expiresAtLedger: 1,
     }),
+    requote: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, paySymbol: "XLM", previousPayAmountStroops: "50000000", quotedPayAmountStroops: "54000000", quotedFxRateE7: "108000000", authorizedBy: "relayer-cancel-code" as const }),
+    prepareRequote: async (id) => ({
+      requestId: PREPARE_ID,
+      prepareId: PREPARE_ID,
+      challengeHex32: "44".repeat(32),
+      challengeBase64Url: Buffer.from("44".repeat(32), "hex").toString("base64url"),
+      signer: C,
+      action: `requote_invoice(${id})`,
+      expiresAtLedger: 1,
+    }),
+    submitRequote: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, paySymbol: "XLM", previousPayAmountStroops: "50000000", quotedPayAmountStroops: "54000000", quotedFxRateE7: "108000000", authorizedBy: "creator-passkey" as const }),
     submitCancel: async (id) => ({ invoiceId: id, txHash: TX_HASH, tx, refundedStroops: "50000000", payer: G, status: "Refunded" as const, authorizedBy: "creator-passkey" as const }),
     reconcile: async (id, input) => ({
       mode: input.mode,

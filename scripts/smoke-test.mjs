@@ -316,7 +316,7 @@ async function main() {
     const d = await ok("GET", `/api/invoices/${showcase.invoiceId}`);
     const inv = d.invoice;
     assert(inv.pay_symbol === "USDC" && inv.pay_token === state.deployment.references.usdcSac, `#${showcase.invoiceId} settles in ${inv.pay_symbol}`);
-    assert(inv.invoice_currency === "EURC", `#${showcase.invoiceId} is billed in ${inv.invoice_currency}`);
+    assert(inv.invoice_currency === "EUR", `#${showcase.invoiceId} is billed in ${inv.invoice_currency}`);
     assert(inv.muxedAddress === showcase.muxedAddress, "W address does not match deployments/testnet.json");
     if (inv.status === "Completed") {
       // Visitors may release both milestones; the checkout then offers a fresh USDC demo invoice.
@@ -378,9 +378,9 @@ async function main() {
     return `${s.snapshot.passkeyAccounts} passkey accounts, ${s.snapshot.invoices.total} invoices, $${(Number(s.snapshot.totalSettledUsdE7) / 1e7).toFixed(2)} settled, TTL to ${s.snapshot.ttl.estimatedExpiry.slice(0, 10)}`;
   });
 
-  await check("POST /api/stats/check runs a live 6/6 heartbeat with a valid fingerprint (0 XLM)", async () => {
+  await check("POST /api/stats/check runs a live 7/7 heartbeat with a valid fingerprint (0 XLM)", async () => {
     const run = await ok("POST", "/api/stats/check");
-    assert(run.pass && run.passed === 6 && run.total === 6, JSON.stringify(run.checks.filter((c) => !c.pass)));
+    assert(run.pass && run.passed === 7 && run.total === 7, JSON.stringify(run.checks.filter((c) => !c.pass)));
     assert(await verifyHeartbeatRun(run), "fingerprint invalid");
     return `ledger ${run.ledger}, ${run.elapsedMs} ms, ${run.passkey.method}`;
   });

@@ -67,7 +67,7 @@ interface Prepared {
 }
 
 /** LiveService with chain reads, prepareInvoke and completeInvoke stubbed. */
-function harness(invoice: { creator: string; status?: string; payer?: string | null } = { creator: STUDIO }) {
+function harness(invoice: { creator: string; status?: string; payer?: string | null; expiry_ts?: string } = { creator: STUDIO }) {
   const sponsor = Keypair.random();
   const channel = Keypair.random();
   const svc = new LiveService({ deployment, sponsorSecret: sponsor.secret(), channelSecret: channel.secret(), log: () => undefined });
@@ -81,7 +81,7 @@ function harness(invoice: { creator: string; status?: string; payer?: string | n
     }
     if (method === "get_stats") return { value: { next_invoice_id: "1030" }, cpuInstructions: 1 };
     if (method === "get_invoice") {
-      return { value: { id: "1031", creator: invoice.creator, payer: invoice.payer ?? G, status: invoice.status ?? "Funded" }, cpuInstructions: 1 };
+      return { value: { id: "1031", creator: invoice.creator, payer: invoice.payer ?? G, status: invoice.status ?? "Funded", pay_symbol: "XLM", quoted_pay_amount_stroops: "50000000", expiry_ts: invoice.expiry_ts ?? String(Math.floor(Date.now() / 1000) + 86_400) }, cpuInstructions: 1 };
     }
     if (method === "quote_invoice") return { value: { pay_amount_stroops: "53500000" }, cpuInstructions: 1 };
     return { value: null, cpuInstructions: 1 };
@@ -92,7 +92,7 @@ function harness(invoice: { creator: string; status?: string; payer?: string | n
   };
   chain.completeInvoke = async (p: { opts: { method: string } }) => {
     completed.push(p.opts.method);
-    const returnValue = p.opts.method === "create_invoice" ? "1030" : p.opts.method === "cancel_invoice" ? "53500000" : null;
+    const returnValue = p.opts.method === "create_invoice" ? "1030" : p.opts.method === "cancel_invoice" ? "53500000" : p.opts.method === "requote_invoice" ? { pay_amount_stroops: "54000000", fx_rate_e7: "108000000" } : null;
     return { hash: "ef".repeat(32), ledger: 9, returnValue, cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: sponsor.publicKey(), feeChargedStroops: 100, explorerUrl: "x" };
   };
   // Horizon is not reachable from unit tests: only the USDC vaults hold a trustline.
@@ -147,6 +147,28 @@ describe("LiveService passkey seller identity", () => {
     expect(await codeOf(harness({ creator: G }).svc.prepareCancel(1031))).toBe("CreatorNotPasskey");
     expect(await codeOf(harness({ creator: STUDIO, status: "Completed" }).svc.prepareCancel(1031))).toBe("InvalidInvoiceState");
     expect(await codeOf(harness({ creator: STUDIO, status: "Refunded" }).svc.prepareCancel(1031))).toBe("InvalidInvoiceState");
+  });
+
+  it("prepareRequote and submitRequote replace the stored quote of an unpaid invoice with the creator's passkey", async () => {
+    const h = harness({ creator: STUDIO, status: "Draft" });
+    const p = await h.svc.prepareRequote(1031);
+    expect(h.prepared[0]).toMatchObject({ method: "requote_invoice", signer: STUDIO });
+    expect(await codeOf(h.svc.submitCancel(1031, p.prepareId, SIG))).toBe("PrepareMismatch");
+    const r = await h.svc.submitRequote(1031, p.prepareId, SIG);
+    expect(r).toMatchObject({ invoiceId: 1031, paySymbol: "XLM", previousPayAmountStroops: "50000000", quotedPayAmountStroops: "54000000", quotedFxRateE7: "108000000", authorizedBy: "creator-passkey" });
+    expect(h.completed).toEqual(["requote_invoice"]);
+  });
+
+  it("requote refuses funded, expired, relayer-created and wrongly authorized invoices", async () => {
+    expect(await codeOf(harness({ creator: STUDIO, status: "Funded" }).svc.prepareRequote(1031))).toBe("InvalidInvoiceState");
+    expect(await codeOf(harness({ creator: STUDIO, status: "Draft", expiry_ts: "1" }).svc.prepareRequote(1031))).toBe("InvalidInvoiceState");
+    expect(await codeOf(harness({ creator: G, status: "Draft" }).svc.prepareRequote(1031))).toBe("CreatorNotPasskey");
+    const h = harness({ creator: STUDIO, status: "Draft" });
+    const { deriveCancelCode } = await import("../src/guardian.js");
+    expect(await codeOf(h.svc.requote(1031, undefined))).toBe("InvalidCancelCode");
+    expect(await codeOf(h.svc.requote(1031, "0".repeat(32)))).toBe("InvalidCancelCode");
+    expect(await codeOf(h.svc.requote(1031, deriveCancelCode(h.channel.rawSecretKey(), 1031)))).toBe("Unauthorized");
+    expect(h.prepared).toHaveLength(0);
   });
 
   it("a prepare id only submits through its own action and invoice", async () => {
@@ -245,6 +267,20 @@ describe("passkey seller routes", () => {
     const events = (await (await fetch(`${base}/api/webhooks/events`)).json()) as { events: { eventType: string; invoiceId: number; payloadJson: string }[] };
     const created = events.events.find((e) => e.eventType === "invoice.created" && e.invoiceId === 1030)!;
     expect(created.payloadJson).toContain("creator-passkey");
+  });
+
+  it("requote routes need the cancelCode or the creator's assertion and emit invoice.requoted", async () => {
+    expect((await postJson(base, "/api/invoices/1040/requote", {})).status).toBe(403);
+    expect((await postJson(base, "/api/invoices/1040/submit-requote", { prepareId: PREPARE_ID })).status).toBe(400);
+    const p = await postJson(base, "/api/invoices/1040/prepare-requote");
+    expect(await p.json()).toMatchObject({ action: "requote_invoice(1040)" });
+    const r = await postJson(base, "/api/invoices/1040/submit-requote", { prepareId: PREPARE_ID, ...SIG });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ quotedPayAmountStroops: "54000000", authorizedBy: "creator-passkey" });
+    const byCode = await postJson(base, "/api/invoices/1041/requote", { cancelCode: "a".repeat(32) });
+    expect(await byCode.json()).toMatchObject({ authorizedBy: "relayer-cancel-code" });
+    const { events } = (await (await fetch(`${base}/api/webhooks/events`)).json()) as { events: { eventType: string; invoiceId: number; summary: string }[] };
+    expect(events.filter((e) => e.eventType === "invoice.requoted").map((e) => e.invoiceId).sort()).toEqual([1040, 1041]);
   });
 
   it("POST /api/invoices/:id/prepare-cancel and submit-cancel need no cancelCode and emit invoice.refunded", async () => {

@@ -8,7 +8,7 @@ const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
 const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
 /** Placeholder for the sender: a `stellar keys` identity name (or address) on Testnet. */
 export const CLI_ACCOUNT_PLACEHOLDER = "<YOUR_TESTNET_ACCOUNT>";
-const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
+export const ACCOUNT_RE = /^[GC][A-Z2-7]{55}$/;
 
 export type ReconcileMode = "simulate-external" | "already-sent";
 
@@ -197,7 +197,7 @@ export function ExternalWalletPay({
         )}
         {inv.payer ? (
           <li>
-            Reconcile Already-Sent Deposit: the escrow arbiter (this API's sponsor) first finds the payer's transfer event to this W... address, then signs{" "}
+            Reconcile Already-Sent Deposit: the escrow arbiter (an API key separate from the fee sponsor) first finds the payer's transfer event to this W... address, then signs{" "}
             <span className="mono">reconcile_direct_muxed_deposit</span> with that transfer's tx hash, which can be used once. The refund can only return to the bound payer.
           </li>
         ) : (

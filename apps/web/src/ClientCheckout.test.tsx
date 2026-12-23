@@ -57,10 +57,31 @@ describe("ClientCheckout", () => {
     expect(screen.getByTestId("checkout-splits").textContent).toContain("USDC");
     expect(screen.getByTestId("checkout-seller").textContent).toContain("Demo relayer (quick demo)");
     expect(screen.getByTestId("checkout-release").textContent).toBe("Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)");
-    expect(screen.getByTestId("checkout-release-note").textContent).toContain("paid by the server-held Testnet demo key, so reviewers without a device can test immediately");
+    expect(screen.getByTestId("checkout-release-note").textContent).toContain("paid by the server-held Testnet demo key, so anyone without a device can try it immediately");
     expect(screen.getByTestId("showcase-note")).toBeTruthy();
     expect(screen.queryByTestId("fresh-demo-banner")).toBeNull();
     expect((await screen.findByTestId("checkout-quote")).textContent).toContain("USDC");
+  });
+
+  it("returns an unallocated deposit to the account that sent it", async () => {
+    const inv = makeInvoice();
+    const calls = mockFetch({
+      [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv),
+      "GET /api/quote\\?.*": () => quote(inv.pay_symbol),
+      [`POST /api/invoices/${inv.id}/refund-unallocated`]: () => ({ refundedStroops: "12500000", txRef: TX, refKind: "transfer", txHash: TX, tx, paySymbol: "USDC" }),
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} />
+      </ModeProvider>,
+    );
+    const button = (await screen.findByTestId("return-deposit-button")) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("return-deposit-sender"), { target: { value: DEMO_PAYER } });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect((await screen.findByTestId("return-deposit-result")).textContent).toContain("1.2500000 USDC");
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({ path: `/api/invoices/${inv.id}/refund-unallocated`, body: { payer: DEMO_PAYER } });
   });
 
   it("states the 0-stroops-stranded scope precisely", async () => {

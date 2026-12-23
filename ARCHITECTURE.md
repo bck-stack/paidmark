@@ -11,12 +11,13 @@
                                          simulate (enforcing), sign inner          __check_auth: WebAuthn + secp256r1_verify
                                          as relayer, wrap in FeeBumpTransaction  waybill-escrow
                                          paid by sponsor, send, poll               invoices, W... deposits, milestones, splits,
-                                                                                   review window, arbiter reconcile
+                                                                                   review window, reconcile, refund, requote
  GET /api/state, /quote  ------------->  read-only simulations                   waybill-fx-guard
-                                                                                   Reflector SEP-40 (EURC, USDC, XLM)
+                                                                                   Reflector SEP-40 (EUR/USD fiat feed; XLM, USDC)
+                                                                                   RedStone adapter (XLM, USDC cross-check)
 ```
 
-- `contracts/waybill-types`: shared `WaybillError` (codes 1 to 32, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/waybill-types`: shared `WaybillError` (codes 1 to 34, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
@@ -43,7 +44,7 @@
 
 `__check_auth(signature_payload, signature: Option<WebAuthnSigData>, auth_contexts)`:
 
-1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, Testnet demo accounts use the API sponsor + per-account recovery code for convenience, while production deployments should use an independent multisig or hardware guardian. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with the sponsor as guardian.
+1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, on Testnet the guardian is an API key of its own that acts only for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian. Off-chain, `WaybillStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with its guardian key.
 2. Otherwise the signature must be present and is verified by `verify_webauthn_assertion`:
    - public key starts with `0x04` (uncompressed SEC1, 65 bytes),
    - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set,
@@ -84,20 +85,29 @@ The passkey account is never a transaction source and never pays fees. The relay
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
-`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))` where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter)`; the arbiter (the API sponsor on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
+`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles wallets that only know how to send a plain SAC transfer. It locks `min(unallocated, max(live quote, creation quote))`, and accepts a deposit that an FX tick left slightly short, down to `max_slippage_bps` below both quotes, where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter)`; the arbiter (a dedicated API key on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
 
-Overpayment: when the unallocated balance exceeds the target, only the target is locked and the excess stays unallocated in the contract (there is no sweep). The 0-stroops-stranded invariant (`funded = released + held + refunded` per invoice, `tracked = sum held` per token) covers locked escrow only; `GET /api/stats` reports the excess per token as `unallocatedStroops`.
+Unallocated money: an overpayment, a repeated or late transfer, or a deposit too small to fund the invoice stays outside every invoice (`balance - tracked`, reported per token as `unallocatedStroops` by `GET /api/stats`). `refund_unallocated_deposit(token, recipient, amount, tx_ref)` returns it: arbiter-only, `amount <= balance - tracked` (else `InsufficientUnallocated` #34), and `tx_ref` shares the `ReconciledTx` registry, so one transfer either funds an invoice or is refunded, never both. The API sends it only to the account that made the transfer. The 0-stroops-stranded invariant (`funded = released + held + refunded` per invoice, `tracked = sum held` per token) covers locked escrow.
 
-## SEP-40 FX guard
+Requote: `requote_invoice(invoice_id)` needs the creator's auth and a `Draft` before expiry. It replaces the recorded quote with the live one, so the slippage guard is measured from the new rate; id, `W...` address, milestones and splits do not change.
+
+## FX guard: Reflector and RedStone
+
+Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed and are compared with RedStone: when both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale RedStone price skips the comparison, so an outage of the second source does not stop payments.
 
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
 
-- staleness: `now > ts && now - ts > max_staleness_secs` (900 s) gives `StaleOraclePrice`;
+- staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 86,400 s for RedStone) gives `StaleOraclePrice`;
 - future skew: `ts > now && ts - now > MAX_FUTURE_SKEW_SECS` (60 s) gives `FuturePriceTimestamp` (#27); `health()` reports either case as `stale`;
 - depeg: for USDC and USDT, `|usd_e7 - 10_000_000| > 10_000_000 * tolerance_bps / 10_000` (200 bps) gives `StablecoinDepegged`;
 - quote: `pay_amount = ceil(invoice_amount_e7 * invoice_price_e7 / pay_price_e7)`, a single rounding step, up, so the payee never receives less than the invoice value.
 
 The escrow calls the guard with `try_quote_settlement` and propagates the guard's own error code.
+
+## USDC rails outside the escrow
+
+- **Anchor.** `apps/api/src/anchor.ts` reads the SDF Test Anchor's `stellar.toml`, requests a SEP-45 challenge for the `C...` account, returns its auth payload as a WebAuthn challenge and exchanges the signed entry for the anchor's token; the anchor verifies it by running the account's `__check_auth`. The token opens SEP-24 interactive deposit and withdrawal sessions.
+- **CCTP V2.** `packages/sdk/src/cctp.ts` builds the burn parameters for domain 27: `mintRecipient` and `destinationCaller` are the `CctpForwarder`, and the hook data names the buyer's `C...` account. `POST /api/cctp/receive` decodes the message, refuses any other route, simulates `mint_and_forward` and relays it fee-bumped. The forwarder does not take `W...` addresses, so the USDC lands in the passkey account and `deposit_for_invoice` pays the invoice.
 
 ## Milestones and splits
 
@@ -130,15 +140,15 @@ any unreleased --release_milestone (payer)--> Released
 3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token.
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
 5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or disputed less than 14 days ago.
-6. A direct-transfer `tx_ref` funds at most one invoice.
+6. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
 8. No escrow is locked forever: without the API or the arbiter, every unreleased milestone can leave escrow through the permissionless `claim_milestone_after_review` (delivered, undisputed, after the 7-day window) or `refund_expired` (after expiry, and for a disputed milestone once its 14-day arbiter timeout has passed).
 
 ## Seller identity and cancel codes
 
-`create_invoice` authenticates `creator` and `cancel_invoice` authenticates `invoice.creator`. A studio with a passkey account issues invoices as their creator: `POST /api/invoices/prepare-create` (`creatorAccount`) simulates the call and returns the auth payload, the browser signs it with WebAuthn, and `POST /api/invoices/submit-create` submits it fee-bumped; `prepare-cancel` / `submit-cancel` cancel the same way. Pending prepares are bound to their action and invoice.
+`create_invoice` authenticates `creator` and `cancel_invoice` authenticates `invoice.creator`. A studio with a passkey account issues invoices as their creator: `POST /api/invoices/prepare-create` (`creatorAccount`) simulates the call and returns the auth payload, the browser signs it with WebAuthn, and `POST /api/invoices/submit-create` submits it fee-bumped; `prepare-cancel` / `submit-cancel` cancel and `prepare-requote` / `submit-requote` refresh the quote the same way. Pending prepares are bound to their action and invoice.
 
-For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) relays `cancel_invoice` only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
+For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "waybill-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) (like `/requote`) relays the creator call only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `waybill.cancelCodes` and shows the cancel button only for invoices it has a code for.
 
 ## Storage and TTL
 

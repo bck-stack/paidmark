@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson } from "@waybill/sdk/browser";
-import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type TxInfo } from "../api";
+import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson, slippageBps } from "@waybill/sdk/browser";
+import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase } from "../components/ui";
@@ -58,6 +58,7 @@ export function EscrowTab({
   const invoices = state?.invoices ?? [];
   const { real, automated } = orderInvoices(invoices, (state?.deployment.invoices ?? []).map((i) => i.invoiceId));
   const [showAutomated, setShowAutomated] = useState(false);
+  const [requoted, setRequoted] = useState<RequoteResult | null>(null);
   const firstReal = real[0] ?? invoices[0];
   const current = selected ?? (firstReal ? Number(firstReal.id) : null);
   const listed = [...real, ...automated.filter((i) => showAutomated || String(current) === i.id)];
@@ -195,6 +196,34 @@ export function EscrowTab({
   const cancelCode = inv && openForCancel ? getCancelCode(inv.id) : null;
   const cancellable = passkeyCancellable || (openForCancel && !!cancelCode);
   const seller = inv ? sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress }) : null;
+
+  // requote_invoice has the same creator rule as cancel_invoice, for unpaid and unexpired invoices only.
+  const requotable = cancellable && inv?.status === "Draft" && nowSecs <= Number(inv.expiry_ts);
+  const quoteDrift =
+    inv?.status === "Draft" && detail?.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
+
+  const requoteInvoice = async () => {
+    if (!inv || !requotable) return;
+    setBusy("requote");
+    setError(null);
+    try {
+      let r: RequoteResult;
+      if (passkeyCancellable && wallet) {
+        const prep = await api.prepareRequote(Number(inv.id));
+        const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
+        r = await api.submitRequote(Number(inv.id), { prepareId: prep.prepareId, ...sigDataToJson(sig) });
+      } else {
+        r = await api.requote(Number(inv.id), cancelCode!);
+      }
+      setRequoted(r);
+      await load(Number(inv.id));
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const applyPastedCode = () => {
     if (!inv) return;
@@ -556,6 +585,32 @@ export function EscrowTab({
             <div className="border-t border-line px-5 py-4">
               <EmbedSnippet invoiceId={Number(inv.id)} />
             </div>
+            {requotable && (
+              <div className="border-t border-line px-5 py-4" data-testid="requote-invoice">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="secondary" onClick={requoteInvoice} busy={busy === "requote"} disabled={busy !== null} testId="requote-button">
+                    {passkeyCancellable ? "Update to Live Rate with my Passkey (0 XLM Fee)" : "Update to live rate"}
+                  </Button>
+                  {quoteDrift !== null && (
+                    <Badge tone={quoteDrift > inv.max_slippage_bps ? "brick" : "muted"}>
+                      {plain ? `Rate moved ${pct(quoteDrift)} of ${pct(inv.max_slippage_bps)} allowed` : `drift ${quoteDrift} bps, guard ${inv.max_slippage_bps} bps`}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-2 text-[12px] text-ink-soft">
+                  {plain
+                    ? "If the exchange rate moves too far before your client pays, payment stops. Updating the rate opens it again; the invoice amount stays the same."
+                    : "Calls waybill-escrow.requote_invoice: the live quote replaces the creation quote that max_slippage_bps is measured from. Draft only, creator auth."}
+                </p>
+                {requoted?.invoiceId === Number(inv.id) && (
+                  <p className="num mt-2 flex flex-wrap items-center gap-2 text-[12px]" data-testid="requote-result">
+                    <Badge tone="forest">{plain ? "RATE UPDATED" : "requote_invoice"}</Badge>
+                    {fromE7(requoted.previousPayAmountStroops, 7)} to {fromE7(requoted.quotedPayAmountStroops, 7)} {requoted.paySymbol}
+                    <TxLink hash={requoted.txHash} />
+                  </p>
+                )}
+              </div>
+            )}
             {(cancellable || cancelled) && (
               <div className="border-t border-line px-5 py-4" data-testid="cancel-invoice">
                 {cancelled ? (

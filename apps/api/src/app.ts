@@ -6,7 +6,7 @@ import { z } from "zod";
 import { SwrCache } from "./cache.js";
 import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
-import { HttpError, type ApiService, type StateInfo } from "./types.js";
+import { HttpError, type ApiService, type RequoteResult, type StateInfo } from "./types.js";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
 
 const hex = (bytes?: number) =>
@@ -50,7 +50,7 @@ export const schemas = {
     publicKeyHex65: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)"),
     fundTestXlm: z.boolean().default(true),
     rpId: rpId.optional(),
-    /** Attach the API sponsor as the CAP-71 recovery guardian. */
+    /** Attach the API's guardian key as the CAP-71 recovery guardian. */
     enableGuardian: z.boolean().optional(),
     /** Explicit CAP-71 recovery guardian. */
     guardian: address.optional(),
@@ -394,6 +394,37 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/:id/prepare-cancel",
     writes,
     wrap(async (req) => service.prepareCancel(schemas.invoiceId.parse(req.params.id))),
+  );
+  app.post(
+    "/api/invoices/:id/prepare-requote",
+    writes,
+    wrap(async (req) => service.prepareRequote(schemas.invoiceId.parse(req.params.id))),
+  );
+  const emitRequoted = (r: RequoteResult) =>
+    emit({
+      eventType: "invoice.requoted",
+      invoiceId: r.invoiceId,
+      summary: `Invoice #${r.invoiceId} requoted at the live rate: ${fromE7(r.previousPayAmountStroops)} to ${fromE7(r.quotedPayAmountStroops)} ${r.paySymbol}`,
+      data: { previousPayAmount: fromE7(r.previousPayAmountStroops), payAmount: fromE7(r.quotedPayAmountStroops), txHash: r.txHash, method: r.authorizedBy },
+    });
+  app.post(
+    "/api/invoices/:id/submit-requote",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const b = schemas.sellerSubmit.parse(req.body);
+      return mutate(() => service.submitRequote(id, b.prepareId, b), emitRequoted);
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/requote",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { cancelCode } = schemas.cancel.parse(req.body ?? {});
+      requireCancelCodeShape(id, cancelCode);
+      return mutate(() => service.requote(id, cancelCode), emitRequoted);
+    }),
   );
   app.post(
     "/api/invoices/:id/submit-cancel",

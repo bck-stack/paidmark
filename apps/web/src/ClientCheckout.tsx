@@ -15,6 +15,7 @@ import { CctpPanel } from "./components/Rails";
 import { ExternalWalletPay, type ReconcileMode } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
+import { ReturnDeposit } from "./components/ReturnDeposit";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
 import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
@@ -410,7 +411,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                     ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Waybill's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
                     : paidByExternalDemo
                       ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
-                      : `This showcase invoice is paid by the server-held Testnet demo key, so reviewers without a device can test immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
+                      : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
               </p>
             </div>
           )}
@@ -469,6 +470,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
             </p>
           )}
           <ErrorNote error={error} />
+          <ReturnDeposit inv={inv} />
         </section>
       </article>
       <p className="mt-4 text-center text-[12px] text-ink-faint">

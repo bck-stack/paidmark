@@ -19,6 +19,7 @@ export const WEBHOOK_MAX_EVENTS = 50;
 
 export const WEBHOOK_EVENT_TYPES = [
   "invoice.created",
+  "invoice.requoted",
   "invoice.funded",
   "milestone.released",
   "invoice.completed",

@@ -61,6 +61,9 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/submit-create", description: "Submit the creator-signed create_invoice ({ prepareId, ...assertion }), fee-bumped, 0 XLM for the seller" },
   { method: "POST", path: "/api/invoices/:id/prepare-cancel", description: "cancel_invoice challenge for an open invoice whose creator is a passkey account" },
   { method: "POST", path: "/api/invoices/:id/submit-cancel", description: "Submit the creator-signed cancel_invoice, fee-bumped: refunds unreleased escrow to the payer" },
+  { method: "POST", path: "/api/invoices/:id/prepare-requote", description: "requote_invoice challenge for an unpaid invoice whose creator is a passkey account" },
+  { method: "POST", path: "/api/invoices/:id/submit-requote", description: "Submit the creator-signed requote_invoice, fee-bumped: the live quote replaces the creation quote" },
+  { method: "POST", path: "/api/invoices/:id/requote", description: "requote_invoice for an unpaid relayer-created invoice; needs its cancelCode (403 InvalidCancelCode otherwise)" },
   { method: "POST", path: "/api/invoices/:id/fund-demo", description: "Fund an invoice from the server-held demo passkey; capped at 50 EUR (55 USD), above it 400 DemoAmountLimitExceeded" },
   { method: "POST", path: "/api/invoices/:id/fund/prepare", description: "Challenge for a payer passkey to sign; the sponsor only tops the passkey up for invoices up to 50 EUR (55 USD)" },
   { method: "POST", path: "/api/invoices/:id/fund/submit", description: "Submit the signed funding" },
@@ -164,7 +167,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
     cli: { package: "@waybill/cli", commands: CLI_COMMANDS },
     showcaseInvoices: invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, status: i.expectedStatus, settlement: i.payAsset ?? "XLM", checkout: `${origin}/?invoice=${i.invoiceId}` })),
     sellerIdentity: {
-      passkeyCreator: "POST /api/invoices/prepare-create with creatorAccount (C... passkey account), then POST /api/invoices/submit-create; cancel with POST /api/invoices/:id/prepare-cancel and submit-cancel",
+      passkeyCreator: "POST /api/invoices/prepare-create with creatorAccount (C... passkey account), then POST /api/invoices/submit-create; cancel with POST /api/invoices/:id/prepare-cancel and submit-cancel, take a new rate with prepare-requote and submit-requote",
       relayerQuickDemo: "POST /api/invoices/create: the demo relayer is the creator and the response carries a one-time HMAC cancelCode",
       feesPaidBySeller: "0 XLM (FeeBumpTransaction)",
     },
