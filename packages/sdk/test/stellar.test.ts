@@ -5,6 +5,7 @@ import {
   TESTNET,
   authorizeWithDelegates,
   buildWebAuthnSigScVal,
+  contractErrorCode,
   createSoftwarePasskey,
   explorerTx,
   scv,
@@ -106,5 +107,25 @@ describe("CAP-71 delegated guardian signing", () => {
 
   it("requires at least one delegate", async () => {
     await expect(authorizeWithDelegates(rotateEntry(), [], 5_000, TESTNET.networkPassphrase)).rejects.toThrow(/delegate/);
+  });
+});
+
+describe("contractErrorCode", () => {
+  const event = (topics: xdr.ScVal[], data: xdr.ScVal) =>
+    new xdr.DiagnosticEvent({
+      inSuccessfulContractCall: false,
+      event: new xdr.ContractEvent({
+        ext: xdr.ExtensionPoint.v0(),
+        contractId: null,
+        type: xdr.ContractEventType.diagnostic,
+        body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics, data })),
+      }),
+    });
+
+  it("finds the contract error of a transaction that failed on the ledger", () => {
+    const error = xdr.ScVal.scvError(xdr.ScError.sceContract(22));
+    expect(contractErrorCode([event([scv.symbol("fn_call")], xdr.ScVal.scvVoid()), event([scv.symbol("error"), error], xdr.ScVal.scvVoid())])).toBe(22);
+    expect(contractErrorCode([event([scv.symbol("fn_return")], xdr.ScVal.scvVoid())])).toBeNull();
+    expect(contractErrorCode([])).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Keypair, type Deployment } from "@waybill/sdk";
+import { Keypair, WaybillContractError, type Deployment } from "@waybill/sdk";
 import { createApp } from "../src/app.js";
 import { DEMO_AMOUNT_LIMIT_MESSAGE, DEMO_FUNDING_CAP_E7, withinDemoFundingCap } from "../src/demo-limits.js";
 import { LiveService } from "../src/service.js";
@@ -143,6 +143,24 @@ describe("demo funding cap", () => {
   it("fundDemo rejects a 55.01 USD invoice and a 1,000,000 EUR invoice", async () => {
     expect(await codeOf(harness({ currency: "USDC", amountE7: "550100000" }).svc.fundDemo(1050))).toBe("DemoAmountLimitExceeded");
     expect(await codeOf(harness({ currency: "EURC", amountE7: "10000000000000" }).svc.fundDemo(1050))).toBe("DemoAmountLimitExceeded");
+  });
+
+  it("fundDemo pays the new amount when a price update lands between quote and payment, once", async () => {
+    const h = harness({ currency: "EURC", amountE7: "250000000" });
+    const s = h.svc as unknown as Record<string, unknown>;
+    const relay = s.relay as (...a: unknown[]) => Promise<unknown>;
+    let short = 1;
+    s.relay = async (...a: unknown[]) => {
+      if (short-- > 0) throw new WaybillContractError("HostError: Error(Contract, #22)");
+      return relay(...a);
+    };
+    expect((await h.svc.fundDemo(1050)).fundedStroops).toBe("929146430");
+    expect(h.effects.filter((e) => e === "topUpDemoPayer")).toHaveLength(2);
+    short = 2;
+    await expect(h.svc.fundDemo(1050)).rejects.toMatchObject({ errorName: "AmountTooLow" });
+    short = 0;
+    s.relay = async () => Promise.reject(new WaybillContractError("HostError: Error(Contract, #21)"));
+    await expect(h.svc.fundDemo(1050)).rejects.toBeInstanceOf(WaybillContractError);
   });
 
   it("fundDemo funds invoices up to exactly 50 EUR and 55 USD", async () => {

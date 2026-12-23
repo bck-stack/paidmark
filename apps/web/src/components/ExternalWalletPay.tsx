@@ -154,7 +154,7 @@ export function ExternalWalletPay({
       {address && uri && cli && !error && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap gap-4">
-            <div className="shrink-0 rounded-lg border border-line p-1.5" data-testid="sep7-qr">
+            <div className="shrink-0 self-start rounded-lg border border-line p-1.5" data-testid="sep7-qr">
               <Qr value={uri} size={184} label="QR code of the SEP-0007 payment URI" />
             </div>
             <div className="min-w-0 flex-1 space-y-2">

@@ -263,7 +263,8 @@ export class LiveService implements ApiService {
     this.guardian = opts.guardianSecret ? Keypair.fromSecret(opts.guardianSecret) : Keypair.random();
     this.fetchImpl = opts.fetchImpl ?? (fetch as unknown as FetchLike);
     this.anchor = new TestAnchor(this.fetchImpl, undefined, this.d.networkPassphrase);
-    this.demoEnv = { account: opts.demoPayerAccount, passkeyB64: opts.demoPayerPasskeyB64 };
+    // The account comes with the deployment: the same key has another address on every factory.
+    this.demoEnv = { account: this.d.accounts.demoPayerPasskeyAccount || opts.demoPayerAccount, passkeyB64: opts.demoPayerPasskeyB64 };
     this.externalEphemeral = !opts.externalPayerSecret;
     this.external = opts.externalPayerSecret ? Keypair.fromSecret(opts.externalPayerSecret) : Keypair.random();
     this.chain = new WaybillStellar({ rpcUrl: this.d.rpcUrl, readSource: this.channel.publicKey() });
@@ -271,7 +272,7 @@ export class LiveService implements ApiService {
       if (!p.invoiceId) continue;
       const rec = p.receipt as { milestone_index?: number } | undefined;
       if (rec && typeof rec.milestone_index === "number") this.noteTx(p.invoiceId, "release", p.txHash, rec.milestone_index);
-      else if (/deposit_for_invoice|token\.transfer/.test(p.title)) this.noteTx(p.invoiceId, "funding", p.txHash);
+      else if (/deposit_for_invoice|token\.transfer|fund_from_box/.test(p.title)) this.noteTx(p.invoiceId, "funding", p.txHash);
     }
   }
 
@@ -1134,18 +1135,28 @@ export class LiveService implements ApiService {
     if (inv.payer && inv.payer !== demo.account) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}; pay with that passkey instead`, "Unauthorized");
     }
-    const amount = BigInt((await quoted).pay_amount_stroops);
-    const topUpTxHash =
-      inv.pay_symbol === "XLM"
-        ? await this.ensureDemoPayerXlm(demo.account, amount)
-        : await this.ensureSettlementFunds(demo.account, inv, amount);
     const w = deriveInvoiceAddress(this.escrowId(), id);
-    const r = await this.relay(
-      this.escrowId(),
-      "deposit_for_invoice",
-      [scv.address(demo.account), scv.address(w), scv.i128(amount)],
-      { [demo.account]: this.passkeySigner(demo.passkey) },
-    );
+    let topUpTxHash: string | null = null;
+    const pay = async (quote: FxQuoteJson): Promise<InvokeResult> => {
+      const amount = BigInt(quote.pay_amount_stroops);
+      const topUp =
+        inv.pay_symbol === "XLM"
+          ? await this.ensureDemoPayerXlm(demo.account, amount)
+          : await this.ensureSettlementFunds(demo.account, inv, amount);
+      topUpTxHash = topUp ?? topUpTxHash;
+      return this.relay(
+        this.escrowId(),
+        "deposit_for_invoice",
+        [scv.address(demo.account), scv.address(w), scv.i128(amount)],
+        { [demo.account]: this.passkeySigner(demo.passkey) },
+      );
+    };
+    // The feeds publish every 5 minutes. When a new price lands between the
+    // quote and the payment, the quoted amount is a few stroops short: pay the new one.
+    const r = await pay(await quoted).catch(async (e: unknown) => {
+      if (contractErrorName(e) !== "AmountTooLow") throw e;
+      return pay(await this.liveQuote(id));
+    });
     const after = r.returnValue as InvoiceJson;
     this.noteTx(id, "funding", r.hash);
     this.stateCache = null;
@@ -1379,7 +1390,6 @@ export class LiveService implements ApiService {
       if (held < amount + toE7("5")) await this.topUp(payer, amount + toE7("10") - held);
       const t = await this.lock.run(() => this.chain.transfer(TESTNET.nativeSac, ext, box.address, amount));
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
-      this.noteTx(id, "funding", t.hash);
     }
     const args = [scv.u64(id), scv.address(payer)];
     try {
@@ -1390,7 +1400,7 @@ export class LiveService implements ApiService {
     }
     const r = await this.relay(this.escrowId(), "fund_from_box", args, {});
     const after = r.returnValue as InvoiceJson;
-    if (!transfer) this.noteTx(id, "funding", r.hash);
+    this.noteTx(id, "funding", r.hash);
     this.watchedBoxes.delete(`${id}|${payer}`);
     this.stateCache = null;
     return {

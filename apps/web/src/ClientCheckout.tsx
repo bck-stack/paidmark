@@ -12,6 +12,7 @@ import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { CctpPanel } from "./components/Rails";
+import { payInvoiceWithPasskey } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -168,12 +169,7 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
       setBusy(null);
     }
   };
-  const payWallet = () =>
-    run("Paid", async () => {
-      const prep = await api.fundPrepare(Number(inv.id), wallet!.meta.accountAddress);
-      const sig = await signChallenge(wallet!, hexToBytes(prep.challengeHex32));
-      return (await api.fundSubmit(Number(inv.id), { requestId: prep.requestId, ...sigDataToJson(sig) })).tx;
-    });
+  const payWallet = () => run("Paid", async () => (await payInvoiceWithPasskey(Number(inv.id), wallet!)).tx);
   const release = () => {
     const idx = nextMilestone;
     return run(
@@ -281,8 +277,14 @@ export function ClientCheckout({ invoiceId, state, wallet }: { invoiceId: number
                 <Qr value={inv.muxedAddress} size={112} />
               </div>
               <div className="min-w-0 text-[12px] text-ink-soft">
-                <p className="text-[13px] font-semibold text-ink">Scan to pay invoice #{inv.id}</p>
-                <p className="mt-1">One CAP-84 W... address per invoice. The full address is below, ready to copy.</p>
+                <p className="text-[13px] font-semibold text-ink">
+                  {isDraft ? `Scan to pay invoice #${inv.id}` : active || settled ? "Already paid" : "Closed"}
+                </p>
+                <p className="mt-1">
+                  {isDraft
+                    ? "One CAP-84 W... address per invoice. The full address is below, ready to copy."
+                    : "This invoice no longer takes payments. Please do not send money to this address."}
+                </p>
               </div>
             </div>
             <div className="mt-3 rounded-lg border border-forest/30 bg-forest-wash px-3 py-2 text-forest" data-testid="no-memo-callout">

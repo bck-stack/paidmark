@@ -107,6 +107,16 @@ describe("deposit boxes", () => {
     expect(await codeOf(h.svc.fundFromBox(7, input))).toBe("InvalidInvoiceState");
   });
 
+  it("records the transaction that locked the invoice as its funding, not the transfer before it", async () => {
+    const h = harness({ balance: LIVE });
+    const chain = h.svc.chain as unknown as Record<string, unknown>;
+    chain.transfer = async () => ({ hash: "cd".repeat(32), explorerUrl: "x" });
+    (h.svc as unknown as Record<string, unknown>).ensureExternalWallet = async () => Keypair.random();
+    const r = await h.svc.fundFromBox(7, { mode: "demo-wallet" });
+    expect(r.transfer?.txHash).toBe("cd".repeat(32));
+    expect((await h.svc.getInvoice(7)).txs.funding).toBe("ab".repeat(32));
+  });
+
   it("the sweep locks the deposit of a payer who closed the page, and then forgets the box", async () => {
     const h = harness();
     const funded: FundFromBoxResult[] = [];

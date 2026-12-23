@@ -6,6 +6,7 @@ import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
+import { payInvoiceWithPasskey } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, usd } from "../format";
 import { payLink } from "../receipts";
@@ -235,9 +236,7 @@ function SingleInvoice({
     setBusy("pay");
     setError(null);
     try {
-      const prep = await api.fundPrepare(created.invoiceId, wallet.meta.accountAddress);
-      const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
-      const r = await api.fundSubmit(created.invoiceId, { requestId: prep.requestId, ...sigDataToJson(sig) });
+      const r = await payInvoiceWithPasskey(created.invoiceId, wallet);
       setFunded({ tx: r.tx, fundedStroops: r.result.funded_amount });
       onCreated();
     } catch (e) {

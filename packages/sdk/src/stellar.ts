@@ -383,7 +383,10 @@ export class WaybillStellar {
     }
     const final = await this.server.pollTransaction(sent.hash, { attempts: 80, sleepStrategy: () => POLL_INTERVAL_MS });
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-      throw new Error(`transaction ${sent.hash} failed with status ${final.status}`);
+      const code = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractErrorCode(final.diagnosticEventsXdr ?? []) : null;
+      const message = `transaction ${sent.hash} failed with status ${final.status}`;
+      // The state may change between simulation and ledger (a price update, a competing payment).
+      throw code === null ? new Error(message) : new WaybillContractError(`${message}: Error(Contract, #${code})`);
     }
     const ok = final as rpc.Api.GetSuccessfulTransactionResponse;
     const cpu = simInstructions(enforcingSim);
@@ -615,4 +618,15 @@ export async function ensureXlmBalance(opts: {
   const submit = opts.submit ?? (<T>(fn: () => Promise<T>) => fn());
   const r = await submit(() => chain.transfer(TESTNET.nativeSac, sponsor, holder, need));
   return { holder, balanceBeforeStroops: before, balanceAfterStroops: before + need, topUpTxHash: r.hash, sponsorRefill };
+}
+
+/** Contract error code in a failed transaction's diagnostic events, if there is one. */
+export function contractErrorCode(events: readonly xdr.DiagnosticEvent[]): number | null {
+  for (const e of events) {
+    const { topics, data } = e.event.body.v0;
+    for (const v of [...topics, data]) {
+      if (v.type === "scvError" && v.error.type === "sceContract") return v.error.contractCode;
+    }
+  }
+  return null;
 }

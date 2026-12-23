@@ -47,6 +47,8 @@ describe("ClientCheckout", () => {
     const w = screen.getByTestId("checkout-muxed").textContent!;
     expect(w).toBe(inv.muxedAddress);
     expect(w).toMatch(/^W[A-Z2-7]{68}$/);
+    expect(screen.getByText("Already paid")).toBeTruthy();
+    expect(screen.queryByText(/Scan to pay/)).toBeNull();
     expect(screen.getByText(/Locked in escrow/).textContent).toContain("5.3421 USDC");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("Tax Vault (USDC)");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("USDC");
@@ -94,6 +96,7 @@ describe("ClientCheckout", () => {
     renderCheckout(inv);
     await screen.findByTestId("pay-options");
     expect(screen.getByTestId("checkout-status").textContent).toBe("Awaiting Payment");
+    expect(screen.getByText("Scan to pay invoice #1040")).toBeTruthy();
     expect(screen.getByTestId("checkout-pay-demo").textContent).toBe("Pay Gaslessly on Testnet (Demo Payer)");
     expect(screen.getByTestId("pay-mode-external").textContent).toBe("Any Stellar Wallet");
     expect(screen.getByText(/Amount due now/).textContent).toContain("XLM");
