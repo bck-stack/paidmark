@@ -39,7 +39,7 @@ export function LiveCheckoutBanner({ state, onOpenEscrow }: { state: AppState | 
   const shares = splitAmount(funded, inv.splits.map((s) => Number(s.bps)));
   const names = ["Contractor", "Tax vault", "Studio ops"];
   return (
-    <section className="mt-6 rounded-xl border border-cobalt/25 bg-cobalt-wash/60 p-4 sm:p-5" data-testid="live-checkout-banner">
+    <section className="my-6 rounded-xl border border-cobalt/25 bg-cobalt-wash/60 p-4 sm:p-5" data-testid="live-checkout-banner">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-cobalt">{mode === "plain" ? "Live checkout and split preview" : "Live showcase invoice"}</p>
