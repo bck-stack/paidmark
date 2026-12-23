@@ -204,7 +204,7 @@ impl CustomAccountInterface for PasskeyAccount {
         }
 
         // Passkey path: the WebAuthn challenge must be the auth payload and,
-        // when pinned, the authenticator must have signed for our RP ID.
+        // when pinned, the authenticator must have signed for the pinned RP ID.
         let sig = signature.ok_or(WaybillError::Unauthorized)?;
         let challenge: BytesN<32> = signature_payload.to_bytes();
         verify_webauthn_assertion(

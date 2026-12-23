@@ -1,18 +1,28 @@
-//! `waybill-fx-guard`: live Reflector SEP-40 FX oracle guard.
+//! `waybill-fx-guard`: dual-oracle FX guard.
 //!
-//! Reads Reflector prices, normalizes them to 7-decimal USD, rejects stale
-//! prices and prices dated more than 60 seconds in the future, enforces a
-//! stablecoin depeg band for USDC and USDT, and quotes exact settlement
-//! amounts with checked `i128` math.
+//! - Crypto prices (`XLM`, `USDC`, ...) come from the Reflector SEP-40
+//!   crypto feed.
+//! - Fiat prices (`EUR`, `GBP`, ...) come from the Reflector fiat FX feed,
+//!   so an EUR invoice is priced at the real EUR/USD rate, not at the price
+//!   of a EUR stablecoin token.
+//! - `XLM` and `USDC` are cross-checked against the RedStone adapter: when
+//!   both prices are fresh and further apart than `max_deviation_bps`, the
+//!   quote fails with `OracleDivergence`. A missing or stale RedStone price
+//!   skips the cross-check, so a second-source outage never blocks payments.
+//!
+//! Every price is normalized to 7-decimal USD, must lie inside
+//! `[now - staleness, now + 60 s]`, USDC and USDT must stay inside the depeg
+//! band, and settlement amounts use checked `i128` math.
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, symbol_short, Address, Env, Symbol,
+    contract, contractevent, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol,
 };
 use waybill_types::{
-    check_price_timestamp, compute_pay_amount, fx_rate_e7, is_future_skewed, is_peg_healthy,
-    is_stale, normalize_price_e7, usd_value_e7, Asset, FxHealth, FxPrice, FxQuote,
-    Sep40OracleClient, WaybillError,
+    check_price_timestamp, checked_div, checked_mul, checked_sub, compute_pay_amount, fx_rate_e7,
+    is_future_skewed, is_peg_healthy, is_stale, normalize_price_e7, usd_value_e7, within_slippage,
+    Asset, FxHealth, FxPrice, FxQuote, RedStoneAdapterClient, Sep40OracleClient, WaybillError,
+    BPS_DENOM, REDSTONE_DECIMALS,
 };
 
 #[cfg(test)]
@@ -22,14 +32,24 @@ mod test;
 pub const MAX_STALENESS_LIMIT: u64 = 86_400;
 /// Largest depeg tolerance the admin may configure (10%).
 pub const MAX_DEPEG_TOLERANCE_BPS: u32 = 1_000;
+/// Largest oracle deviation the admin may configure (20%).
+pub const MAX_DEVIATION_LIMIT_BPS: u32 = 2_000;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FxConfig {
     pub admin: Address,
-    pub oracle: Address,
+    /// Reflector crypto feed (XLM, USDC, ...).
+    pub crypto_oracle: Address,
+    /// Reflector fiat FX feed (EUR, GBP, ...), base USD.
+    pub fiat_oracle: Address,
+    /// RedStone multi-feed adapter, the second source for XLM and USDC.
+    pub secondary_oracle: Address,
     pub max_staleness_secs: u64,
+    pub fiat_max_staleness_secs: u64,
+    pub secondary_max_staleness_secs: u64,
     pub depeg_tolerance_bps: u32,
+    pub max_deviation_bps: u32,
 }
 
 #[contracttype]
@@ -41,9 +61,12 @@ enum DataKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FxConfigUpdated {
     #[topic]
-    pub oracle: Address,
+    pub crypto_oracle: Address,
+    pub fiat_oracle: Address,
+    pub secondary_oracle: Address,
     pub max_staleness_secs: u64,
     pub depeg_tolerance_bps: u32,
+    pub max_deviation_bps: u32,
 }
 
 #[contract]
@@ -56,11 +79,18 @@ fn load_config(env: &Env) -> Result<FxConfig, WaybillError> {
         .ok_or(WaybillError::NotInitialized)
 }
 
-fn validate_params(max_staleness_secs: u64, depeg_tolerance_bps: u32) -> Result<(), WaybillError> {
-    if max_staleness_secs == 0
-        || max_staleness_secs > MAX_STALENESS_LIMIT
-        || depeg_tolerance_bps == 0
-        || depeg_tolerance_bps > MAX_DEPEG_TOLERANCE_BPS
+fn valid_window(secs: u64) -> bool {
+    secs > 0 && secs <= MAX_STALENESS_LIMIT
+}
+
+fn validate(cfg: &FxConfig) -> Result<(), WaybillError> {
+    if !valid_window(cfg.max_staleness_secs)
+        || !valid_window(cfg.fiat_max_staleness_secs)
+        || !valid_window(cfg.secondary_max_staleness_secs)
+        || cfg.depeg_tolerance_bps == 0
+        || cfg.depeg_tolerance_bps > MAX_DEPEG_TOLERANCE_BPS
+        || cfg.max_deviation_bps == 0
+        || cfg.max_deviation_bps > MAX_DEVIATION_LIMIT_BPS
     {
         return Err(WaybillError::InvalidExpiry);
     }
@@ -71,10 +101,49 @@ fn is_pegged_symbol(symbol: &Symbol) -> bool {
     *symbol == symbol_short!("USDC") || *symbol == symbol_short!("USDT")
 }
 
-/// Reads one oracle price and normalizes it, without staleness or depeg
-/// checks.
+/// Fiat currencies priced by the Reflector fiat FX feed.
+fn is_fiat_symbol(symbol: &Symbol) -> bool {
+    [
+        symbol_short!("EUR"),
+        symbol_short!("GBP"),
+        symbol_short!("CHF"),
+        symbol_short!("CAD"),
+        symbol_short!("MXN"),
+        symbol_short!("ARS"),
+        symbol_short!("BRL"),
+        symbol_short!("THB"),
+    ]
+    .contains(symbol)
+}
+
+/// RedStone feed id for the symbols Waybill cross-checks.
+fn secondary_feed(env: &Env, symbol: &Symbol) -> Option<String> {
+    if *symbol == symbol_short!("XLM") {
+        Some(String::from_str(env, "XLM"))
+    } else if *symbol == symbol_short!("USDC") {
+        Some(String::from_str(env, "USDC"))
+    } else {
+        None
+    }
+}
+
+fn staleness_for(cfg: &FxConfig, symbol: &Symbol) -> u64 {
+    if is_fiat_symbol(symbol) {
+        cfg.fiat_max_staleness_secs
+    } else {
+        cfg.max_staleness_secs
+    }
+}
+
+/// Reads one Reflector price (fiat feed for fiat symbols, crypto feed
+/// otherwise) and normalizes it, without staleness or depeg checks.
 fn read_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, WaybillError> {
-    let oracle = Sep40OracleClient::new(env, &cfg.oracle);
+    let feed = if is_fiat_symbol(symbol) {
+        &cfg.fiat_oracle
+    } else {
+        &cfg.crypto_oracle
+    };
+    let oracle = Sep40OracleClient::new(env, feed);
     let decimals = match oracle.try_decimals() {
         Ok(Ok(d)) => d,
         _ => return Err(WaybillError::OracleUnavailable),
@@ -93,67 +162,151 @@ fn read_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, Way
     })
 }
 
-/// Reads one oracle price and applies the timestamp window (stale or more
-/// than `MAX_FUTURE_SKEW_SECS` in the future) and depeg guards.
+/// RedStone price for `symbol`, or `None` when the symbol has no second
+/// source or the adapter has no usable price. RedStone prices are 8-decimal
+/// `U256` values with millisecond timestamps.
+fn read_secondary(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Option<FxPrice> {
+    let feed = secondary_feed(env, symbol)?;
+    let data = match RedStoneAdapterClient::new(env, &cfg.secondary_oracle)
+        .try_read_price_data_for_feed(&feed)
+    {
+        Ok(Ok(d)) => d,
+        _ => return None,
+    };
+    let raw = i128::try_from(data.price.to_u128()?).ok()?;
+    let usd_e7 = normalize_price_e7(raw, REDSTONE_DECIMALS).ok()?;
+    Some(FxPrice {
+        symbol: symbol.clone(),
+        usd_e7,
+        raw_price: raw,
+        decimals: REDSTONE_DECIMALS,
+        timestamp: data.package_timestamp / 1_000,
+    })
+}
+
+fn secondary_is_fresh(env: &Env, cfg: &FxConfig, p: &FxPrice) -> bool {
+    check_price_timestamp(
+        env.ledger().timestamp(),
+        p.timestamp,
+        cfg.secondary_max_staleness_secs,
+    )
+    .is_ok()
+}
+
+/// `|secondary - primary|` in basis points of `primary`, floored and
+/// saturated at `u32::MAX`.
+fn deviation_bps(primary: i128, secondary: i128) -> Result<u32, WaybillError> {
+    let diff = if secondary >= primary {
+        checked_sub(secondary, primary)?
+    } else {
+        checked_sub(primary, secondary)?
+    };
+    let bps = checked_div(checked_mul(diff, BPS_DENOM)?, primary)?;
+    Ok(u32::try_from(bps).unwrap_or(u32::MAX))
+}
+
+/// Fails with `OracleDivergence` when a fresh RedStone price is further than
+/// `max_deviation_bps` from the (already fresh) Reflector price.
+fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<(), WaybillError> {
+    if let Some(secondary) = read_secondary(env, cfg, &primary.symbol) {
+        if secondary_is_fresh(env, cfg, &secondary)
+            && !within_slippage(primary.usd_e7, secondary.usd_e7, cfg.max_deviation_bps)?
+        {
+            return Err(WaybillError::OracleDivergence);
+        }
+    }
+    Ok(())
+}
+
+/// Reads one price and applies the timestamp window (stale or more than
+/// `MAX_FUTURE_SKEW_SECS` in the future), the depeg guard and the RedStone
+/// cross-check.
 fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, WaybillError> {
     let price = read_price(env, cfg, symbol)?;
     check_price_timestamp(
         env.ledger().timestamp(),
         price.timestamp,
-        cfg.max_staleness_secs,
+        staleness_for(cfg, symbol),
     )?;
     if is_pegged_symbol(symbol) && !is_peg_healthy(price.usd_e7, cfg.depeg_tolerance_bps)? {
         return Err(WaybillError::StablecoinDepegged);
     }
+    cross_check(env, cfg, &price)?;
     Ok(price)
 }
 
 #[contractimpl]
 impl FxGuard {
-    /// Stores the admin, the Reflector oracle address, the staleness window
-    /// and the stablecoin depeg tolerance.
+    /// Stores the admin, the three oracle addresses and the guard
+    /// parameters (all windows in seconds, at most 24 hours).
+    #[allow(clippy::too_many_arguments)]
     pub fn __constructor(
         env: Env,
         admin: Address,
-        reflector_oracle: Address,
+        crypto_oracle: Address,
+        fiat_oracle: Address,
+        secondary_oracle: Address,
         max_staleness_secs: u64,
+        fiat_max_staleness_secs: u64,
+        secondary_max_staleness_secs: u64,
         depeg_tolerance_bps: u32,
+        max_deviation_bps: u32,
     ) -> Result<(), WaybillError> {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(WaybillError::AlreadyInitialized);
         }
-        validate_params(max_staleness_secs, depeg_tolerance_bps)?;
-        env.storage().instance().set(
-            &DataKey::Config,
-            &FxConfig {
-                admin,
-                oracle: reflector_oracle,
-                max_staleness_secs,
-                depeg_tolerance_bps,
-            },
-        );
+        let cfg = FxConfig {
+            admin,
+            crypto_oracle,
+            fiat_oracle,
+            secondary_oracle,
+            max_staleness_secs,
+            fiat_max_staleness_secs,
+            secondary_max_staleness_secs,
+            depeg_tolerance_bps,
+            max_deviation_bps,
+        };
+        validate(&cfg)?;
+        env.storage().instance().set(&DataKey::Config, &cfg);
         Ok(())
     }
 
-    /// Admin-only update of the oracle and guard parameters.
+    /// Admin-only update of the oracles and guard parameters.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_config(
         env: Env,
-        reflector_oracle: Address,
+        crypto_oracle: Address,
+        fiat_oracle: Address,
+        secondary_oracle: Address,
         max_staleness_secs: u64,
+        fiat_max_staleness_secs: u64,
+        secondary_max_staleness_secs: u64,
         depeg_tolerance_bps: u32,
+        max_deviation_bps: u32,
     ) -> Result<FxConfig, WaybillError> {
-        let mut cfg = load_config(&env)?;
-        cfg.admin.require_auth();
-        validate_params(max_staleness_secs, depeg_tolerance_bps)?;
-        cfg.oracle = reflector_oracle;
-        cfg.max_staleness_secs = max_staleness_secs;
-        cfg.depeg_tolerance_bps = depeg_tolerance_bps;
+        let old = load_config(&env)?;
+        old.admin.require_auth();
+        let cfg = FxConfig {
+            admin: old.admin,
+            crypto_oracle,
+            fiat_oracle,
+            secondary_oracle,
+            max_staleness_secs,
+            fiat_max_staleness_secs,
+            secondary_max_staleness_secs,
+            depeg_tolerance_bps,
+            max_deviation_bps,
+        };
+        validate(&cfg)?;
         env.storage().instance().set(&DataKey::Config, &cfg);
         waybill_types::ttl::bump_instance(&env);
         FxConfigUpdated {
-            oracle: cfg.oracle.clone(),
+            crypto_oracle: cfg.crypto_oracle.clone(),
+            fiat_oracle: cfg.fiat_oracle.clone(),
+            secondary_oracle: cfg.secondary_oracle.clone(),
             max_staleness_secs,
             depeg_tolerance_bps,
+            max_deviation_bps,
         }
         .publish(&env);
         Ok(cfg)
@@ -163,10 +316,19 @@ impl FxGuard {
         load_config(&env)
     }
 
-    /// Guarded USD price (7 decimals) for a Reflector ticker.
+    /// Guarded USD price (7 decimals): Reflector fiat feed for fiat tickers,
+    /// Reflector crypto feed otherwise, RedStone cross-checked for XLM and
+    /// USDC.
     pub fn get_usd_price(env: Env, symbol: Symbol) -> Result<FxPrice, WaybillError> {
         let cfg = load_config(&env)?;
         guarded_price(&env, &cfg, &symbol)
+    }
+
+    /// RedStone price of `symbol` (7 decimals), or `None` when the adapter
+    /// has no price or the symbol has no second source. Unguarded.
+    pub fn get_secondary_price(env: Env, symbol: Symbol) -> Result<Option<FxPrice>, WaybillError> {
+        let cfg = load_config(&env)?;
+        Ok(read_secondary(&env, &cfg, &symbol))
     }
 
     /// Exact settlement amount (in 7-decimal token units) needed to settle
@@ -204,28 +366,66 @@ impl FxGuard {
         })
     }
 
-    /// Live XLM, USDC and EURC prices plus guard status in one read call.
-    /// Reports staleness and depeg as flags instead of failing.
+    /// Live Reflector XLM, USDC and fiat EUR prices, the RedStone XLM and
+    /// USDC cross-check and the guard status in one read call. Reports
+    /// staleness, depeg and divergence as flags instead of failing.
     pub fn health(env: Env) -> Result<FxHealth, WaybillError> {
         let cfg = load_config(&env)?;
         let xlm = read_price(&env, &cfg, &symbol_short!("XLM"))?;
         let usdc = read_price(&env, &cfg, &symbol_short!("USDC"))?;
-        let eurc = read_price(&env, &cfg, &symbol_short!("EURC"))?;
-        let oldest = xlm.timestamp.min(usdc.timestamp).min(eurc.timestamp);
-        let newest = xlm.timestamp.max(usdc.timestamp).max(eurc.timestamp);
+        let eur = read_price(&env, &cfg, &symbol_short!("EUR"))?;
         let now = env.ledger().timestamp();
+        let crypto_oldest = xlm.timestamp.min(usdc.timestamp);
+        let newest = xlm.timestamp.max(usdc.timestamp).max(eur.timestamp);
+        // A price dated too far in the future is as unusable as an old one.
+        let stale = is_stale(now, crypto_oldest, cfg.max_staleness_secs)
+            || is_stale(now, eur.timestamp, cfg.fiat_max_staleness_secs)
+            || is_future_skewed(now, newest);
+
+        let s_xlm = read_secondary(&env, &cfg, &symbol_short!("XLM"));
+        let s_usdc = read_secondary(&env, &cfg, &symbol_short!("USDC"));
+        let fresh = |p: &Option<FxPrice>| {
+            p.as_ref()
+                .is_some_and(|p| secondary_is_fresh(&env, &cfg, p))
+        };
+        let secondary_fresh = fresh(&s_xlm) && fresh(&s_usdc);
+        let dev = |primary: &FxPrice, s: &Option<FxPrice>| -> Result<u32, WaybillError> {
+            match s {
+                Some(p) => deviation_bps(primary.usd_e7, p.usd_e7),
+                None => Ok(0),
+            }
+        };
+        let xlm_dev = dev(&xlm, &s_xlm)?;
+        let usdc_dev = dev(&usdc, &s_usdc)?;
+        let diverged = (fresh(&s_xlm) && xlm_dev > cfg.max_deviation_bps)
+            || (fresh(&s_usdc) && usdc_dev > cfg.max_deviation_bps);
+        let secondary_timestamp = match (&s_xlm, &s_usdc) {
+            (Some(a), Some(b)) => a.timestamp.min(b.timestamp),
+            (Some(a), None) | (None, Some(a)) => a.timestamp,
+            (None, None) => 0,
+        };
         Ok(FxHealth {
             xlm_usd_e7: xlm.usd_e7,
             usdc_usd_e7: usdc.usd_e7,
-            eurc_usd_e7: eurc.usd_e7,
+            eur_usd_e7: eur.usd_e7,
             usdc_depeg_healthy: is_peg_healthy(usdc.usd_e7, cfg.depeg_tolerance_bps)?,
-            oldest_timestamp: oldest,
-            // A price dated too far in the future is as unusable as an old one.
-            stale: is_stale(now, oldest, cfg.max_staleness_secs) || is_future_skewed(now, newest),
+            oldest_timestamp: crypto_oldest.min(eur.timestamp),
+            fiat_timestamp: eur.timestamp,
+            stale,
             ledger_timestamp: now,
             ledger_sequence: env.ledger().sequence(),
             max_staleness_secs: cfg.max_staleness_secs,
+            fiat_max_staleness_secs: cfg.fiat_max_staleness_secs,
             depeg_tolerance_bps: cfg.depeg_tolerance_bps,
+            secondary_xlm_usd_e7: s_xlm.as_ref().map(|p| p.usd_e7).unwrap_or(0),
+            secondary_usdc_usd_e7: s_usdc.as_ref().map(|p| p.usd_e7).unwrap_or(0),
+            secondary_timestamp,
+            secondary_fresh,
+            secondary_max_staleness_secs: cfg.secondary_max_staleness_secs,
+            xlm_deviation_bps: xlm_dev,
+            usdc_deviation_bps: usdc_dev,
+            max_deviation_bps: cfg.max_deviation_bps,
+            diverged,
         })
     }
 }
