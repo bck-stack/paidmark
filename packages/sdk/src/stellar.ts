@@ -33,6 +33,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { bytesEqual, bytesToHex } from "./bytes.js";
 import { WaybillContractError, toError } from "./errors.js";
+import { retryWhenRpcBusy } from "./rpc-busy.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
 export const TESTNET = {
@@ -259,7 +260,7 @@ export class WaybillStellar {
   readonly readSource: string;
 
   constructor(opts: { rpcUrl?: string; networkPassphrase?: string; readSource?: string } = {}) {
-    this.server = new rpc.Server(opts.rpcUrl ?? TESTNET.rpcUrl);
+    this.server = retryWhenRpcBusy(new rpc.Server(opts.rpcUrl ?? TESTNET.rpcUrl));
     this.networkPassphrase = opts.networkPassphrase ?? TESTNET.networkPassphrase;
     this.readSource = opts.readSource ?? "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
   }
