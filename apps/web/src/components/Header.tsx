@@ -52,8 +52,8 @@ export function TelegramLink() {
       href={TELEGRAM_BOT_URL}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label="Telegram Bot @waybill_pay_bot (opens in a new tab)"
-      title="@waybill_pay_bot"
+      aria-label="Telegram Bot @paidmark_bot (opens in a new tab)"
+      title="@paidmark_bot"
       className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-white px-2.5 py-1 text-[12px] font-semibold text-ink-soft hover:border-cobalt hover:text-cobalt"
       data-testid="telegram-link"
     >

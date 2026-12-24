@@ -10,7 +10,7 @@
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/75beb90897a4e18ffefccdfc63409dede2d371302dbdff1ef113e8045a59d886) and [approves](https://stellar.expert/explorer/testnet/tx/f2e920f550a2cd79df97929920920b05ce02ab6927bca1235dfb4ab9685f4448).</em></p>
 
-**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1009) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/waybill_pay_bot) · [Technical reference](docs/TECHNICAL.md)
+**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1009) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try it in one minute
 
@@ -128,4 +128,3 @@ License: MIT.
 ## Development timeline
 
 All of Paidmark was built during the hackathon. The deployer account's [first Testnet transaction](https://stellar.expert/explorer/testnet/tx/7dd0fd63c153a886f5481ba3d6246b73e9a071c8b3be0f78081cb0654dab9460) is from 22 December 2026, 12:31 UTC. I worked locally that day and pushed the result as the first commit in the evening, which is why it is large; the commits after it show each later step.
-The project started under the name Waybill and was renamed on 24 December; the Telegram bot keeps its first username.

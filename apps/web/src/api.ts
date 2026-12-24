@@ -648,7 +648,7 @@ export interface WebhookEventsInfo {
 }
 
 /** Public Telegram bot (read-only, spends 0 XLM). */
-export const TELEGRAM_BOT_URL = "https://t.me/waybill_pay_bot";
+export const TELEGRAM_BOT_URL = "https://t.me/paidmark_bot";
 
 /** Offline refund exit page served by the API (`?download=1` saves it as a file). */
 export const RECOVERY_URL = "/recovery";

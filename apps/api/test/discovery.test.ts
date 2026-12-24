@@ -39,8 +39,8 @@ describe("agent and integrator discovery", () => {
     expect(t).not.toMatch(/localhost|127\.0\.0\.1|http:\/\//);
     for (const id of Object.values(health.contracts)) expect(t).toContain(id);
     for (const name of ["paidmark-fx-guard", "paidmark-account-factory", "paidmark-escrow", "paidmark-passkey-account"]) expect(t).toContain(name);
-    expect(t).toContain("@waybill_pay_bot");
-    expect(t).toContain("https://t.me/waybill_pay_bot");
+    expect(t).toContain("@paidmark_bot");
+    expect(t).toContain("https://t.me/paidmark_bot");
     expect(t).toContain("- Mini App: https://paidmark.onrender.com/?tg=1 (self-hosted bridge, 0 external scripts)");
     expect(t).toContain("checkout https://paidmark.onrender.com/?invoice=1003&tg=1");
     expect(t).toContain("- Callback buttons: cb:quote:<amount>:<EUR|USD>:<XLM|USDC|EURC>, cb:invoice:<id>, cb:stats, cb:proofs, cb:help");
@@ -81,8 +81,8 @@ describe("agent and integrator discovery", () => {
     expect(j.webhooks.eventTypes).toHaveLength(10);
     expect(j.webhooks.subscribe).toContain("webhookUrl");
     expect(j.telegram).toMatchObject({
-      handle: "@waybill_pay_bot",
-      url: "https://t.me/waybill_pay_bot",
+      handle: "@paidmark_bot",
+      url: "https://t.me/paidmark_bot",
       parseMode: "HTML",
       spendsXlm: 0,
       status: "https://paidmark.onrender.com/api/telegram/status",

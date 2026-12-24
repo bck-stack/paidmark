@@ -673,7 +673,7 @@ describe("POST /api/telegram/webhook", () => {
     const r = await fetch(`${bases.open}/api/telegram/status`, { headers: HTTPS });
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({
-      bot: "@waybill_pay_bot",
+      bot: "@paidmark_bot",
       readOnly: true,
       spendsXlm: 0,
       sendsReplies: false,

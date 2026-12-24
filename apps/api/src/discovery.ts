@@ -8,8 +8,8 @@ import type { WebhookHub } from "./webhooks.js";
  * `GET /.well-known/paidmark.json` (JSON). Both are built per request from the
  * live origin, the deployed contracts and the recorded proof transactions.
  */
-export const TELEGRAM_BOT_HANDLE = "@waybill_pay_bot";
-export const TELEGRAM_BOT_URL = "https://t.me/waybill_pay_bot";
+export const TELEGRAM_BOT_HANDLE = "@paidmark_bot";
+export const TELEGRAM_BOT_URL = "https://t.me/paidmark_bot";
 export const REPOSITORY_URL = "https://github.com/bck-stack/paidmark";
 
 export interface DiscoveryProof {
