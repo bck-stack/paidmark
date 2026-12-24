@@ -6,7 +6,7 @@
  * - contract instances of fx-guard, account-factory, escrow and the demo
  *   passkey accounts,
  * - persistent data: escrow invoices, receipts and tracked balances, factory
- *   account lookups of the demo passkeys.
+ *   account lookups of the demo passkeys, delivered file hashes.
  *
  * Contracts only bump their own entries by about 8 days when they are used
  * (see paidmark_types::ttl), so this script keeps the deployment alive between
@@ -120,11 +120,16 @@ function wantedEntries() {
   for (let id = 1001; id <= lastKnown + 40; id++) {
     list.push({ label: `escrow Invoice(${id})`, kind: "data", key: dataKey(c.escrow.contractId, variant("Invoice", scv.u64(id))) });
     list.push({ label: `escrow Receipts(${id})`, kind: "data", key: dataKey(c.escrow.contractId, variant("Receipts", scv.u64(id))) });
+    for (const m of [0, 1]) {
+      list.push({ label: `escrow MilestoneFile(${id}, ${m})`, kind: "data", key: dataKey(c.escrow.contractId, scv.vec([scv.symbol("MilestoneFile"), scv.u64(id), scv.u32(m)])) });
+    }
   }
   for (const [sym, token] of [
     ["XLM", d.references.nativeXlmSac],
     ["USDC", d.references.usdcSac],
+    ["EURC", d.references.eurcSac],
   ]) {
+    list.push({ label: `escrow HeldTotal(${sym} SAC)`, kind: "data", key: dataKey(c.escrow.contractId, variant("HeldTotal", scv.address(token))) });
     list.push({ label: `escrow Tracked(${sym} SAC)`, kind: "data", key: dataKey(c.escrow.contractId, variant("Tracked", scv.address(token))) });
   }
   return list;

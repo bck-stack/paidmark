@@ -520,12 +520,14 @@ describe("verified receipts, live stats and heartbeat", () => {
     }
   });
 
-  it("the savings calculator prices 2,500 EUR with live Reflector rates: Paidmark keeps more, nothing negative", async () => {
+  it("the savings calculator prices 2,500 EUR with live Reflector rates: Paidmark keeps what a wire costs, nothing negative", async () => {
     const { body: state } = await json("/api/state");
     const s = calculateRailSavings({ currency: "EUR", amount: "2500", eurUsdE7: state.fx.eur_usd_e7, usdcUsdE7: state.fx.usdc_usd_e7, xlmUsdE7: state.fx.xlm_usd_e7 });
     assert.equal(s.valid, true);
     assert.equal(s.rails.paidmark.totalCostUsd, 0);
-    assert.ok(s.keepMoreUsd > 100, `keeps only ${s.keepMoreUsd}`);
+    // $5 and 2.95% in the exchange rate, the bank quote named in the calculator.
+    const wire = 5 + 0.0295 * 2500 * (Number(state.fx.eur_usd_e7) / 1e7);
+    assert.ok(Math.abs(s.keepMoreUsd - wire) < 0.02, `keeps ${s.keepMoreUsd}, a wire costs ${wire}`);
     const quote = await json("/api/quote?currency=EUR&amount=2500&pay=XLM");
     const diff = BigInt(s.xlmPreviewStroops) - BigInt(quote.body.pay_amount_stroops);
     // Same prices give the same stroops; a Reflector tick between the two reads moves it slightly.

@@ -147,6 +147,8 @@ async function startServer() {
   let output = "";
   child.stdout.on("data", (d) => (output += d));
   child.stderr.on("data", (d) => (output += d));
+  // A server that stops by itself is a finding of its own: say so, with its last words.
+  child.on("exit", (code) => code !== null && console.error(`the API stopped with exit code ${code}:\n${output.slice(-3000)}`));
   for (let i = 0; i < 120; i++) {
     await new Promise((r) => setTimeout(r, 500));
     const url = /Paidmark API on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
