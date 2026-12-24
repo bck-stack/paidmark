@@ -531,6 +531,30 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
     expect([sent.path, sent.body]).toEqual(["/api/invoices/1040/reconcile", { payer: PAYER }]);
   });
 
+  it("closes the ways to pay when the named website does not list the seller", async () => {
+    const inv = draft();
+    window.history.replaceState(null, "", `/?invoice=${inv.id}&from=studio.example`);
+    let status = "mismatch";
+    const calls = mockFetch({
+      [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv, { liveQuote: quote(inv.pay_symbol) }),
+      "GET /api/quote\\?.*": () => quote(inv.pay_symbol),
+      "GET /api/seller-check\\?.*": () => ({ account: inv.creator, domain: "studio.example", status, reason: null }),
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={null} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    expect((await screen.findByTestId("seller-mismatch")).textContent).toContain("Do not pay");
+    expect(screen.queryByTestId("pay-options")).toBeNull();
+    expect(calls.find((c) => c.path.startsWith("/api/seller-check"))!.path).toContain(`account=${inv.creator}&domain=studio.example`);
+    status = "verified";
+    fireEvent.click(screen.getByTestId("seller-recheck"));
+    expect((await screen.findByTestId("seller-site")).textContent).toContain("studio.example confirms");
+    expect(screen.getByTestId("pay-options")).toBeTruthy();
+    window.history.replaceState(null, "", "/");
+  });
+
   it("says when only one price source answers", async () => {
     const inv = draft();
     const state = makeState([inv]);

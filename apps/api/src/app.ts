@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, StrKey, PaidmarkContractError, errorMessage, recoveryCspFromHtml, paidmarkButtonScript } from "@paidmark/sdk";
+import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
+import type { Autopay } from "./autopay.js";
+import type { SellerDomains } from "./seller.js";
 import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
 import type { DemoStudio } from "./demo-studio.js";
@@ -127,6 +129,20 @@ export const schemas = {
   reconcile: z.object({ payer: address.optional() }),
   boxPayer: z.object({ payer: address }),
   heldShare: z.object({ recipient: address }),
+  sellerCheck: z.object({
+    account: address,
+    domain: z
+      .string()
+      .max(300)
+      .transform((s, ctx) => {
+        const d = normalizeDomain(s);
+        if (!d) ctx.addIssue({ code: "custom", message: "must be a public domain name such as studio.example" });
+        return d;
+      })
+      .optional(),
+    fresh: z.literal("1").optional(),
+  }),
+  autopayPayer: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
   fundFromBox: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("demo-wallet"), tooMuch: z.boolean().optional() }),
     z.object({ mode: z.literal("already-sent"), payer: address }),
@@ -263,6 +279,10 @@ export interface AppOptions {
   delivery?: DeliveryEngine;
   /** The demo studio behind `webhookUrl: "demo-studio"`. */
   demoStudio?: DemoStudio;
+  /** Payments signed before the money is there; its routes exist only with it. */
+  autopay?: Autopay;
+  /** Reads which website vouches for a seller. */
+  sellers?: SellerDomains;
   /** Recorded Testnet proof transactions, listed by the discovery endpoints. */
   proofs?: DiscoveryProof[];
   /** Recorded showcase invoices (#1003, the USDC showcase), listed by the discovery endpoints. */
@@ -306,6 +326,8 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   };
   const delivery = opts.delivery;
   const studio = opts.demoStudio;
+  const autopay = opts.autopay;
+  const sellers = opts.sellers;
   const wantDelivery = (url: string | undefined): void => {
     if (url && !delivery) throw new HttpError(409, "this server does not send webhooks", "WebhooksOff");
   };
@@ -688,6 +710,26 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return mutate(() => service.fundFromBox(id, input), (r) => emit(depositFundedEvent(r)));
     }),
   );
+  // "Pay this invoice when my money arrives": signed once, before the money is there.
+  if (autopay) {
+    app.post(
+      "/api/invoices/:id/autopay/prepare",
+      writes,
+      wrap(async (req) => autopay.prepare(schemas.invoiceId.parse(req.params.id), schemas.autopayPayer.parse(req.body ?? {}).payer)),
+    );
+    app.post(
+      "/api/invoices/:id/autopay/submit",
+      writes,
+      wrap(async (req) => {
+        const b = schemas.submit.parse(req.body);
+        return mutate(() => autopay.submit(schemas.invoiceId.parse(req.params.id), b.requestId, b));
+      }),
+    );
+    app.get(
+      "/api/invoices/:id/autopay",
+      wrap(async (req) => (await autopay.status(schemas.invoiceId.parse(req.params.id), schemas.autopayPayer.parse(req.query).payer)) ?? { status: "none" }),
+    );
+  }
   app.post(
     "/api/invoices/:id/refund-box",
     writes,
@@ -934,6 +976,23 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     res.setHeader("Cache-Control", "public, max-age=300");
     res.type("text/plain; charset=utf-8").send(llmsTxt(discovery(req)));
   });
+  // SEP-1: this site vouches for the account that issues the demo invoices.
+  const relayer = () => service.health().channelPublicKey;
+  app.get("/.well-known/stellar.toml", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.type("text/plain; charset=utf-8").send(sellerToml([relayer()], TESTNET.networkPassphrase));
+  });
+  app.get(
+    "/api/seller-check",
+    wrap(async (req): Promise<SellerCheck> => {
+      const q = schemas.sellerCheck.parse(req.query);
+      const own = normalizeDomain(new URL(requestOrigin(req)).hostname);
+      const domain = q.domain ?? (q.account === relayer() ? own : null);
+      if (domain && domain === own) return { account: q.account, domain, status: q.account === relayer() ? "verified" : "mismatch", reason: null };
+      return sellers ? sellers.check(q.account, domain, q.fresh === "1") : { account: q.account, domain, status: domain ? "unreachable" : "none", reason: null };
+    }),
+  );
   app.get("/.well-known/paidmark.json", (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cache-Control", "public, max-age=300");

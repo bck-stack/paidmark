@@ -18,6 +18,8 @@ import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
 import { HeldShares } from "./components/HeldShares";
+import { SellerMismatch, SellerSiteLine, useSellerCheck } from "./components/SellerSite";
+import { namedSite } from "./sellerSite";
 import { ReturnDeposit } from "./components/ReturnDeposit";
 import { StudioServer } from "./components/StudioServer";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
@@ -113,6 +115,9 @@ export function ClientCheckout({
   useEffect(() => {
     document.title = `Pay invoice #${invoiceId} | Paidmark`;
   }, [invoiceId]);
+
+  const [named] = useState(() => namedSite());
+  const [sellerSite, recheckSeller] = useSellerCheck(inv?.creator ?? null, named);
 
   if (!inv || !detail) {
     return (
@@ -272,7 +277,7 @@ export function ClientCheckout({
     setBusy("account");
     setError(null);
     try {
-      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", true));
+      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", true, undefined, true));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -321,7 +326,7 @@ export function ClientCheckout({
           <div className="flex items-center gap-3">
             {isDraft && (
               <div className="shrink-0 rounded-lg border border-line p-1.5 max-sm:hidden" data-testid="checkout-phone-qr">
-                <Qr value={payLink(inv.id)} size={112} label={`QR code of the payment page of invoice #${inv.id}`} />
+                <Qr value={payLink(inv.id, inv.creator, named)} size={112} label={`QR code of the payment page of invoice #${inv.id}`} />
               </div>
             )}
             <div className="min-w-0 text-[12px] text-ink-soft">
@@ -402,6 +407,7 @@ export function ClientCheckout({
                 {state && <Badge tone={seller.kind === "relayer" ? "muted" : "cobalt"}>{seller.label}</Badge>}
                 <AddressLink address={inv.creator} head={5} tail={4} />
               </p>
+              <SellerSiteLine check={sellerSite} onRetry={recheckSeller} />
             </div>
             <span data-testid="checkout-status">
               <Badge tone={STATUS_TONE[inv.status] ?? "muted"}>{STATUS_LABEL[inv.status] ?? inv.status}</Badge>
@@ -431,7 +437,9 @@ export function ClientCheckout({
         </div>
 
         <section className="space-y-3 border-b border-line px-6 py-5" data-testid="checkout-actions">
-          {isDraft && (
+          {isDraft && sellerSite?.status === "mismatch" && <SellerMismatch check={sellerSite} onRetry={recheckSeller} />}
+          {isDraft && named && !sellerSite && <p className="text-[13px] text-ink-faint">Asking {named} whether this invoice is its own...</p>}
+          {isDraft && sellerSite?.status !== "mismatch" && (!named || sellerSite) && (
             <div className="space-y-3" data-testid="pay-options">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">How do you want to pay?</p>
@@ -492,7 +500,7 @@ export function ClientCheckout({
                   {inv.pay_symbol === "USDC" ? (
                     <>
                       {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
-                      <AnchorCard wallet={wallet} payStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
+                      <AnchorCard wallet={wallet} pay={{ invoiceId: Number(inv.id), dueStroops: withMargin, onPaid: load }} onOpenAccount={onOpenAccount} />
                       <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
                     </>
                   ) : (
@@ -560,7 +568,7 @@ export function ClientCheckout({
               onReload={load}
             />
           )}
-          {arrived && canWalletPay && (
+          {arrived && canWalletPay && sellerSite?.status !== "mismatch" && (
             <div className="rounded-lg border border-forest/30 bg-forest-wash p-3 text-[13px]" data-testid="arrived-pay">
               <p className="font-semibold text-forest">Your USDC is here. One tap pays the invoice.</p>
               <Button className="mt-2" variant="forest" onClick={payWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="arrived-pay-button">
@@ -708,7 +716,7 @@ export function ClientCheckout({
         </section>
       </article>
       <p className="mt-4 text-center text-[12px] text-ink-faint">
-        Share this page: <span className="mono break-anywhere">{payLink(inv.id)}</span>
+        Share this page: <span className="mono break-anywhere">{payLink(inv.id, inv.creator, named)}</span>
       </p>
       {(settled || inv.status === "Completed") && <PrintableReceipt receipt={receipt} names={names} />}
     </Shell>

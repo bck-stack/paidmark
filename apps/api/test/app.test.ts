@@ -587,6 +587,19 @@ describe("deposit box endpoints", () => {
   });
 });
 
+describe("seller check endpoint", () => {
+  it("vouches for the demo relayer itself, and refuses names that are not public", async () => {
+    const get = (q: string) => fetch(`${base}/api/seller-check?${q}`, { headers: { "x-forwarded-host": "paidmark.example.com" } });
+    expect(await (await get(`account=${G}`)).json()).toMatchObject({ domain: "paidmark.example.com", status: "verified" });
+    expect(await (await get(`account=${C}&domain=paidmark.example.com`)).json()).toMatchObject({ status: "mismatch" });
+    expect(await (await get(`account=${C}`)).json()).toMatchObject({ domain: null, status: "none" });
+    expect((await get(`account=${C}&domain=localhost`)).status).toBe(400);
+    const toml = await fetch(`${base}/.well-known/stellar.toml`);
+    expect(toml.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await toml.text()).toContain(`ACCOUNTS = ["${G}"]`);
+  });
+});
+
 describe("a share that waits for its recipient", () => {
   it("POST claim-held-share forwards the recipient", async () => {
     const sent = await post("/api/invoices/1007/claim-held-share", { recipient: G });

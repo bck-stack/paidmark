@@ -15,6 +15,7 @@ export * from "./fingerprint.js";
 export * from "./errors.js";
 export * from "./cctp.js";
 export * from "./anchor.js";
+export * from "./seller-domain.js";
 export * from "./embed.js";
 export type * from "./deployment.js";
 export type * from "./audit.js";

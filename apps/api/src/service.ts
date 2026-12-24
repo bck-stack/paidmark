@@ -6,6 +6,7 @@
  * `FeeBumpTransaction` whose fee source is the sponsor. Passkey accounts
  * therefore never hold XLM for fees.
  */
+import type { AutopayDraft, AutopayOrder } from "./autopay.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { readInvoiceEvents } from "./ledger-events.js";
@@ -58,6 +59,7 @@ import {
   fromE7,
   nativeBalanceStroops,
   hexToBytes,
+  normalizeDomain,
   importSoftwarePasskey,
   parseInvoiceAddress,
   scv,
@@ -143,6 +145,8 @@ const MAX_SESSION_RUNS = 50;
 /** About 7 days of 5-second ledgers. */
 const TTL_WARN_LEDGERS = 120_960;
 const PENDING_TTL_MS = 5 * 60_000;
+/** How long a payment signed before the money is there stays valid: one day. */
+const AUTOPAY_LEDGERS = 17_280;
 const PASSKEY_FUND_XLM = "300";
 const MIN_SPONSOR_XLM = 50;
 /** `fund-demo` tops the demo payer up when it holds less than the quote plus this buffer. */
@@ -700,6 +704,15 @@ export class LiveService implements ApiService {
       recoveryGuardian,
       relayerChannel: this.channel.publicKey(),
     };
+  }
+
+  /** `home_domain` a classic account set on the ledger; null without one, or when it names no public host. */
+  async homeDomain(account: string): Promise<string | null> {
+    const res = await fetch(`${this.d.horizonUrl}/accounts/${account}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new HttpError(502, `Horizon answered HTTP ${res.status}`, "HorizonUnavailable");
+    const domain = ((await res.json()) as { home_domain?: string }).home_domain;
+    return domain ? normalizeDomain(domain) : null;
   }
 
   health(): HealthInfo {
@@ -1742,6 +1755,42 @@ export class LiveService implements ApiService {
         console.warn(`[api] deposit box of invoice #${w.id} could not be checked: ${errorMessage(e)}`);
       }
     }
+  }
+
+  /** One transfer from `payer` to this invoice's deposit box, to be signed before the money is there. */
+  async autopayDraft(id: number, payer: string): Promise<AutopayDraft> {
+    const inv = await this.readInvoice(id);
+    if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
+    const box = await this.depositBox(id, payer);
+    if (box.dueStroops === null) throw new HttpError(409, `invoice ${id} has expired`, "InvoiceExpired");
+    // 1% more than today's amount, so a small rate move cannot leave it short; the rest comes back.
+    const amount = inv.pay_symbol === "EURC" ? BigInt(box.dueStroops) : (BigInt(box.dueStroops) * 101n + 99n) / 100n;
+    const t = await this.chain.prepareTransfer({ tokenId: inv.pay_token, from: payer, to: box.address, amount, validForLedgers: AUTOPAY_LEDGERS });
+    return { amountStroops: amount.toString(), entryXdr: t.entryXdr, payloadHex: bytesToHex(t.payload), validUntilLedger: t.validUntil };
+  }
+
+  autopaySign(draft: AutopayDraft, sig: WebAuthnSigDataJson): Promise<string> {
+    return this.chain.signTransfer(draft.entryXdr, draft.validUntilLedger, hexToBytes(draft.payloadHex), sigDataFromJson(sig));
+  }
+
+  async autopayCheck(order: AutopayOrder): Promise<{ balance: bigint; inBox: bigint; ledger: number; payable: boolean }> {
+    const inv = await this.readInvoice(order.invoiceId);
+    const [box, balance, latest] = await Promise.all([
+      this.depositBox(order.invoiceId, order.payer).catch((e: unknown) => {
+        // Another account became the payer in the meantime.
+        if (e instanceof HttpError && e.code === "Unauthorized") return null;
+        throw e;
+      }),
+      this.chain.tokenBalance(inv.pay_token, order.payer),
+      this.chain.latestLedger(),
+    ]);
+    return { balance, inBox: BigInt(box?.balanceStroops ?? 0), ledger: latest.sequence, payable: box?.dueStroops != null };
+  }
+
+  async autopayTransfer(order: AutopayOrder): Promise<string> {
+    const [inv, box] = await Promise.all([this.readInvoice(order.invoiceId), this.depositBox(order.invoiceId, order.payer)]);
+    const p = { tokenId: inv.pay_token, from: order.payer, to: box.address, amount: BigInt(order.amountStroops), source: this.channel, feeBump: this.sponsor };
+    return (await this.lock.run(() => this.chain.submitTransfer(p, order.entryXdr))).hash;
   }
 
   /** Returns a deposit box's money to its payer once it cannot fund the invoice any more. */

@@ -1,15 +1,16 @@
 /**
- * Cross-border rail cost comparison for one invoice: an international bank
- * wire (SWIFT), a cross-border card or payment processor, and Paidmark on
- * Stellar. Wire and card figures are typical published retail benchmarks,
- * not quotes from any specific bank or processor. Browser safe.
+ * What one invoice costs on each rail: an international bank wire, a
+ * cross-border card, Wise, SEPA Instant (euro to euro) and Paidmark on
+ * Stellar. The wire and Wise figures are the quotes for 2,500 USD to EUR in
+ * Wise's public comparison data on 24 December 2026; the card figure is
+ * published card pricing. Browser safe.
  *
  * All money math runs in 7-decimal fixed point (`bigint`), like the
  * contracts, so results are never NaN and never negative.
  */
 import { BPS, E7, computePayAmount, toE7, type InvoiceCurrency } from "./fx.js";
 
-export type RailId = "wire" | "card" | "paidmark";
+export type RailId = "wire" | "card" | "wise" | "sepa" | "paidmark";
 
 export interface RailBenchmark {
   id: RailId;
@@ -30,12 +31,12 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
   wire: {
     id: "wire",
     name: "International Bank Wire (SWIFT)",
-    settlement: "3 to 5 business days",
-    fixedFeeUsd: "35",
+    settlement: "1 to 5 business days",
+    fixedFeeUsd: "5",
     feeBps: 0,
-    fxMarkupBps: 350,
+    fxMarkupBps: 295,
     payerGasUsd: "0",
-    note: "$35 outgoing wire fee + 3.5% bank FX spread (typical published retail wire benchmarks)",
+    note: "$5 fee + 2.95% in the exchange rate (Chase, 2,500 USD to EUR, 24 December 2026)",
   },
   card: {
     id: "card",
@@ -46,6 +47,26 @@ export const RAIL_BENCHMARKS: Record<RailId, RailBenchmark> = {
     fxMarkupBps: 150,
     payerGasUsd: "0",
     note: "2.9% + $0.30 processing + 1.5% cross-border FX markup (typical published card pricing)",
+  },
+  wise: {
+    id: "wise",
+    name: "Wise",
+    settlement: "seconds to 2 days",
+    fixedFeeUsd: "0",
+    feeBps: 57,
+    fxMarkupBps: 0,
+    payerGasUsd: "0",
+    note: "0.57% at the mid-market rate (Wise, 2,500 USD to EUR, 24 December 2026)",
+  },
+  sepa: {
+    id: "sepa",
+    name: "SEPA Instant",
+    settlement: "10 seconds",
+    fixedFeeUsd: "0",
+    feeBps: 0,
+    fxMarkupBps: 0,
+    payerGasUsd: "0",
+    note: "Euro account to euro account. By EU law it may not cost more than an ordinary euro transfer, which many banks give free",
   },
   paidmark: {
     id: "paidmark",
@@ -193,7 +214,13 @@ export function calculateRailSavings(input: RailSavingsInput): RailSavings {
   const wire = rail(RAIL_BENCHMARKS.wire, grossE7, unit);
   const card = rail(RAIL_BENCHMARKS.card, grossE7, unit);
   const paidmark = rail(RAIL_BENCHMARKS.paidmark, grossE7, unit);
-  const rails = { wire: strip(wire), card: strip(card), paidmark: strip(paidmark) };
+  const rails = {
+    wire: strip(wire),
+    card: strip(card),
+    wise: strip(rail(RAIL_BENCHMARKS.wise, grossE7, unit)),
+    sepa: strip(rail(RAIL_BENCHMARKS.sepa, grossE7, unit)),
+    paidmark: strip(paidmark),
+  };
   const keepMoreVsWireUsd = cents(paidmark.netE7 - wire.netE7);
   const keepMoreVsCardUsd = cents(paidmark.netE7 - card.netE7);
   const cheapestAlternative = card.netE7 >= wire.netE7 ? "card" : "wire";

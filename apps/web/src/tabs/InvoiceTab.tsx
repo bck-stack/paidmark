@@ -9,6 +9,7 @@ import { useMode } from "../mode";
 import { payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, usd } from "../format";
+import { SellerSiteSetup } from "../components/SellerSite";
 import { payLink } from "../receipts";
 import { PayrollBatch } from "./PayrollBatch";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -433,6 +434,7 @@ function SingleInvoice({
                   ? "Your passkey account becomes the invoice's seller on-chain, so only your passkey can cancel it. The quick demo option issues it from Paidmark's demo relayer instead and gives you a cancel code."
                   : `create_invoice(creator = ${wallet.meta.accountAddress.slice(0, 6)}...${wallet.meta.accountAddress.slice(-4)}): creator.require_auth() runs your account's WebAuthn __check_auth, fee-bumped by the sponsor. The relayer option uses the API channel as creator and returns an HMAC cancelCode.`}
               </p>
+              <SellerSiteSetup account={wallet.meta.accountAddress} />
             </div>
           ) : (
             <div className="space-y-2">
@@ -485,7 +487,7 @@ function SingleInvoice({
             <div className="p-5" data-testid="checkout-card">
               <div className="flex flex-wrap gap-5">
                 <div className="rounded-lg border border-line p-2">
-                  <Qr value={payLink(created.invoiceId)} size={148} label={`QR code of the payment page of invoice #${created.invoiceId}`} />
+                  <Qr value={payLink(created.invoiceId, created.creator)} size={148} label={`QR code of the payment page of invoice #${created.invoiceId}`} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="mb-3 text-[13px] text-ink-soft">Your client scans this code or opens the pay link. That page offers every way to pay.</p>
@@ -550,7 +552,7 @@ function SingleInvoice({
                 <Button variant="secondary" onClick={() => openInvoice(created.invoiceId)}>
                   Open in escrow
                 </Button>
-                <PayLinkButtons invoiceId={created.invoiceId} link={payLink(created.invoiceId)} />
+                <PayLinkButtons invoiceId={created.invoiceId} link={payLink(created.invoiceId, created.creator)} />
               </div>
               {funded && (
                 <div className="mt-4 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="funded-result">

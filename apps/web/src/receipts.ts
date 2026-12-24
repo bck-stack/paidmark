@@ -1,5 +1,6 @@
 import { bookkeepingCsv, invoicePayLink, invoiceReceiptLink, type BookkeepingEntry, type InvoiceReceipt } from "@paidmark/sdk/browser";
 import type { InvoiceDetail } from "./api";
+import { sellerSiteOf } from "./sellerSite";
 
 /** Saves `body` as a file through a temporary object URL. */
 export function download(name: string, mime: string, body: string): void {
@@ -11,9 +12,9 @@ export function download(name: string, mime: string, body: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Shareable client checkout link on this origin. */
-export function payLink(invoiceId: number | string): string {
-  return invoicePayLink(window.location.origin, invoiceId);
+/** Shareable client checkout link on this origin; it names the website its creator has confirmed. */
+export function payLink(invoiceId: number | string, creator?: string | null, named?: string | null): string {
+  return invoicePayLink(window.location.origin, invoiceId, named ?? sellerSiteOf(creator));
 }
 
 /** Shareable frozen receipt link (`/?receipt=<id>`) on this origin. */

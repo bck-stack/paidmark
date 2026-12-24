@@ -2,11 +2,13 @@ import { readFileSync } from "node:fs";
 import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { errorMessage, type Deployment } from "@paidmark/sdk";
+import { Autopay } from "./autopay.js";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
-import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, scopedStore } from "./delivery.js";
+import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, readPublicText, scopedStore } from "./delivery.js";
 import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
+import { SellerDomains } from "./seller.js";
 import { LiveService } from "./service.js";
 import { TelegramBot, telegramConfigFromEnv, type TelegramOptions } from "./telegram.js";
 import { HttpError } from "./types.js";
@@ -103,7 +105,25 @@ async function main(): Promise<void> {
   void delivery.tick();
   setInterval(() => void delivery.tick(), 15_000);
 
+  const autopay = new Autopay(service, invoices, (r) => {
+    stateCache.invalidate();
+    void webhooks.hub.emit(depositFundedEvent(r));
+    console.log(`[api] invoice #${r.invoiceId} paid by a transfer signed before the money arrived (${r.txHash})`);
+  });
+  try {
+    await autopay.load();
+  } catch (e) {
+    console.warn(`[api] automatic payments of earlier runs could not be loaded: ${errorMessage(e)}`);
+  }
+
+  const sellers = new SellerDomains(
+    (domain) => readPublicText(`https://${domain}/.well-known/stellar.toml`),
+    (account) => service.homeDomain(account),
+  );
+
   const app = createApp(service, {
+    autopay,
+    sellers,
     webDist: process.env.PAIDMARK_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
     recoveryHtml: process.env.PAIDMARK_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "paidmark-refund-exit.html"),
     telegram: telegramOptions,
@@ -130,6 +150,7 @@ async function main(): Promise<void> {
         void webhooks.hub.emit(depositFundedEvent(r));
         console.log(`[api] deposit box of invoice #${r.invoiceId} locked into escrow (${r.txHash})`);
       })
+      .then(() => autopay.sweep())
       .catch((e: unknown) => console.warn(`[api] deposit box sweep failed: ${errorMessage(e)}`))
       .finally(() => (sweeping = false));
   }, 20_000);

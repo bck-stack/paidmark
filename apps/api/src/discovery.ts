@@ -83,6 +83,10 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/:id/milestones/submit", description: "Submit a signed deliver or dispute" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/claim", description: "Permissionless claim_milestone_after_review once the review window passed without a dispute" },
   { method: "POST", path: "/api/invoices/:id/refund-unallocated", description: "Arbiter-signed refund_unallocated_deposit of a verified W... transfer that no invoice holds (unreconcilable or overpaid), back to its sender; single-use tx_ref, never touches a funded invoice" },
+  { method: "GET", path: "/api/seller-check?account=G...|C...&domain=studio.example", description: "Whether the website lists the account in its stellar.toml (SEP-1 ACCOUNTS): verified, mismatch, unreachable or none. Without a domain, the account's own home_domain is used" },
+  { method: "POST", path: "/api/invoices/:id/autopay/prepare", description: "One transfer of a fixed amount from a C... passkey account to this invoice's deposit address, to be signed before the money is there" },
+  { method: "POST", path: "/api/invoices/:id/autopay/submit", description: "Store the signed transfer; it is sent and the invoice is funded when the account holds the amount (valid for one day)" },
+  { method: "GET", path: "/api/invoices/:id/autopay?payer=C...", description: "State of that order: waiting, paid, failed, expired or closed" },
   { method: "POST", path: "/api/invoices/:id/claim-held-share", description: "Permissionless claim_held_share: pays a split recipient the share it could not receive at release (for example a missing trustline)" },
   { method: "GET", path: "/api/anchor/info", description: "SDF Test Anchor (testanchor.stellar.org): live stellar.toml SEP-45 endpoint and SEP-24 USDC limits" },
   { method: "POST", path: "/api/anchor/sep45/challenge", description: "SEP-45 challenge for a C... passkey account: validated entries and the 32-byte payload its passkey signs" },
@@ -106,6 +110,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "GET", path: "/api/telegram/status", description: "Telegram bot status: Mini App and callback query support, menu button URL and deep links" },
   { method: "GET", path: "/recovery", description: "Offline refund exit HTML (0 CDNs, default-src 'none')" },
   { method: "GET", path: "/llms.txt", description: "This guide as plain text" },
+  { method: "GET", path: "/.well-known/stellar.toml", description: "SEP-1 file that vouches for the demo relayer account" },
   { method: "GET", path: "/.well-known/paidmark.json", description: "This guide as JSON" },
 ];
 

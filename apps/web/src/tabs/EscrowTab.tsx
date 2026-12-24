@@ -595,7 +595,7 @@ export function EscrowTab({
               <Button variant="secondary" onClick={() => window.print()} testId="print-receipt">
                 Print Receipt
               </Button>
-              <PayLinkButtons invoiceId={inv.id} link={payLink(inv.id)} />
+              <PayLinkButtons invoiceId={inv.id} link={payLink(inv.id, inv.creator)} />
               {RECEIPT_STATUSES.has(inv.status) && <ShareReceiptButtons invoiceId={inv.id} link={receiptLink(inv.id)} />}
               <RecoveryDownload />
               <Button variant="ghost" onClick={simulateRefund} busy={busy === "refund"}>

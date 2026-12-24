@@ -119,10 +119,10 @@ export function invoiceReceiptLink(origin: string, invoiceId: number | string): 
 }
 
 /** Shareable client checkout link for an invoice. */
-export function invoicePayLink(origin: string, invoiceId: number | string): string {
+export function invoicePayLink(origin: string, invoiceId: number | string, sellerDomain?: string | null): string {
   const id = String(invoiceId);
   if (!/^\d+$/.test(id)) throw new Error("invoice id must be a positive integer");
-  return `${origin.replace(/\/+$/, "")}/?invoice=${id}`;
+  return `${origin.replace(/\/+$/, "")}/?invoice=${id}${sellerDomain ? `&from=${encodeURIComponent(sellerDomain)}` : ""}`;
 }
 
 /** Parses `?invoice=<id>` (or `?receipt=<id>` with `key`) from a URL search string; null when absent or invalid. */

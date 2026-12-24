@@ -10,6 +10,7 @@ import type {
   MilestoneReceiptJson,
   PaySymbol,
   ReflectorSnapshot,
+  SellerCheck,
   Sep24Transaction,
   WebAuthnSigDataJson,
 } from "@paidmark/sdk/browser";
@@ -94,6 +95,15 @@ export interface InvoiceDetail {
   milestoneReview?: MilestoneReview[] | null;
   /** Shares the escrow keeps because their recipients could not be paid. */
   heldShares?: HeldShare[];
+}
+
+/** A payment signed before the money is there; `none` when this account signed none. */
+export interface AutopayState {
+  status: "none" | "waiting" | "paid" | "failed" | "expired" | "closed";
+  amountStroops?: string;
+  balanceStroops?: string | null;
+  txHash?: string | null;
+  error?: string | null;
 }
 
 export interface HeldShare {
@@ -573,6 +583,12 @@ export const api = {
   fundFromBox: (id: number, input: FundFromBoxInput) => call<LockedDeposit>("POST", `/api/invoices/${id}/fund-from-box`, input),
   refundBox: (id: number, payer: string) =>
     call<{ refundedStroops: string; paySymbol: string; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/refund-box`, { payer }),
+  sellerCheck: (account: string, domain: string | null, fresh = false) =>
+    call<SellerCheck>("GET", `/api/seller-check?${new URLSearchParams({ account, ...(domain ? { domain } : {}), ...(fresh ? { fresh: "1" } : {}) })}`),
+  autopayPrepare: (id: number, payer: string) =>
+    call<{ requestId: string; challengeHex32: string; amountStroops: string; validUntilLedger: number }>("POST", `/api/invoices/${id}/autopay/prepare`, { payer }),
+  autopaySubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) => call<AutopayState>("POST", `/api/invoices/${id}/autopay/submit`, body),
+  autopay: (id: number, payer: string) => call<AutopayState>("GET", `/api/invoices/${id}/autopay?payer=${encodeURIComponent(payer)}`),
   claimHeldShare: (id: number, recipient: string) => call<{ paidStroops: string; txHash: string }>("POST", `/api/invoices/${id}/claim-held-share`, { recipient }),
   reconcile: (id: number, payer: string) => call<LockedDeposit>("POST", `/api/invoices/${id}/reconcile`, { payer }),
   /** Arbiter refund of a verified W... deposit that no invoice holds, back to its sender. */

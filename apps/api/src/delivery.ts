@@ -153,6 +153,49 @@ export type Send = (url: string, headers: Record<string, string>, body: string) 
 
 type Lookup = (host: string, opts: { all: true }, cb: (err: Error | null, addrs: LookupAddress[]) => void) => void;
 
+/** Name lookup of one connection that refuses private, local and reserved addresses. */
+const publicLookup =
+  (resolve: Lookup): LookupFunction =>
+  (host, opts, cb) =>
+    resolve(host, { all: true }, (err, addrs) => {
+      if (err) return cb(err, []);
+      if (addrs.length === 0 || !addrs.every((a) => isPublicAddress(a.address))) return cb(new Error("the host is not a public address"), []);
+      if (opts.all) cb(null, addrs);
+      else cb(null, addrs[0]!.address, addrs[0]!.family);
+    });
+
+const TEXT_MAX_BYTES = 100_000;
+const TEXT_TIMEOUT_MS = 6_000;
+
+/** The site exists and has no such file, or does not exist at all: trying again changes nothing. */
+export class NoSuchFile extends Error {}
+
+/** GETs a small public https text file without following redirects; throws a readable reason otherwise. */
+export function readPublicText(url: string, resolve: Lookup = dnsLookup as Lookup): Promise<string> {
+  return new Promise((done, fail) => {
+    const req = httpsRequest(url, { headers: { accept: "text/plain, */*" }, timeout: TEXT_TIMEOUT_MS, lookup: publicLookup(resolve) }, (res) => {
+      if (res.statusCode !== 200) {
+        res.destroy();
+        const code = res.statusCode ?? 0;
+        return fail(new (code >= 500 || code === 429 ? Error : NoSuchFile)(`the site answered HTTP ${code}`));
+      }
+      const parts: Buffer[] = [];
+      let size = 0;
+      res.on("data", (b: Buffer) => {
+        size += b.length;
+        if (size > TEXT_MAX_BYTES) return req.destroy(new Error("the file is larger than 100 KB"));
+        parts.push(b);
+      });
+      res.on("end", () => done(Buffer.concat(parts).toString("utf8")));
+      res.on("error", fail);
+    });
+    const giveUp = setTimeout(() => req.destroy(new Error("the site did not answer in time")), TEXT_TIMEOUT_MS);
+    req.on("close", () => clearTimeout(giveUp));
+    req.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "ENOTFOUND" ? new NoSuchFile("the site does not exist") : new Error(e.message || e.code || "connection failed")));
+    req.end();
+  });
+}
+
 /**
  * POSTs `body` without following redirects. `https` goes to public addresses
  * only: the check sits in the connection's own name lookup, so a name that
@@ -171,15 +214,7 @@ export function makeSender(resolve: Lookup = dnsLookup as Lookup): Send {
           timeout: SEND_TIMEOUT_MS,
           ...(local
             ? {}
-            : {
-                lookup: ((host, opts, cb) =>
-                  resolve(host, { all: true }, (err, addrs) => {
-                    if (err) return cb(err, []);
-                    if (addrs.length === 0 || !addrs.every((a) => isPublicAddress(a.address))) return cb(new Error("the host is not a public address"), []);
-                    if (opts.all) cb(null, addrs);
-                    else cb(null, addrs[0]!.address, addrs[0]!.family);
-                  })) satisfies LookupFunction,
-              }),
+            : { lookup: publicLookup(resolve) }),
         },
         (res) => {
           res.destroy();

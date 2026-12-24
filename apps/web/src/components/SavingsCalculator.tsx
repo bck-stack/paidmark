@@ -11,7 +11,7 @@ const local = (n: number, currency: string): string =>
   `${currency === "EUR" ? "EUR " : "$"}${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**
- * Cross-border fee and FX savings calculator: bank wire vs card vs Paidmark,
+ * Cross-border fee and FX savings calculator: bank wire, card, Wise and SEPA Instant next to Paidmark,
  * valued at the live Reflector rates from `/api/state`.
  */
 export function SavingsCalculator({ state }: { state: AppState | null }) {
@@ -112,6 +112,25 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
                 }
               />
             </div>
+            <div className="rounded-lg border border-line bg-paper px-4 py-3 text-[13px]" data-testid="savings-cheap-rails">
+              <p className="font-semibold">Already cheap for a plain transfer</p>
+              <ul className="mt-1.5 space-y-1 text-ink-soft">
+                {currency === "EUR" && (
+                  <li>
+                    <span className="font-semibold text-ink">SEPA Instant: {money(s.rails.sepa.totalCostUsd)}</span>, {s.rails.sepa.settlement}. {RAIL_BENCHMARKS.sepa.note}.
+                  </li>
+                )}
+                <li>
+                  <span className="font-semibold text-ink">Wise: {money(s.rails.wise.totalCostUsd)}</span>, {s.rails.wise.settlement}. {RAIL_BENCHMARKS.wise.note}.
+                </li>
+              </ul>
+              <p className="mt-2 text-ink-soft">
+                {currency === "EUR"
+                  ? "If you both have euro bank accounts and trust each other, use SEPA Instant. "
+                  : "If you trust each other and want the money in a bank, Wise costs about the same as cashing out here. "}
+                Paidmark is for the invoice where you do not: the money is locked before the work starts, paid out as each part is approved, and both sides hold the proof.
+              </p>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-forest/30 bg-forest-wash px-4 py-3" data-testid="savings-callout">
               <p className="text-[15px] font-bold text-forest">
                 You keep {money(Math.max(0, s.keepMoreUsd - s.rampFeeUsd.max))} more
@@ -124,7 +143,7 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
           </>
         )}
         <p className="text-[11px] text-ink-faint" data-testid="savings-disclaimer">
-          Wire and card costs are typical published retail benchmarks, not a quote from any specific bank or processor. Paidmark values the invoice at the
+          The wire and Wise figures come from Wise's public price comparison for 2,500 USD to EUR on 24 December 2026, the card figure from published card pricing; other amounts and routes differ. Paidmark values the invoice at the
           live Reflector mid-market rate: 0% protocol FX markup (excludes third-party fiat on/off-ramp fees). The payer's network fee is paid by the
           Paidmark sponsor through a FeeBumpTransaction.
         </p>

@@ -238,6 +238,16 @@ export interface PendingInvocation {
   createdAt: number;
 }
 
+/** A transfer to sign now and submit when the holder has the money. */
+export interface PreparedTransfer {
+  entryXdr: string;
+  /** What the holder's passkey signs. */
+  payload: Uint8Array;
+  validUntil: number;
+}
+
+const transferArgs = (p: { from: string; to: string; amount: bigint }): xdr.ScVal[] => [scv.address(p.from), scv.address(p.to), scv.i128(p.amount)];
+
 /** The answer to a `PendingInvocation`: a passkey assertion, or the signature of a classic `G...` account. */
 export type ExternalSignature = WebAuthnSigData | { ed25519Signature: Uint8Array };
 
@@ -519,6 +529,68 @@ export class PaidmarkStellar {
     // Auth signatures bind the nonce and expiry, not the tx sequence, so a
     // fresh sequence keeps the relayer usable between prepare and submit.
     return this.finalize(pending.opts, this.sequenceOf(pending.opts.source.publicKey()), entries, signedCount, wallet ? 0 : 1, pending.recordingCpuInstructions, null);
+  }
+
+  /**
+   * A token transfer its holder can sign before the money is there. A
+   * simulation would fail on the missing balance, so the authorization entry is
+   * built here: this token, `from`, `to` and `amount`, nothing else.
+   */
+  async prepareTransfer(p: { tokenId: string; from: string; to: string; amount: bigint; validForLedgers: number }): Promise<PreparedTransfer> {
+    const validUntil = (await this.latestLedger()).sequence + p.validForLedgers;
+    const nonce = new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigInt64(0);
+    const entry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: new Address(p.from).toScAddress(),
+          nonce,
+          signatureExpirationLedger: validUntil,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: new Address(p.tokenId).toScAddress(),
+            functionName: "transfer",
+            args: transferArgs(p),
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+    let payload: Uint8Array | null = null;
+    await authorizeEntry(
+      entry,
+      async (_preimage: unknown, x: Uint8Array) => {
+        payload = Uint8Array.from(x);
+        return { signatureScVal: xdr.ScVal.scvVoid() };
+      },
+      validUntil,
+      this.networkPassphrase,
+    );
+    return { entryXdr: entry.toXdr("base64"), payload: payload!, validUntil };
+  }
+
+  /** Attaches the passkey assertion to a prepared transfer. */
+  async signTransfer(entryXdr: string, validUntil: number, payload: Uint8Array, sig: WebAuthnSigData): Promise<string> {
+    const signed = await authorizeEntry(
+      xdr.SorobanAuthorizationEntry.fromXdr(entryXdr, "base64"),
+      async (_preimage: unknown, x: Uint8Array) => {
+        if (!bytesEqual(Uint8Array.from(x), payload)) throw new Error("authorization payload changed");
+        return { signatureScVal: buildWebAuthnSigScVal(sig) };
+      },
+      validUntil,
+      this.networkPassphrase,
+    );
+    return signed.toXdr("base64");
+  }
+
+  /** Submits a transfer its holder signed earlier; `source` and `feeBump` pay the fee. */
+  submitTransfer(p: { tokenId: string; from: string; to: string; amount: bigint; source: Keypair; feeBump?: Keypair }, signedEntryXdr: string): Promise<InvokeResult> {
+    const opts = { source: p.source, feeBump: p.feeBump, contractId: p.tokenId, method: "transfer", args: transferArgs(p) };
+    const entry = xdr.SorobanAuthorizationEntry.fromXdr(signedEntryXdr, "base64");
+    return guard(() => this.finalize(opts, this.sequenceOf(p.source.publicKey()), [entry], 1, 0, 0, null));
   }
 
   /** Token balance via a read-only SAC `balance` simulation. */
