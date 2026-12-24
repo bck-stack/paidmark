@@ -3,6 +3,7 @@ import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, vali
 import { DEMO_STUDIO, api, payOptions, withinDemoFundingCap, demoPaysEurc, type PayAsset, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
+import { SplitEditor, recipientProblem, type SplitRow } from "../components/SplitEditor";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
 import { payInvoice } from "../payInvoice";
@@ -14,11 +15,6 @@ import { signChallenge, type WalletRecord } from "../wallet";
 
 interface Row {
   label: string;
-  bps: number;
-}
-interface SplitRow {
-  name: string;
-  recipient: string;
   bps: number;
 }
 
@@ -92,7 +88,8 @@ function SingleInvoice({
     { label: "Sign-off", bps: 5000 },
   ]);
   const [payerMode, setPayerMode] = useState<"demo" | "wallet">("demo");
-  const [splits, setSplits] = useState<SplitRow[] | null>(null);
+  /** What the visitor typed; null until then, so a passkey created later still becomes the recipient. */
+  const [typedSplits, setSplits] = useState<SplitRow[] | null>(null);
   const [quote, setQuote] = useState<(FxQuoteJson & { cpuInstructions: number }) | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -101,15 +98,18 @@ function SingleInvoice({
   const [created, setCreated] = useState<Created | null>(null);
   const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null } | null>(null);
 
-  useEffect(() => {
-    if (!state || splits) return;
+  const own = wallet?.meta.accountAddress ?? null;
+  const splits = useMemo<SplitRow[] | null>(() => {
+    if (typedSplits) return typedSplits;
+    if (own) return [{ name: "Me", recipient: own, bps: 10_000 }];
+    if (!state) return null;
     const { contractor, taxVault, studioOps } = state.demoStudio;
-    setSplits([
-      { name: "Contractor", recipient: wallet?.meta.accountAddress ?? contractor, bps: 8000 },
+    return [
+      { name: "Contractor", recipient: contractor, bps: 8000 },
       { name: "Tax Vault", recipient: taxVault, bps: 1500 },
       { name: "Studio Ops", recipient: studioOps, bps: 500 },
-    ]);
-  }, [state, wallet, splits]);
+    ];
+  }, [typedSplits, own, state]);
 
   useEffect(() => {
     if (!wallet && payerMode === "wallet") setPayerMode("demo");
@@ -154,7 +154,7 @@ function SingleInvoice({
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
   const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
-  const spError = useMemo(() => (splits ? validateBps(splits.map((s) => s.bps)) : "loading"), [splits]);
+  const spError = useMemo(() => (splits ? (recipientProblem(splits) ?? validateBps(splits.map((s) => s.bps))) : "loading"), [splits]);
 
   const invoiceBody = () => ({
     reference,
@@ -334,24 +334,9 @@ function SingleInvoice({
 
           <div>
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Automatic split on release</p>
-            <div className="space-y-2">
-              {splits?.map((s, i) => (
-                <div key={s.name} className="flex items-center gap-2">
-                  <span className="w-24 shrink-0 text-[13px] font-medium">{s.name}</span>
-                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                    <AddressLink address={s.recipient} head={8} tail={6} />
-                  </span>
-                  <input
-                    className={`${inputBase} w-24 shrink-0 text-right`}
-                    type="number"
-                    value={s.bps}
-                    onChange={(e) => setSplits(splits.map((x, j) => (j === i ? { ...x, bps: Number(e.target.value) } : x)))}
-                  />
-                </div>
-              ))}
-            </div>
+            {splits && <SplitEditor rows={splits} onChange={setSplits} own={own} />}
             <span className={`mt-1 block text-[12px] ${spError && spError !== "loading" ? "text-brick" : "text-ink-faint"}`}>
-              {spError === "loading" ? "Loading recipients" : (spError ?? "Sums to 10,000 bps. The last recipient absorbs rounding, so 0 stroops are stranded.")}
+              {spError === "loading" ? "Loading recipients" : (spError ?? (typedSplits || own ? "The contract pays these addresses the moment the client approves. Nothing goes anywhere else." : "These three are the demo studio's accounts. Put your own Stellar address in to get paid yourself."))}
             </span>
           </div>
 

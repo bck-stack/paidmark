@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { RECOVERY_DOWNLOAD_URL, RECOVERY_URL, explorerAccount, explorerTx } from "../api";
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`rounded-xl border border-line bg-white ${className}`}>{children}</section>;
+  return <section className={`min-w-0 rounded-xl border border-line bg-white ${className}`}>{children}</section>;
 }
 
 export function CardHeader({ title, subtitle, right }: { title: string; subtitle?: ReactNode; right?: ReactNode }) {

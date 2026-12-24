@@ -95,7 +95,7 @@ function harness(invoice: { creator: string; status?: string; payer?: string | n
   // Horizon is not reachable from unit tests: only the demo studio's accounts hold trustlines.
   const studio: string[] = Object.values(svc.studioAccounts());
   Object.assign(svc as unknown as Record<string, unknown>, {
-    canReceive: async (r: string) => r.startsWith("C") || studio.includes(r),
+    canReceive: async (r: string, code: string) => r.startsWith("C") || studio.includes(r) || (code === "XLM" && r === TAX_XLM),
     ensureStudio: async () => undefined,
   });
   return { svc, sponsor, channel, prepared, completed };
@@ -230,6 +230,10 @@ describe("settlement assets and default splits", () => {
     expect(h.prepared).toHaveLength(0);
     // The same split is fine for XLM, which needs no trustline.
     await h.svc.prepareCreate({ ...invoiceInput({ splits, pay: "XLM" }), creatorAccount: STUDIO });
+    expect(h.prepared).toHaveLength(1);
+    // An address nobody opened yet could not be paid at all.
+    const unopened = [{ recipient: Keypair.random().publicKey(), bps: 10_000 }];
+    expect(await codeOf(h.svc.prepareCreate({ ...invoiceInput({ splits: unopened, pay: "XLM" }), creatorAccount: STUDIO }))).toBe("RecipientNotOpen");
     expect(h.prepared).toHaveLength(1);
   });
 });

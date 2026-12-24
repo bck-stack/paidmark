@@ -21,6 +21,12 @@ describe("rails copy", () => {
     const card = screen.getByTestId("savings-rail-paidmark");
     expect(card.textContent).toContain("Third-party fiat on/off-ramp (~0.5% to 1.5%)");
     expect(screen.getByTestId("savings-ramp-fee").textContent).toMatch(/\$\d+\.\d{2} to \$\d+\.\d{2}/);
+    // The headline saving already pays the highest cash-out fee.
+    const headline = screen.getByTestId("savings-callout").textContent!;
+    const [net, gross] = [...headline.matchAll(/\$([\d,.]+\d)/g)].map((m) => Number(m[1]!.replace(/,/g, "")));
+    const highest = Number(/to \$([\d,.]+)$/.exec(screen.getByTestId("savings-ramp-fee").textContent!)![1]!.replace(/,/g, ""));
+    expect(headline).toContain("even after cashing out to a bank");
+    expect(net).toBeCloseTo(gross! - highest, 2);
     const usdc = screen.getByTestId("savings-usdc-preview");
     expect(usdc.textContent).toMatch(/Client sends [\d,.]+ USDC/);
     // XLM stays available as the second rail, after USDC.

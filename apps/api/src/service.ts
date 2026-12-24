@@ -1089,13 +1089,14 @@ export class LiveService implements ApiService {
   }
 
   /**
-   * True when `recipient` can receive USDC or EURC: any `C...` contract, or a
-   * `G...` account holding a trustline to Circle's Testnet asset.
+   * True when `recipient` can receive the asset: any `C...` contract, or an open
+   * `G...` account, which for USDC and EURC also holds a trustline to Circle's Testnet asset.
    */
   async canReceive(recipient: string, code: string): Promise<boolean> {
     if (StrKey.isValidContract(recipient)) return true;
     const res = await fetch(`${this.d.horizonUrl}/accounts/${recipient}`);
     if (!res.ok) return false;
+    if (code === "XLM") return true;
     const j = (await res.json()) as { balances?: { asset_code?: string; asset_issuer?: string }[] };
     return (j.balances ?? []).some((b) => b.asset_code === code && b.asset_issuer === testnetIssuerOf(code));
   }
@@ -1111,13 +1112,15 @@ export class LiveService implements ApiService {
     const spErr = validateBps(splits.map((s) => s.bps));
     if (spErr) throw new HttpError(400, `splits: ${spErr}`);
     if (new Set(splits.map((s) => s.recipient)).size !== splits.length) throw new HttpError(400, "splits: duplicate recipient");
-    if (input.pay !== "XLM") {
-      // A release pays every recipient in one atomic call, so one recipient
-      // without a trustline would block every milestone of the invoice.
+    // A release pays every recipient in one atomic call, so one recipient that cannot
+    // receive the asset would block every milestone of the invoice.
+    if (input.splits) {
       for (const s of splits) {
-        if (!(await this.canReceive(s.recipient, input.pay))) {
-          throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet ${input.pay} trustline, so a ${input.pay} release could not pay it; use a C... account or a G... account with a ${input.pay} trustline`, "RecipientNoTrustline");
+        if (await this.canReceive(s.recipient, input.pay)) continue;
+        if (input.pay === "XLM") {
+          throw new HttpError(400, `splits: ${s.recipient} is not open on Stellar Testnet yet, so a release could not pay it; fund it with Friendbot first or use a C... account`, "RecipientNotOpen");
         }
+        throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet ${input.pay} trustline, so a ${input.pay} release could not pay it; use a C... account or a G... account with a ${input.pay} trustline`, "RecipientNoTrustline");
       }
     }
     const expiry = Math.floor(Date.now() / 1000) + input.expiryDays * 86_400;

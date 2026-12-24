@@ -34,9 +34,8 @@ function renderTab(withWallet: boolean, openPasskeyTab = vi.fn()) {
   return { calls, onCreated };
 }
 
-/** Recipient addresses of the split rows, from the AddressLink titles. */
-const splitRecipients = () =>
-  ["Tax Vault", "Studio Ops"].map((name) => screen.getByText(name, { selector: "span" }).parentElement!.querySelector("a")!.getAttribute("title"));
+/** Recipient addresses in the split editor, in order. */
+const splitRecipients = () => screen.getAllByLabelText(/^Recipient \d address$/).map((x) => (x as HTMLInputElement).value);
 
 describe("InvoiceTab defaults", () => {
   it("settles in USDC by default and keeps XLM selectable, with presets for both rails", async () => {
@@ -53,7 +52,7 @@ describe("InvoiceTab defaults", () => {
 
   it("splits to the demo studio's accounts and offers EURC for euro invoices only", async () => {
     renderTab(false);
-    await waitFor(() => expect(splitRecipients()).toEqual([USDC_TAX_VAULT, USDC_STUDIO_OPS]));
+    await waitFor(() => expect(splitRecipients().slice(1)).toEqual([USDC_TAX_VAULT, USDC_STUDIO_OPS]));
     fireEvent.click(screen.getByTestId("pay-EURC"));
     expect(screen.getByText(/no exchange rate, no slippage/)).toBeTruthy();
     fireEvent.click(screen.getAllByText("USD", { selector: "button" })[0]!);
@@ -91,7 +90,7 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(seller.textContent).toContain("Your passkey smart account");
     const prep = calls.find((c) => c.path === "/api/invoices/prepare-create")!;
     expect(prep.body).toMatchObject({ creatorAccount: MY_PASSKEY, pay: "USDC", currency: "EUR", amount: "10" });
-    expect((prep.body as { splits: { recipient: string }[] }).splits.map((s) => s.recipient)).toEqual([MY_PASSKEY, USDC_TAX_VAULT, USDC_STUDIO_OPS]);
+    expect((prep.body as { splits: unknown }).splits).toEqual([{ recipient: MY_PASSKEY, bps: 10_000 }]);
     const submit = calls.find((c) => c.path === "/api/invoices/submit-create")!;
     expect(submit.body).toMatchObject({ prepareId: PREPARE_ID });
     expect(submit.body).toHaveProperty("signatureHex64");
@@ -99,6 +98,34 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(screen.queryByTestId("cancel-code")).toBeNull();
     expect(screen.getByTestId("muxed-address").textContent).toBe("WPASSKEY");
     expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("lets the seller name every recipient and refuses an address or a share that cannot work", async () => {
+    const { calls } = renderTab(true);
+    const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(screen.getByText("Add a recipient"));
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText("Recipient 2 needs a Stellar address")).toBeTruthy();
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    type("Recipient 2 address", `${USDC_TAX_VAULT.slice(0, -1)}A`);
+    expect(screen.getByText(/this is not a Stellar address/)).toBeTruthy();
+    type("Recipient 2 address", MY_PASSKEY);
+    expect(screen.getByText("Each address can appear only once")).toBeTruthy();
+    type("Recipient 2 address", USDC_TAX_VAULT);
+    type("Recipient 2 share in percent", "12.5");
+    expect(screen.getByText(/shares must sum to 10,000 bps/)).toBeTruthy();
+    type("Recipient 1 share in percent", "87.5");
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await screen.findByTestId("created-seller");
+    expect((calls.find((c) => c.path === "/api/invoices/prepare-create")!.body as { splits: unknown }).splits).toEqual([
+      { recipient: MY_PASSKEY, bps: 8750 },
+      { recipient: USDC_TAX_VAULT, bps: 1250 },
+    ]);
+    fireEvent.click(screen.getByText("Pay everything to me"));
+    expect(splitRecipients()).toEqual([MY_PASSKEY]);
+    expect((screen.getByLabelText("Remove recipient 1") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("the relayer fallback creates through /api/invoices/create and shows the cancel code", async () => {

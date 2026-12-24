@@ -96,7 +96,7 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
                         {money(s.rampFeeUsd.min)} to {money(s.rampFeeUsd.max)}
                       </span>
                     </div>
-                    <p className="mt-1 text-[11px] text-ink-faint">Charged by your card or bank to USDC provider, not by Paidmark; not included above.</p>
+                    <p className="mt-1 text-[11px] text-ink-faint">Only if you want the money in a bank. Charged by the cash-out provider, not by Paidmark. The saving below already subtracts the higher figure.</p>
                     {s.usdcPreviewStroops && (
                       <p className="num mt-2 text-[12px] text-ink-soft" data-testid="savings-usdc-preview">
                         Client sends <span className="font-semibold text-ink">{fromE7(s.usdcPreviewStroops, 2)} USDC</span>
@@ -114,11 +114,11 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-forest/30 bg-forest-wash px-4 py-3" data-testid="savings-callout">
               <p className="text-[15px] font-bold text-forest">
-                You Keep +{money(s.keepMoreUsd)} more
-                <span className="ml-2 text-[13px] font-semibold">than {legacyName}, the cheaper legacy option here</span>
+                You keep {money(Math.max(0, s.keepMoreUsd - s.rampFeeUsd.max))} more
+                <span className="ml-2 text-[13px] font-semibold">than {legacyName}, the cheaper of the two, even after cashing out to a bank</span>
               </p>
               <p className="num text-[12px] text-forest">
-                +{money(s.keepMoreVsWireUsd)} vs wire, +{money(s.keepMoreVsCardUsd)} vs card
+                {money(s.keepMoreUsd)} if you keep the USDC
               </p>
             </div>
           </>
@@ -141,7 +141,7 @@ function RailColumn({ r, currency, note, highlight = false, extra }: { r: RailCo
       <div className="num mt-3 space-y-1 text-[12px]">
         <Row k={highlight ? "Payer gas fee" : "Fees"} v={highlight ? `${money(r.payerGasUsd)} (FeeBump)` : money(r.feeUsd)} />
         <Row k={highlight ? "FX markup" : "FX spread / markup"} v={highlight ? "0% protocol markup" : money(r.fxCostUsd)} />
-        <Row k="Total cost" v={`${money(r.totalCostUsd)} (${r.costPct.toFixed(2)}%)`} />
+        <Row k={highlight ? "Cost before cash-out" : "Total cost"} v={`${money(r.totalCostUsd)} (${r.costPct.toFixed(2)}%)`} />
       </div>
       <p className="num mt-3 text-[20px] font-bold tracking-tight">{money(r.netUsd)}</p>
       <p className="num text-[12px] text-ink-faint">

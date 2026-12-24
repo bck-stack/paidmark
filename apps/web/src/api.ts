@@ -325,7 +325,7 @@ export async function openFreshDemoInvoice(pay: PayAsset = "USDC"): Promise<numb
  */
 export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
   return {
-    reference: `Be the Client (my passkey, ${pay})`,
+    reference: "Logo design",
     currency: "EUR",
     amount: "2",
     pay,
