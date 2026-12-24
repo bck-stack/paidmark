@@ -17,7 +17,7 @@ import {
   verifyHeartbeatRun,
   type HeartbeatRun,
 } from "@paidmark/sdk";
-import { createApp } from "../src/app.js";
+import { createInvoiceSchema, createApp } from "../src/app.js";
 import { loadDotEnv } from "../src/env.js";
 import { HttpError, type ApiService } from "../src/types.js";
 
@@ -201,6 +201,7 @@ const stub: ApiService = {
     if (id === 1001) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
     return { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: `${action}(${id}, ${idx})`, expiresAtLedger: 1 };
   }),
+  settleLapsedDispute: rec("settleLapsedDispute", () => ({ txHash: "ab".repeat(32), tx: {}, receipt: { milestone_index: 0 } })),
   claimMilestone: rec("claimMilestone", (id) => {
     if (id === 1002) throw new HttpError(422, "claim_milestone_after_review rejected in simulation: MilestonePendingReview", "MilestonePendingReview");
     return { txHash: tx.txHash, tx, receipt: { milestone_index: 0 } };
@@ -496,6 +497,19 @@ describe("invoice endpoints", () => {
     expect((await r.json()).cancelCode).toBe(CANCEL_OK);
   });
 
+  it("refuses dates that contradict each other", () => {
+    const base = { reference: "INV-1", currency: "EUR", amount: "10", pay: "EURC", milestones: [{ label: "All", bps: 10_000 }] };
+    const problems = (over: object) => createInvoiceSchema.safeParse({ ...base, ...over }).error?.issues.map((i) => i.path[0]) ?? [];
+    expect(problems({ earlyDays: 10, earlyBps: 200, dueDays: 14, lateBps: 500 })).toEqual([]);
+    expect(problems({ dueDays: 14 })).toEqual([]);
+    expect(problems({ earlyDays: 10 })).toEqual(["earlyDays"]);
+    expect(problems({ earlyDays: 15, earlyBps: 200, dueDays: 14 })).toEqual(["earlyDays"]);
+    expect(problems({ earlyDays: 30, earlyBps: 200 })).toEqual(["earlyDays"]);
+    expect(problems({ lateBps: 500 })).toEqual(["dueDays"]);
+    expect(problems({ dueDays: 30 })).toEqual(["dueDays"]);
+    expect(problems({ dueDays: 14, lateBps: 2501 })).toEqual(["lateBps"]);
+  });
+
   it("POST /api/invoices/create validates slippage, currency, addresses and sizes", async () => {
     expect((await post("/api/invoices/create", { ...invoice, slippageBps: 1001 })).status).toBe(400);
     expect((await post("/api/invoices/create", { ...invoice, currency: "JPY" })).status).toBe(400);
@@ -546,7 +560,10 @@ describe("invoice endpoints", () => {
 
   it("POST fund-demo, refund and self-test call the service", async () => {
     expect((await post("/api/invoices/1003/fund-demo")).status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "fundDemo", args: [1003] });
+    expect(calls.at(-1)).toEqual({ name: "fundDemo", args: [1003, undefined] });
+    expect((await post("/api/invoices/1003/fund-demo", { pay: "EURC" })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "fundDemo", args: [1003, "EURC"] });
+    expect((await post("/api/invoices/1003/fund-demo", { pay: "BTC" })).status).toBe(400);
     expect((await post("/api/invoices/1003/refund", {})).status).toBe(200);
     expect(calls.at(-1)).toEqual({ name: "refund", args: [1003, false] });
     const st = await post("/api/self-test");
@@ -559,7 +576,7 @@ describe("deposit box endpoints", () => {
     const r = await fetch(`${base}/api/invoices/1006/deposit-box?payer=${G}`);
     expect(r.status).toBe(200);
     expect(await r.json()).toMatchObject({ address: C, payer: G, fundable: false });
-    expect(calls.at(-1)).toEqual({ name: "depositBox", args: [1006, G] });
+    expect(calls.at(-1)).toEqual({ name: "depositBox", args: [1006, G, undefined] });
     expect((await fetch(`${base}/api/invoices/1006/deposit-box`)).status).toBe(400);
     expect((await fetch(`${base}/api/invoices/1006/deposit-box?payer=nope`)).status).toBe(400);
     expect((await fetch(`${base}/api/invoices/1005/deposit-box?payer=${G}`)).status).toBe(409);
@@ -658,13 +675,18 @@ describe("contractor review window endpoints", () => {
   it("deliver, dispute and resolve prepare route to milestonePrepare with the action and validate the index", async () => {
     const d = await post("/api/invoices/1003/milestones/1/deliver/prepare", { fileHash: "ab".repeat(32) });
     expect(d.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 1, "deliver", "ab".repeat(32), undefined] });
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 1, "deliver", { fileHash: "ab".repeat(32) }] });
     const x = await post("/api/invoices/1003/milestones/0/dispute/prepare");
     expect(x.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "dispute", undefined, undefined] });
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "dispute", {}] });
     const r = await post("/api/invoices/1003/milestones/0/resolve/prepare", { payStudio: false });
     expect(r.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "resolve", undefined, false] });
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "resolve", { payStudio: false }] });
+    expect((await post("/api/invoices/1003/milestones/0/offer/prepare", { side: "client", studioBps: 6000 })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "offer", { side: "client", studioBps: 6000 }] });
+    expect((await post("/api/invoices/1003/milestones/0/offer/prepare", { side: "client", studioBps: 10_001 })).status).toBe(400);
+    expect((await post("/api/invoices/1003/settle-dispute")).status).toBe(200);
+    expect(calls).toContainEqual({ name: "settleLapsedDispute", args: [1003] });
     expect((await post("/api/invoices/1003/milestones/0/resolve/prepare")).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/9/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/1/deliver/prepare")).status).toBe(400);

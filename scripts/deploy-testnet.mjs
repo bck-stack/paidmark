@@ -459,6 +459,8 @@ async function main() {
     scv.struct({ recipient: scv.address(studioOps.publicKey()), bps: scv.u32(500) }),
   ]);
   const expiry = Math.floor(Date.now() / 1000) + 30 * 86_400;
+  // The demo studio's invoices name this deployment's own arbiter; without a decision in 14 days a dispute is split in half.
+  const disputeTerms = scv.struct({ arbiter: scv.option(scv.address(arbiter.publicKey())), decision_secs: scv.u64(14 * 86_400), undecided_bps: scv.u32(5000) });
   const createInvoice = (reference, payer) =>
     chain.invoke({
       source: deployer,
@@ -472,15 +474,18 @@ async function main() {
         scv.i128(amountE7),
         scv.address(TESTNET.nativeSac),
         scv.symbol("XLM"),
+        scv.vec([]),
         scv.u32(SLIPPAGE_BPS),
         scv.u64(expiry),
         milestones,
         splits,
+        disputeTerms,
+        scv.struct({ early_until: scv.u64(0), early_bps: scv.u32(0), due_ts: scv.u64(0), late_bps: scv.u32(0) }),
         scv.option(null),
       ],
     });
   const liveQuote = async (id) =>
-    BigInt((await chain.read(escrow.contractId, "quote_invoice", [scv.u64(id)])).value.pay_amount_stroops);
+    BigInt((await chain.read(escrow.contractId, "quote_invoice", [scv.u64(id), scv.symbol("XLM")])).value.pay_amount_stroops);
   const depositWithPasskey = async (id) => {
     const amount = await liveQuote(id);
     const w = deriveInvoiceAddress(escrow.contractId, id);
@@ -489,7 +494,7 @@ async function main() {
       feeBump: deployer,
       contractId: escrow.contractId,
       method: "deposit_for_invoice",
-      args: [scv.address(payerAccount), scv.address(w), scv.i128(amount)],
+      args: [scv.address(payerAccount), scv.address(w), scv.i128(amount), scv.symbol("XLM")],
       signers: { [payerAccount]: payerSigner },
     });
     return { r, amount, w };
@@ -568,7 +573,7 @@ async function main() {
     source: relayer,
     contractId: escrow.contractId,
     method: "reconcile_direct_muxed_deposit",
-    args: [scv.u64(id2), scv.address(externalPayer.publicKey()), scv.bytes(hexToBytes(direct.hash))],
+    args: [scv.u64(id2), scv.address(externalPayer.publicKey()), scv.symbol("XLM"), scv.bytes(hexToBytes(direct.hash))],
     signers: { [arbiter.publicKey()]: arbiter },
   });
   const reconciledInto = (await chain.read(escrow.contractId, "get_reconciled_tx", [scv.bytes(hexToBytes(direct.hash))])).value;
@@ -726,7 +731,7 @@ async function main() {
   setup(`Plain SAC transfer of half the quote (${fromE7(partial, 7)} XLM) from the external wallet to ${w4}`, under, { invoiceId: id4, amountStroops: partial.toString() });
   let reconcileRejection = "accepted";
   try {
-    await chain.read(escrow.contractId, "reconcile_direct_muxed_deposit", [scv.u64(id4), scv.address(externalPayer.publicKey()), scv.bytes(hexToBytes(under.hash))]);
+    await chain.read(escrow.contractId, "reconcile_direct_muxed_deposit", [scv.u64(id4), scv.address(externalPayer.publicKey()), scv.symbol("XLM"), scv.bytes(hexToBytes(under.hash))]);
   } catch (e) {
     reconcileRejection = e?.errorName ?? String(e?.message ?? e);
   }
@@ -813,7 +818,7 @@ async function main() {
   const amount6 = await liveQuote(id6);
   const boxTransfer = await chain.transfer(TESTNET.nativeSac, externalPayer, box, amount6);
   setup(`Plain SAC transfer of ${fromE7(amount6, 7)} XLM from the external wallet to its deposit box ${box} (invoice #${id6}), no memo`, boxTransfer, { invoiceId: id6, amountStroops: amount6.toString() });
-  const boxFund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "fund_from_box", args: boxArgs });
+  const boxFund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "fund_from_box", args: [...boxArgs, scv.symbol("XLM")] });
   if (boxFund.returnValue.status !== "Funded" || boxFund.returnValue.payer !== externalPayer.publicKey()) throw new Error("fund_from_box did not bind and fund the invoice");
   record(19, `paidmark-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature`, boxFund, {
     contract: "paidmark-escrow",

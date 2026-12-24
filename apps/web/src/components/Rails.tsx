@@ -145,6 +145,7 @@ const bankAmountFor = (stroops: string, min: number): string => {
 /** The invoice a bank transfer should pay. */
 export interface BankPayment {
   invoiceId: number;
+  symbol: string;
   /** USDC the invoice needs. */
   dueStroops: string;
   onPaid: () => void;
@@ -218,7 +219,7 @@ export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecor
   const payFromBank = (w: WalletRecord, p: BankPayment) =>
     run("bank", async () => {
       if (signed?.status !== "waiting") {
-        const prep = await api.autopayPrepare(p.invoiceId, w.meta.accountAddress);
+        const prep = await api.autopayPrepare(p.invoiceId, w.meta.accountAddress, p.symbol);
         const sig = await signChallenge(w, hexToBytes(prep.challengeHex32));
         setSigned(await api.autopaySubmit(p.invoiceId, { requestId: prep.requestId, ...sigDataToJson(sig) }));
       }

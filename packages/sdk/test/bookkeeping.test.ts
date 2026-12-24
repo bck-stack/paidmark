@@ -67,11 +67,11 @@ describe("bookkeeping CSV", () => {
     const lines = csv.trim().split("\n");
     expect(lines[0]).toBe(BOOKKEEPING_COLUMNS.join(","));
     expect(lines[0]).toBe(
-      "Date,InvoiceId,Reference,Status,Currency,InvoiceAmount,SettlementAsset,LockedFxRate,FundedStroops,ReleasedStroops,MuxedAddress,TxHash",
+      "Date,InvoiceId,Reference,Status,Currency,InvoiceAmount,SettlementAsset,LockedFxRate,FundedStroops,ReleasedStroops,DiscountStroops,LateFee,MuxedAddress,TxHash",
     );
     expect(lines).toHaveLength(4);
     expect(lines[1]).toBe(
-      `2026-12-22T12:50:00Z,1001,"Q4 Design Retainer, phase 1",Funded,EUR,25.00,XLM,9.6704000,2417600000,0,WDUJ,${"aa".repeat(32)}`,
+      `2026-12-22T12:50:00Z,1001,"Q4 Design Retainer, phase 1",Funded,EUR,25.00,XLM,9.6704000,2417600000,0,0,0.00,WDUJ,${"aa".repeat(32)}`,
     );
     expect(lines[2]).toContain("[m0 Delivery]");
     expect(lines[2]).toContain("bb".repeat(32));

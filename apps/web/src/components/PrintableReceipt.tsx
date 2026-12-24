@@ -49,6 +49,22 @@ export function PrintableReceipt({ receipt, names = {} }: { receipt: InvoiceRece
               {r.lockedPayUsdE7 !== "0" ? ` (${usd(r.lockedPayUsdE7, 2)})` : ""}
             </td>
           </tr>
+          {BigInt(r.discountAmount ?? 0) > 0n && (
+            <tr>
+              <th>Paid early</th>
+              <td>
+                {fromE7(r.discountAmount!, 7)} {r.paySymbol} returned to the client
+              </td>
+            </tr>
+          )}
+          {BigInt(r.lateFeeE7 ?? 0) > 0n && (
+            <tr>
+              <th>Late fee</th>
+              <td>
+                {fromE7(r.lateFeeE7!, 2)} {currency}, included in the settled amount
+              </td>
+            </tr>
+          )}
           <tr>
             <th>Released</th>
             <td>

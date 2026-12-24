@@ -28,3 +28,5 @@ export { Keypair, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
 export { Asset, Horizon, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 export { Address, SorobanDataBuilder, authorizeEntry, rpc } from "@stellar/stellar-sdk";
 export type * from "./deployment.js";
+export * from "./pay-options.js";
+export * from "./dates.js";

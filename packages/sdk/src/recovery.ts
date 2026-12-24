@@ -228,7 +228,7 @@ function analyzeInvoice(input, nowSecs) {
   var now = nowSecs === undefined ? Math.floor(Date.now() / 1000) : nowSecs;
   var expired = now > expiry;
   var open = status === "Draft" || status === "Funded" || status === "PartiallyReleased";
-  var refundable = open ? funded - released : 0n;
+  var refundable = open ? funded - released - refunded : 0n;
   var asset = String(inv.pay_symbol || "");
   var payer = inv.payer ? String(inv.payer) : null;
   var expiryIso = new Date(expiry * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -538,8 +538,8 @@ export async function renderRecoveryHtml(cfg: RecoveryConfig): Promise<string> {
 <h2>How the exit works</h2>
 <ol>
 <li>Every invoice has its own <span class="mono">W...</span> address: version byte 22 &lt;&lt; 3, the 32-byte escrow contract id, the 8-byte big-endian invoice id, and a CRC16-XModem checksum, base32 encoded. No memo is involved.</li>
-<li>Funds stay in the <span class="mono">paidmark-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or the escrow arbiter settles a dispute. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
-<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released) back to the payer recorded on the invoice. While a delivered milestone is in review it fails with MilestonePendingReview (#29), and while one is disputed with MilestoneDisputed (#30), so a client cannot take back work that was already delivered. A dispute blocks the refund for at most 14 days (<span class="mono">DISPUTE_TIMEOUT_SECS</span>): if the escrow arbiter has not called <span class="mono">resolve_dispute</span> by then, this command works again, so an absent arbiter can never lock the funds.</li>
+<li>Funds stay in the <span class="mono">paidmark-escrow</span> contract until the payer approves a milestone, a milestone the contractor marked delivered passes its 7-day review without a dispute, or a dispute is settled by the arbiter the invoice names, by both sides agreeing on a split, or by its deadline. No key can send escrow anywhere except to the invoice's own split recipients or back to its bound payer.</li>
+<li>After <span class="mono">expiry_ts</span>, <span class="mono">refund_expired</span> sends the full unreleased balance (funded minus released and minus what a split already returned) back to the payer recorded on the invoice. While a delivered milestone is in review it fails with MilestonePendingReview (#29), and while one is disputed with MilestoneDisputed (#30), so a client cannot take back work that was already delivered. A dispute blocks the refund for at most the <span class="mono">decision_secs</span> of the invoice: after that this command first splits the disputed milestone by <span class="mono">undecided_bps</span> and returns the rest, so an absent arbiter or a silent contractor can never lock the funds.</li>
 <li>A plain transfer to a <span class="mono">W...</span> address that was never reconciled is not part of the invoice. Before expiry, ask the escrow arbiter to reconcile it: it checks the transfer event and calls <span class="mono">reconcile_direct_muxed_deposit</span> with that transaction's hash (a deposit a few stroops short after an FX tick is accepted inside the invoice's slippage guard). If it can no longer fund the invoice (a large FX move, a partial payment or a payment after expiry), or for the excess of an overpayment, the arbiter returns it to the sender with <span class="mono">refund_unallocated_deposit</span>, which can only pay out the escrow's unallocated balance and never touches a funded invoice.</li>
 </ol>
 </section>

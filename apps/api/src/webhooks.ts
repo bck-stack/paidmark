@@ -30,6 +30,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "milestone.delivered",
   "milestone.disputed",
   "milestone.dispute_resolved",
+  "milestone.split_offered",
+  "milestone.split",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];

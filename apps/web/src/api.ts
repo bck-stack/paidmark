@@ -92,6 +92,8 @@ export interface InvoiceDetail {
   receipts: MilestoneReceiptJson[];
   liveQuote: FxQuoteJson | null;
   liveQuoteError: string | null;
+  /** Today's price in each token an unpaid invoice accepts and that can be paid right now. */
+  liveQuotes?: Record<string, FxQuoteJson>;
   txs: { funding: string | null; releases: Record<string, string> };
   /** Contractor protection per milestone; null or missing on an escrow without a review window. */
   milestoneReview?: MilestoneReview[] | null;
@@ -122,10 +124,13 @@ export interface MilestoneReview {
   disputed: boolean;
   /** Dispute time; "0" when not disputed. */
   disputed_at?: string;
-  /** `disputed_at + 14 days`: after it an unresolved dispute no longer blocks `refund_expired`. "0" when not disputed. */
+  /** `disputed_at + decision_secs`: from then on anyone may apply the split the invoice names. "0" when not disputed. */
   dispute_timeout_at?: string;
   /** SHA-256 the contractor signed with the delivery; null before one. */
   file_hash?: string | null;
+  /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
+  payer_offer?: number | null;
+  contractor_offer?: number | null;
 }
 
 export interface PrepareInfo {
@@ -180,14 +185,21 @@ export interface LockedDeposit {
   lockedRate: string;
   /** The demo wallet's own transfer, when it paid. */
   transfer?: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
+  /** Early payment discount, back to the payer in the same transaction. */
+  discountStroops?: string;
   /** What came in above the amount due, already sent back to the payer. */
   returned?: { txHash: string; amountStroops: string } | null;
 }
 
-export interface DepositBoxInfo {
+export interface DepositBoxInfo extends DepositBoxToken {
   invoiceId: number;
   payer: string;
   address: string;
+  /** Each token the address takes for this invoice; the fields next to this list belong to the one that counts now. */
+  tokens: DepositBoxToken[];
+}
+
+export interface DepositBoxToken {
   paySymbol: string;
   balanceStroops: string;
   dueStroops: string | null;
@@ -195,7 +207,7 @@ export interface DepositBoxInfo {
   refundable: boolean;
 }
 
-export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean } | { mode: "already-sent"; payer: string };
+export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean; pay?: string } | { mode: "already-sent"; payer: string };
 
 export interface ReceiptInfo {
   invoiceId: number;
@@ -294,6 +306,9 @@ export interface Notifications {
   /** Telegram link that follows this invoice; null without a bot. */
   follow: string | null;
 }
+
+/** Who makes an offer to split a milestone. */
+export type SplitSide = "client" | "studio";
 
 /** `webhookUrl` of the studio whose server is part of the demo. */
 export const DEMO_STUDIO = "demo-studio";
@@ -514,7 +529,7 @@ export const api = {
     ),
   selfTest: () => call<SelfTestResult>("POST", "/api/self-test"),
   invoice: (id: number | string) => call<InvoiceDetail>("GET", `/api/invoices/${id}`),
-  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; rpId?: string; enableGuardian?: boolean; guardian?: string }) =>
+  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; payWith?: string; rpId?: string; enableGuardian?: boolean; guardian?: string }) =>
     call<{
       accountAddress: string;
       alreadyExisted: boolean;
@@ -547,12 +562,14 @@ export const api = {
   notificationsRetry: (id: number) => call<Notifications>("POST", `/api/invoices/${id}/notifications/retry`),
   studioSwitch: (id: number, online: boolean) => call<Notifications>("POST", `/api/invoices/${id}/studio`, { online }),
   audit: () => call<AuditReport>("GET", "/api/audit"),
-  fundDemo: (id: number) =>
+  fundDemo: (id: number, pay?: string) =>
     call<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>(
       "POST",
       `/api/invoices/${id}/fund-demo`,
+      { pay },
     ),
-  fundPrepare: (id: number, payer: string) => call<PrepareInfo>("POST", `/api/invoices/${id}/fund/prepare`, { payer }),
+  /** `pay` is the token the client chose; the invoice's first one when absent. */
+  fundPrepare: (id: number, payer: string, pay?: string) => call<PrepareInfo>("POST", `/api/invoices/${id}/fund/prepare`, { payer, pay }),
   fundSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: InvoiceJson }>("POST", `/api/invoices/${id}/fund/submit`, body),
   releasePrepare: (id: number, milestoneIndex: number) =>
@@ -567,6 +584,11 @@ export const api = {
   /** `fileHash` (SHA-256 hex of the delivered file) goes with `deliver`. */
   milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", fileHash?: string) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, fileHash ? { fileHash } : undefined),
+  /** Which split `side` would accept: the studio's part in basis points, or null to take an offer back. */
+  offerPrepare: (id: number, milestoneIndex: number, side: SplitSide, studioBps: number | null) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/offer/prepare`, { side, studioBps }),
+  /** After the deadline of a dispute: the split the invoice names, without any signature. */
+  settleDispute: (id: number) => call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/settle-dispute`),
   studioDeliver: (id: number) => call<{ delivered: { milestoneIndex: number; txHash: string } | null }>("POST", `/api/invoices/${id}/studio/deliver`),
   studioArbitrate: (id: number, milestoneIndex: number, payStudio: boolean) =>
     call<{ txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/studio/arbitrate`, { milestoneIndex, payStudio }),
@@ -615,15 +637,15 @@ export const api = {
     call<{ refundedStroops: string; paySymbol: string; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/refund-box`, { payer }),
   sellerCheck: (account: string, domain: string | null, fresh = false) =>
     call<SellerCheck>("GET", `/api/seller-check?${new URLSearchParams({ account, ...(domain ? { domain } : {}), ...(fresh ? { fresh: "1" } : {}) })}`),
-  autopayPrepare: (id: number, payer: string) =>
-    call<{ requestId: string; challengeHex32: string; amountStroops: string; validUntilLedger: number }>("POST", `/api/invoices/${id}/autopay/prepare`, { payer }),
+  autopayPrepare: (id: number, payer: string, pay?: string) =>
+    call<{ requestId: string; challengeHex32: string; amountStroops: string; validUntilLedger: number }>("POST", `/api/invoices/${id}/autopay/prepare`, { payer, pay }),
   autopaySubmit: (id: number, body: { requestId: string } & WebAuthnSigDataJson) => call<AutopayState>("POST", `/api/invoices/${id}/autopay/submit`, body),
   autopay: (id: number, payer: string) => call<AutopayState>("GET", `/api/invoices/${id}/autopay?payer=${encodeURIComponent(payer)}`),
   claimHeldShare: (id: number, recipient: string) => call<{ paidStroops: string; txHash: string }>("POST", `/api/invoices/${id}/claim-held-share`, { recipient }),
-  reconcile: (id: number, payer: string) => call<LockedDeposit>("POST", `/api/invoices/${id}/reconcile`, { payer }),
+  reconcile: (id: number, payer: string, pay?: string) => call<LockedDeposit>("POST", `/api/invoices/${id}/reconcile`, { payer, pay }),
   /** Arbiter refund of a verified W... deposit that no invoice holds, back to its sender. */
-  refundUnallocated: (id: number, payer: string) =>
-    call<{ refundedStroops: string; txRef: string; refKind: "transfer" | "excess"; txHash: string; tx: TxInfo; paySymbol: string }>("POST", `/api/invoices/${id}/refund-unallocated`, { payer }),
+  refundUnallocated: (id: number, payer: string, pay?: string) =>
+    call<{ refundedStroops: string; txRef: string; refKind: "transfer" | "excess"; txHash: string; tx: TxInfo; paySymbol: string }>("POST", `/api/invoices/${id}/refund-unallocated`, { payer, pay }),
   anchorInfo: () => call<AnchorInfo>("GET", "/api/anchor/info"),
   anchorChallenge: (account: string) => call<Sep45Challenge>("POST", "/api/anchor/sep45/challenge", { account }),
   anchorToken: (body: { account: string; authorizationEntries: string; validUntilLedger: number; challengeHex32: string } & WebAuthnSigDataJson) =>

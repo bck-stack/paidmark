@@ -132,6 +132,16 @@ describe("what the client sees", () => {
     expect(saved.calls).toEqual([]);
   });
 
+  it("tells an arbiter whether the file they were sent is the one that is locked", async () => {
+    vi.spyOn(api, "parcels").mockResolvedValue({ parcels: [view()] });
+    render(<DeliveredWork id={1052} index={0} label="Logo" ledgerHash={onLedger} released={false} arbiter />);
+    await screen.findByTestId("arbiter-file-check");
+    pick("arbiter-file", file("another logo"));
+    expect((await screen.findByText("This is not the file the studio delivered.")).className).toContain("text-brick");
+    pick("arbiter-file", file());
+    expect((await screen.findByText("This is the file the studio delivered.")).className).toContain("text-forest");
+  });
+
   it("says so when no file is here, or when this is not the client's link", async () => {
     const parcels = vi.spyOn(api, "parcels").mockResolvedValue({ parcels: [] });
     show(false);

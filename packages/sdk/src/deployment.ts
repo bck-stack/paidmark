@@ -1,3 +1,4 @@
+import type { DateTermsJson } from "./dates.js";
 /** Shape of `deployments/testnet.json`, written by `scripts/deploy-testnet.mjs`. */
 
 export interface DeployedContract {
@@ -207,16 +208,28 @@ export interface Deployment {
   [extra: string]: unknown;
 }
 
+/** One more token an invoice can be paid in, with its creation quote. */
+export interface PayOptionJson {
+  symbol: string;
+  token: string;
+  quoted_pay_amount_stroops: string;
+  quoted_fx_rate_e7: string;
+}
+
 /** On-chain `Invoice` struct as returned by `get_invoice`, JSON-normalized. */
 export interface InvoiceJson {
   id: string;
   creator: string;
   payer: string | null;
   reference: string;
+  /** SHA-256 of the invoice document this one asks to be paid. */
+  document: string | null;
   invoice_currency: string;
   invoice_amount_e7: string;
   pay_token: string;
   pay_symbol: string;
+  /** The other tokens the client may choose; after the payment, the ones it did not choose. */
+  also_accepts: PayOptionJson[];
   max_slippage_bps: number;
   expiry_ts: string;
   created_at: string;
@@ -224,14 +237,24 @@ export interface InvoiceJson {
   milestones: { label: string; bps: number }[];
   released: boolean[];
   splits: { recipient: string; bps: number }[];
-  /** The arbiter this invoice names; null leaves disputes to the arbiter of the escrow. */
-  arbiter?: string | null;
+  /** Who may decide a dispute; null leaves it to the two sides and the deadline below. */
+  arbiter: string | null;
+  /** A dispute older than this many seconds is split by `undecided_bps`. */
+  decision_secs: string;
+  /** The contractor's part of a disputed milestone that nobody decided in time. */
+  undecided_bps: number;
+  /** Early payment discount, due date and late fee. */
+  dates: DateTermsJson;
   status: "Draft" | "Funded" | "PartiallyReleased" | "Completed" | "Refunded";
   quoted_pay_amount_stroops: string;
   quoted_fx_rate_e7: string;
   funded_amount: string;
   released_amount: string;
   refunded_amount: string;
+  /** Early payment discount that went back to the payer; not part of `funded_amount`. */
+  discount_amount: string;
+  /** Late fee the payment included, in the invoice currency. */
+  late_fee_e7: string;
   locked_pay_usd_e7: string;
   locked_fx_rate_e7: string;
   funded_at: string;

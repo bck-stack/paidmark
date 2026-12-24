@@ -159,6 +159,10 @@ export interface InvoiceReceipt {
   invoiceAmountE7: string;
   paySymbol: string;
   fundedAmount: string;
+  /** Early payment discount that went back to the payer. */
+  discountAmount?: string;
+  /** Late fee in the invoice currency. */
+  lateFeeE7?: string;
   lockedFxRateE7: string;
   lockedPayUsdE7: string;
   fundedLedger: number;

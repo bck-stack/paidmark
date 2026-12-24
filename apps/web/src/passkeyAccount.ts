@@ -31,10 +31,10 @@ export function recoveryFileOf(meta: Pick<WalletMeta, "accountAddress" | "rpId" 
  * Makes a passkey on this device, deploys its smart account through the
  * sponsor and saves the record in this browser. `biometric` asks the device
  * (face, fingerprint, Windows Hello); `instant` keeps a WebCrypto key here.
- * With `payInvoiceId` the account starts with the test money for that invoice;
+ * With `pay` the account starts with the test money for that invoice, in that token;
  * with `empty` it starts with nothing.
  */
-export async function createPasskeyAccount(kind: "biometric" | "instant", recovery: RecoveryChoice, payInvoiceId?: number, empty = false): Promise<WalletRecord> {
+export async function createPasskeyAccount(kind: "biometric" | "instant", recovery: RecoveryChoice, pay?: { invoiceId: number; symbol: string }, empty = false): Promise<WalletRecord> {
   const pk: NewPasskey = kind === "biometric" ? await createBiometricPasskey() : await createInstantPasskey();
   // The Stellar library is needed to make this key, and only then.
   const own = recovery === "own" ? (await import("@paidmark/sdk/rescue")).newRecoveryKey() : null;
@@ -42,7 +42,8 @@ export async function createPasskeyAccount(kind: "biometric" | "instant", recove
     credentialIdHex: bytesToHex(pk.credentialId),
     publicKeyHex65: bytesToHex(pk.publicKey),
     fundTestXlm: !empty,
-    payInvoiceId,
+    payInvoiceId: pay?.invoiceId,
+    payWith: pay?.symbol,
     // Pin the account to this relying party: assertions made for any
     // other origin are rejected on-chain with RpIdMismatch.
     rpId: pk.rpId,

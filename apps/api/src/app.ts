@@ -44,6 +44,9 @@ const sigShape = {
   clientDataJsonBase64: z.string().min(16).max(1400).regex(/^[A-Za-z0-9+/=_-]+$/, "must be base64"),
 };
 
+/** Days from now on an invoice; a fraction down to a minute lets a visitor see a date pass. */
+const days = z.number().min(1 / 1440).max(89);
+
 /** Where the studio's server wants to hear about the invoice: an https address, or the built-in demo studio. */
 const webhookUrl = z
   .string()
@@ -68,6 +71,7 @@ export const schemas = {
     fundTestXlm: z.boolean().default(true),
     /** Open invoice the new account is about to pay: the account starts with its amount instead of XLM. */
     payInvoiceId: z.number().int().min(1).max(2 ** 32).optional(),
+    payWith: z.enum(PAY_SYMBOLS).optional(),
     rpId: rpId.optional(),
     /** Attach the API's guardian key as the CAP-71 recovery guardian. */
     enableGuardian: z.boolean().optional(),
@@ -91,7 +95,7 @@ export const schemas = {
       ...sigShape,
     })
     .refine((v) => v.accountAddress || v.publicKeyHex65, "accountAddress or publicKeyHex65 is required"),
-  createInvoice: z.object({
+  invoiceFields: z.object({
     reference: z.string().trim().min(1).max(64),
     currency: z.enum(["EUR", "USD"]),
     amount: decimal.refine((s) => Number(s) <= 1_000_000, "must be at most 1,000,000"),
@@ -103,8 +107,21 @@ export const schemas = {
       .min(1)
       .max(5),
     splits: z.array(z.object({ recipient: address, bps: z.number().int().min(1).max(10_000) })).min(1).max(5).optional(),
-    /** Who decides a dispute, fixed for the life of the invoice; the escrow's arbiter when absent. */
+    /** Further tokens the client may pay in; a euro invoice takes EURC and USDC when absent. */
+    alsoAccept: z.array(z.enum(PAY_SYMBOLS)).max(3).optional(),
+    /** Who decides a dispute, fixed for the life of the invoice. Without one the two sides agree or the deadline settles it. */
     arbiter: address.nullable().optional(),
+    /** Hours a dispute may stay undecided, then the contractor's part of the milestone. */
+    decisionHours: z.number().int().min(1).max(720).optional(),
+    undecidedBps: z.number().int().min(0).max(10_000).optional(),
+    /** Early payment discount: until when, counted in days from now, and how much of the payment goes back. */
+    earlyDays: days.optional(),
+    earlyBps: z.number().int().min(1).max(2500).optional(),
+    /** Due date in days from now, and the fee a later payment adds once. */
+    dueDays: days.optional(),
+    lateBps: z.number().int().min(0).max(2500).optional(),
+    /** SHA-256 of the invoice document the seller already issued; only this hash is sent. */
+    documentHash: hex(32).optional(),
     payer: address.nullable().optional(),
     webhookUrl,
   }),
@@ -112,9 +129,11 @@ export const schemas = {
   deliver: z.object({ fileHash: hex(32) }),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   resolve: z.object({ payStudio: z.boolean() }),
+  offer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000).nullable() }),
+  payWith: z.object({ pay: z.enum(PAY_SYMBOLS).optional() }),
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
   studioFile: z.coerce.number().int().min(0).max(4),
-  fundPrepare: z.object({ payer: address }),
+  fundPrepare: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   sellerSubmitCreate: z.object({ prepareId: z.string().uuid(), ...sigShape, webhookUrl }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
@@ -128,8 +147,8 @@ export const schemas = {
   ]),
   refund: z.object({ execute: z.boolean().default(false), cancelCode: z.string().max(128).optional() }),
   cancel: z.object({ cancelCode: z.string().max(128).optional() }),
-  reconcile: z.object({ payer: address.optional() }),
-  boxPayer: z.object({ payer: address }),
+  reconcile: z.object({ payer: address.optional(), pay: z.enum(PAY_SYMBOLS).optional() }),
+  boxPayer: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
   heldShare: z.object({ recipient: address }),
   sellerCheck: z.object({
     account: address,
@@ -144,9 +163,9 @@ export const schemas = {
       .optional(),
     fresh: z.literal("1").optional(),
   }),
-  autopayPayer: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
+  autopayPayer: z.object({ payer: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"), pay: z.enum(PAY_SYMBOLS).optional() }),
   fundFromBox: z.discriminatedUnion("mode", [
-    z.object({ mode: z.literal("demo-wallet"), tooMuch: z.boolean().optional() }),
+    z.object({ mode: z.literal("demo-wallet"), tooMuch: z.boolean().optional(), pay: z.enum(PAY_SYMBOLS).optional() }),
     z.object({ mode: z.literal("already-sent"), payer: address }),
   ]),
   webhookVerify: z.object({
@@ -154,7 +173,7 @@ export const schemas = {
     signatureHeader: z.string().max(256),
   }),
   webhookTest: z.object({ invoiceId: z.number().int().min(1).max(2 ** 32).default(1003) }),
-  refundUnallocated: z.object({ payer: address }),
+  refundUnallocated: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
   anchorChallenge: z.object({ account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
   anchorToken: z.object({
     account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
@@ -183,9 +202,20 @@ export const schemas = {
 };
 
 /** `create_invoice` signed by the seller's own passkey account (`creatorAccount` becomes the on-chain creator). */
-export const prepareCreateSchema = schemas.createInvoice.omit({ webhookUrl: true }).extend({
+/** The discount ends before the due date, and both lie inside the life of the invoice. */
+function datesFit(v: { earlyDays?: number; earlyBps?: number; dueDays?: number; lateBps?: number; expiryDays: number }, ctx: z.RefinementCtx): void {
+  const wrong = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  if ((v.earlyDays === undefined) !== (v.earlyBps === undefined)) wrong("earlyDays", "earlyDays and earlyBps belong together");
+  if (v.lateBps && v.dueDays === undefined) wrong("dueDays", "a late fee needs dueDays");
+  if (v.dueDays !== undefined && v.dueDays >= v.expiryDays) wrong("dueDays", "must be before the invoice expires");
+  if (v.earlyDays !== undefined && (v.earlyDays > (v.dueDays ?? v.earlyDays) || v.earlyDays >= v.expiryDays)) wrong("earlyDays", "must not be after the due date");
+}
+
+export const createInvoiceSchema = schemas.invoiceFields.superRefine(datesFit);
+
+export const prepareCreateSchema = schemas.invoiceFields.omit({ webhookUrl: true }).extend({
   creatorAccount: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
-});
+}).superRefine(datesFit);
 
 /**
  * Cheap pre-check before anything touches the chain: a cancel (or an
@@ -448,7 +478,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/create",
     writes,
     wrap(async (req) => {
-      const { webhookUrl: url, ...input } = schemas.createInvoice.parse(req.body);
+      const { webhookUrl: url, ...input } = createInvoiceSchema.parse(req.body);
       wantDelivery(url);
       return mutate(
         async () => {
@@ -554,8 +584,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
+      const { pay } = schemas.payWith.parse(req.body ?? {});
       return mutate(
-        () => service.fundDemo(id),
+        () => service.fundDemo(id, pay),
         (r) =>
           emit({
             eventType: "invoice.funded",
@@ -569,12 +600,15 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   app.post(
     "/api/invoices/:id/fund/prepare",
     writes,
-    wrap(async (req) => service.fundPrepare(schemas.invoiceId.parse(req.params.id), schemas.fundPrepare.parse(req.body).payer)),
+    wrap(async (req) => {
+      const { payer, pay } = schemas.fundPrepare.parse(req.body);
+      return service.fundPrepare(schemas.invoiceId.parse(req.params.id), payer, pay);
+    }),
   );
   app.post(
     "/api/invoices/:id/fund/warm",
     writes,
-    wrap(async (req) => service.fundWarm(schemas.invoiceId.parse(req.params.id))),
+    wrap(async (req) => service.fundWarm(schemas.invoiceId.parse(req.params.id), schemas.payWith.parse(req.body ?? {}).pay)),
   );
   app.post(
     "/api/invoices/:id/fund/submit",
@@ -624,9 +658,16 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   );
   // Contractor protection: the lead contractor marks a milestone delivered,
   // the payer may dispute inside the 7-day review window, and after it
-  // anyone can claim the milestone for the contractor. An invoice with an
-  // arbiter of its own is decided by that arbiter's signature (`resolve`).
-  for (const action of ["deliver", "dispute", "resolve"] as const) {
+  // anyone can claim the milestone for the contractor. A dispute is decided by
+  // the arbiter the invoice names (`resolve`), by both sides naming the same
+  // split (`offer`), or by the deadline (`settle-dispute`).
+  const milestoneDetails = {
+    deliver: (body: unknown) => schemas.deliver.parse(body),
+    dispute: () => ({}),
+    resolve: (body: unknown) => schemas.resolve.parse(body),
+    offer: (body: unknown) => schemas.offer.parse(body),
+  };
+  for (const action of ["deliver", "dispute", "resolve", "offer"] as const) {
     app.post(
       `/api/invoices/:id/milestones/:idx/${action}/prepare`,
       writes,
@@ -635,12 +676,22 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
           schemas.invoiceId.parse(req.params.id),
           schemas.milestoneIndex.parse(req.params.idx),
           action,
-          action === "deliver" ? schemas.deliver.parse(req.body ?? {}).fileHash : undefined,
-          action === "resolve" ? schemas.resolve.parse(req.body ?? {}).payStudio : undefined,
+          milestoneDetails[action](req.body ?? {}),
         ),
       ),
     );
   }
+  app.post(
+    "/api/invoices/:id/settle-dispute",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      return mutate(
+        () => service.settleLapsedDispute(id),
+        (r) => afterRelease(id, r.receipt.milestone_index, r.txHash),
+      );
+    }),
+  );
   // A delivery travels in two steps: its hash goes on the ledger, then the sealed file comes here.
   const parcelDesk = () => {
     if (!parcels) throw new HttpError(409, "this server keeps no files", "ParcelsOff");
@@ -737,7 +788,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // a plain transfer. No signature and no trusted party on any of these.
   app.get(
     "/api/invoices/:id/deposit-box",
-    wrap(async (req) => service.depositBox(schemas.invoiceId.parse(req.params.id), schemas.boxPayer.parse(req.query).payer)),
+    wrap(async (req) => {
+      const { payer, pay } = schemas.boxPayer.parse(req.query);
+      return service.depositBox(schemas.invoiceId.parse(req.params.id), payer, pay);
+    }),
   );
   app.post(
     "/api/invoices/:id/fund-from-box",
@@ -753,7 +807,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     app.post(
       "/api/invoices/:id/autopay/prepare",
       writes,
-      wrap(async (req) => autopay.prepare(schemas.invoiceId.parse(req.params.id), schemas.autopayPayer.parse(req.body ?? {}).payer)),
+      wrap(async (req) => {
+        const { payer, pay } = schemas.autopayPayer.parse(req.body ?? {});
+        return autopay.prepare(schemas.invoiceId.parse(req.params.id), payer, pay);
+      }),
     );
     app.post(
       "/api/invoices/:id/autopay/submit",

@@ -121,6 +121,7 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
     studioDeliver: async () => null,
     studioArbitrate: async () => ({ txHash: TX_HASH, tx }),
     claimMilestone: async () => ({ txHash: TX_HASH, tx, receipt: { milestone_index: 0 } }),
+    settleLapsedDispute: async () => ({ txHash: TX_HASH, tx, receipt: { milestone_index: 0 } }) as never,
     selfTest: async () => ({ pass: true, passed: 5, total: 5, elapsedMs: 1, xlmSpent: "0", checks: [] }),
     receipt: async () => ({}) as never,
     stats: async () => ({}) as never,

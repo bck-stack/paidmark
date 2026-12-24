@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { saveCancelCode, type InvoiceDetail, type InvoiceView } from "../api";
 import { ModeProvider } from "../mode";
@@ -30,6 +30,9 @@ function renderTab(inv: InvoiceView, opts: { detail?: InvoiceDetail; others?: In
       expiresAtLedger: 1,
     }),
     [`POST /api/invoices/${inv.id}/submit-cancel`]: () => ({ invoiceId: Number(inv.id), txHash: TX, tx, refundedStroops: inv.funded_amount, payer: DEMO_PAYER, status: "Refunded", authorizedBy: "creator-passkey" }),
+    [`POST /api/invoices/${inv.id}/settle-dispute`]: () => ({ txHash: TX, tx, receipt: {} }),
+    [`POST /api/invoices/${inv.id}/milestones/0/offer/prepare`]: () => ({ requestId: PREPARE_ID, challengeHex32: "33".repeat(32), signer: MY_PASSKEY, action: "offer_split", expiresAtLedger: 1 }),
+    [`POST /api/invoices/${inv.id}/milestones/submit`]: () => ({ txHash: TX, tx, result: null }),
     [`POST /api/invoices/${inv.id}/cancel`]: () => ({ invoiceId: Number(inv.id), txHash: TX, tx, refundedStroops: inv.funded_amount, payer: DEMO_PAYER, status: "Refunded", authorizedBy: "relayer-cancel-code" }),
   });
   render(
@@ -118,6 +121,24 @@ describe("EscrowTab milestone review and showcase", () => {
     renderTab(inv, { detail });
     expect((await screen.findByTestId("review-1")).textContent).toContain("The client disputed this milestone");
     expect(screen.getByText("Disputed")).toBeTruthy();
+  });
+
+  it("lets the studio answer the client's split, and anyone settle once the time is over", async () => {
+    const inv = makeInvoice({ id: "1037", arbiter: null, splits: [{ recipient: MY_PASSKEY, bps: 10_000 }] });
+    const disputedUntil = (at: number) => {
+      const detail = makeDetail(inv);
+      detail.milestoneReview![0] = { ...detail.milestoneReview![0]!, delivered_at: String(now - 7200), review_ends_at: String(now + 4 * 86_400), disputed: true, disputed_at: String(now - 3600), dispute_timeout_at: String(at), payer_offer: 3000, contractor_offer: null };
+      return detail;
+    };
+    const calls = renderTab(inv, { detail: disputedUntil(now + 86_400) });
+    fireEvent.click(await screen.findByTestId("split-accept"));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/milestones/submit"))).toBe(true));
+    expect(calls.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "studio", studioBps: 3000 });
+    cleanup();
+    const late = renderTab(inv, { detail: disputedUntil(now - 1) });
+    fireEvent.click(await screen.findByTestId("settle-0"));
+    await waitFor(() => expect(late.some((c) => c.path === "/api/invoices/1037/settle-dispute")).toBe(true));
+    expect(screen.queryByTestId("split-talk")).toBeNull();
   });
 
   it("features both funded showcase invoices: #1003 (XLM) and the USDC showcase", async () => {

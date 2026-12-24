@@ -8,7 +8,7 @@ import { invoicePayUri } from "./components/ExternalWalletPay";
 import { reviewReminder, timeLeft } from "./components/ReviewCard";
 import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
-import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
+import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, USDC_SAC, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
 import { createPasskeyAccount } from "./passkeyAccount";
 import { signChallenge, type WalletRecord } from "./wallet";
 
@@ -53,17 +53,62 @@ function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null, bo
   return calls;
 }
 
+describe("an amount that follows the date", () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const day = 86_400;
+  /** 2% off for a while, then due, then 5% more. The token costs exactly the invoice amount. */
+  const open = (earlyIn: number, dueIn: number, live = "20000000") => {
+    const dates = { early_until: String(now() + earlyIn), early_bps: 200, due_ts: String(now() + dueIn), late_bps: 500 };
+    const inv = makeInvoice({ id: "1040", status: "Draft", payer: null, pay_symbol: "EURC", invoice_amount_e7: "20000000", quoted_pay_amount_stroops: "20000000", funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0", dates });
+    mockFetch({ "GET /api/invoices/1040": () => makeDetail(inv, { liveQuote: { ...quote("EURC"), pay_amount_stroops: live }, txs: { funding: null, releases: {} } }), "GET /api/quote\\?.*": () => quote("EURC") });
+    render(<ModeProvider><ClientCheckout invoiceId={1040} state={makeState([inv])} wallet={null} onWallet={onWallet} /></ModeProvider>);
+  };
+  const current = () => document.querySelector("[aria-current=step]")!.getAttribute("data-testid");
+
+  it("shows all three amounts before anything is paid, and that the discount comes back", async () => {
+    open(day, 2 * day);
+    const terms = await screen.findByTestId("pay-dates");
+    expect([...terms.querySelectorAll("li")].map((x) => x.textContent!.match(/[\d.]+ EUR$/)![0].slice(-8))).toEqual(["1.96 EUR", "2.00 EUR", "2.10 EUR"]);
+    expect(current()).toBe("pay-date-early");
+    expect(screen.getByTestId("pay-dates-note").textContent).toContain("Send the full 2.0000 EURC. The contract looks at the date and sends 2%, 0.0400 EURC, back to you");
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.0000 EURC");
+  });
+
+  it("asks for the plain amount after the discount, and names the fee after the due date", async () => {
+    open(-day, day);
+    expect((await screen.findByTestId("pay-dates-note")).textContent).toMatch(/^Due on .* After that, 5% is added once\.$/);
+    expect(current()).toBe("pay-date-plain");
+    cleanup();
+    open(-2 * day, -day, "21000000");
+    expect((await screen.findByTestId("pay-dates-note")).textContent).toContain("includes the 5% for a late payment");
+    expect(current()).toBe("pay-date-late");
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.1000 EURC");
+    // The rate did not move, so nothing asks for a new quote.
+    expect((screen.getByTestId("checkout-pay-demo") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says afterwards what came back or was added", async () => {
+    renderCheckout(makeInvoice({ id: "1040", pay_symbol: "EURC", funded_amount: "19600000", discount_amount: "400000" }));
+    expect((await screen.findByTestId("checkout-discount")).textContent).toContain("0.0400 EURC came back to the client");
+    cleanup();
+    renderCheckout(makeInvoice({ id: "1040", pay_symbol: "EURC", late_fee_e7: "1000000" }));
+    expect((await screen.findByTestId("checkout-late-fee")).textContent).toContain("includes 0.10 EUR");
+    expect(screen.queryByTestId("pay-dates")).toBeNull();
+  });
+});
+
 describe("the client's review", () => {
   const HASH = "cd".repeat(32);
   const now = () => Math.floor(Date.now() / 1000);
   const reviewOf = (over: object) => ({ milestone_index: 0, released: false, delivered_at: String(now() - 60), review_ends_at: String(now() - 60 + 7 * 86_400), disputed: false, disputed_at: "0", dispute_timeout_at: "0", file_hash: HASH, ...over });
   const studio = { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, delivered: [0], files: [] };
-  function show(inv: InvoiceView, first: object, wallet: WalletRecord | null = makeWallet()) {
+  function show(inv: InvoiceView, first: object, wallet: WalletRecord | null = makeWallet(), after?: object, paid?: object) {
     let review = first;
+    let receipts: object[] = [];
     let current = inv;
     const detail = () => {
       const d = makeDetail(current);
-      return { ...d, milestoneReview: [review, d.milestoneReview![1]] };
+      return { ...d, receipts, milestoneReview: [review, d.milestoneReview![1]] };
     };
     const calls = mockFetch({
       [`GET /api/invoices/${inv.id}`]: detail,
@@ -71,8 +116,11 @@ describe("the client's review", () => {
       [`GET /api/invoices/${inv.id}/notifications`]: () => ({ delivery: null, studio, follow: "https://t.me/a_bot?start=watch_1008" }),
       [`POST /api/invoices/${inv.id}/milestones/0/dispute/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "dispute_milestone", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/0/resolve/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.arbiter, action: "resolve_dispute", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/milestones/0/offer/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "offer_split", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/settle-dispute`]: () => ({ txHash: TX, tx, receipt: {} }),
       [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
-        review = reviewOf({ disputed: true, disputed_at: String(now()) });
+        review = after ?? reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400) });
+        if (paid) receipts = [paid];
         return { action: "dispute", txHash: TX, tx, result: null };
       },
       [`POST /api/invoices/${inv.id}/studio/arbitrate`]: (b) => {
@@ -97,10 +145,11 @@ describe("the client's review", () => {
     expect(screen.getByTestId("follow-telegram").getAttribute("href")).toContain("start=watch_1008");
     fireEvent.click(screen.getByTestId("checkout-dispute"));
     const arbiter = await screen.findByTestId("arbiter-client");
-    expect(screen.getByTestId("review-state").textContent).toBe("Disputed");
+    expect(screen.getByTestId("review-state").textContent).toBe("Disputed, 14 days to settle");
+    expect(screen.getByTestId("review-note").textContent).toContain("50% goes to the studio and 50% back to you");
     expect(screen.queryByTestId("checkout-release")).toBeNull();
     // The answer is given: the box below must not say any more that silence pays the studio.
-    expect(screen.getByTestId("keep-me-posted").textContent).toContain("stays locked while the arbiter decides");
+    expect(screen.getByTestId("keep-me-posted").textContent).toContain("stays locked until this is settled");
     expect(screen.getByTestId("keep-me-posted").textContent).not.toContain("goes to the studio");
     expect(arbiter.textContent).toContain("refund 5.34 USDC");
     fireEvent.click(arbiter);
@@ -112,9 +161,9 @@ describe("the client's review", () => {
   });
 
   it("leaves the decision to the arbiter the invoice names, who signs it with a key of their own", async () => {
-    const disputed = reviewOf({ disputed: true, disputed_at: String(now()) });
+    const disputed = reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400) });
     show(makeInvoice({ payer: MY_PASSKEY, arbiter: ESCROW }), disputed);
-    expect((await screen.findByTestId("review-note")).textContent).toContain("until the arbiter you both know");
+    expect((await screen.findByTestId("review-note")).textContent).toContain("The arbiter you both know, CCF27...ONEK, can decide too");
     expect(screen.queryByTestId("arbiter")).toBeNull();
     cleanup();
     const calls = show(makeInvoice({ arbiter: MY_PASSKEY }), disputed);
@@ -124,6 +173,35 @@ describe("the client's review", () => {
     await waitFor(() => expect(calls.some((c) => c.path === "/api/invoices/1008/milestones/submit")).toBe(true));
     expect(calls.find((c) => c.path.endsWith("/resolve/prepare"))!.body).toEqual({ payStudio: false });
     expect(calls.some((c) => c.path.endsWith("/studio/arbitrate"))).toBe(false);
+  });
+
+  it("settles a dispute by a split both sides name", async () => {
+    const open = (over: object) => reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400), payer_offer: null, contractor_offer: null, ...over });
+    const inv = makeInvoice({ payer: MY_PASSKEY, arbiter: null });
+    const offered = show(inv, open({}), makeWallet(), open({ payer_offer: 3000 }));
+    expect((await screen.findByTestId("review-note")).textContent).toContain("This invoice has no arbiter");
+    expect(screen.queryByTestId("arbiter")).toBeNull();
+    fireEvent.change(screen.getByTestId("split-range"), { target: { value: "3000" } });
+    expect(screen.getByTestId("split-parts").textContent).toBe("1.86 USDC back to you, 0.80 USDC to the studio");
+    fireEvent.click(screen.getByTestId("split-offer"));
+    expect((await screen.findByTestId("split-withdraw")).textContent).toBe("Take my offer back");
+    expect(offered.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 3000 });
+    cleanup();
+    const receipt = { invoice_id: "1008", milestone_index: 0, label: "Brand kit", payout_amount: "13355262", payouts: [] };
+    const accepted = show(inv, open({ payer_offer: 3000, contractor_offer: 5000 }), makeWallet(), reviewOf({ released: true, disputed: false }), receipt);
+    expect((await screen.findByTestId("split-note")).textContent).toContain("You offered 30%, the studio asks for 50%");
+    fireEvent.click(screen.getByTestId("split-accept"));
+    expect((await screen.findByTestId("split-result-0")).textContent).toContain("1.33 USDC back to the client");
+    expect(accepted.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 5000 });
+    expect(screen.getByTestId("checkout-tx").textContent).toContain("Settled, both sides are paid");
+  });
+
+  it("lets anyone apply the invoice's own split once the time to settle is over", async () => {
+    const calls = show(makeInvoice({ undecided_bps: 7000 }), reviewOf({ disputed: true, disputed_at: String(now() - 7200), dispute_timeout_at: String(now() - 1) }), null);
+    expect((await screen.findByTestId("review-note")).textContent).toContain("70% goes to the studio and 30% back to the client");
+    expect(screen.queryByTestId("arbiter")).toBeNull();
+    fireEvent.click(screen.getByTestId("settle-dispute"));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/invoices/1008/settle-dispute")).toBe(true));
   });
 
   it("writes a calendar entry with an alarm one day before the review ends", () => {
@@ -224,7 +302,7 @@ describe("ClientCheckout", () => {
     expect((await screen.findByTestId("return-deposit-result")).textContent).toContain("1.2500000 USDC");
     expect(calls.filter((c) => c.method === "POST").map((c) => [c.path, c.body])).toEqual([
       [`/api/invoices/${inv.id}/refund-box`, { payer: DEMO_PAYER }],
-      [`/api/invoices/${inv.id}/refund-unallocated`, { payer: DEMO_PAYER }],
+      [`/api/invoices/${inv.id}/refund-unallocated`, { payer: DEMO_PAYER, pay: "USDC" }],
     ]);
   });
 
@@ -382,8 +460,8 @@ describe("ClientCheckout: first-time client", () => {
     });
     fireEvent.click(button);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", "helper", 1040);
-    expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress });
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", "helper", { invoiceId: 1040, symbol: "USDC" });
+    expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress, pay: "USDC" });
     expect(onWallet).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
     expect(noteAfterAccount).toBe("Your account is ready. Confirm the payment with your device.");
@@ -397,7 +475,7 @@ describe("ClientCheckout: first-time client", () => {
     expect(button.textContent).toBe("Pay with a New Passkey in This Browser");
     fireEvent.click(button);
     expect(await screen.findByText(/SlippageExceeded/)).toBeTruthy();
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", "helper", 1040);
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", "helper", { invoiceId: 1040, symbol: "USDC" });
     expect(onWallet).toHaveBeenCalledTimes(1);
   });
 
@@ -437,7 +515,7 @@ describe("ClientCheckout: Freighter (Varial) extension", () => {
     fireEvent.click(await screen.findByTestId("stellar-wallet-pay-button"));
     await waitFor(() => expect(posts(calls)).toHaveLength(2));
     expect(posts(calls)).toEqual([
-      ["fund/prepare", { payer: PAYER }],
+      ["fund/prepare", { payer: PAYER, pay: "USDC" }],
       ["fund/submit", { requestId: REQUEST, walletSignatureBase64: "c2ln" }],
     ]);
     expect(extension.signed).toEqual([["cHJl", { address: PAYER, networkPassphrase: "Test SDF Network ; September 2015" }]]);
@@ -473,6 +551,8 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
   const draft = (over: Partial<InvoiceView> = {}) =>
     makeInvoice({ id: "1040", status: "Draft", pay_symbol: "XLM", payer: null, funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0", ...over });
   const addressOf = (inv: InvoiceView) => deriveDepositBoxAddress({ escrowContractId: ESCROW, invoiceId: inv.id, payer: PAYER, networkPassphrase: "Test SDF Network ; September 2015" });
+  const token = (paySymbol: string, balanceStroops: string, dueStroops: string, fundable = false) => ({ paySymbol, balanceStroops, dueStroops, fundable, refundable: false });
+  const boxAt = (address: string, ...tokens: ReturnType<typeof token>[]) => ({ invoiceId: 1040, payer: PAYER, address, ...(tokens.find((t) => t.fundable) ?? tokens[0]!), tokens });
   const open = async () => {
     fireEvent.click(await screen.findByTestId("pay-mode-external"));
     fireEvent.change(screen.getByTestId("deposit-payer"), { target: { value: PAYER } });
@@ -482,7 +562,7 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
   it("derives the address in the browser once the payer is named, without a memo", async () => {
     const inv = draft();
     const address = await addressOf(inv);
-    renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "0", dueStroops: "929146430", fundable: false, refundable: false }));
+    renderCheckout(inv, null, () => (boxAt(address, token("XLM", "0", "929146430", false))));
     fireEvent.click(await screen.findByTestId("pay-mode-external"));
     expect(screen.queryByTestId("deposit-address")).toBeNull();
     expect((await open()).textContent).toBe(address);
@@ -500,24 +580,47 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
   it("locks the payment by itself when the money covers the invoice, exactly once", async () => {
     const inv = draft();
     const address = await addressOf(inv);
-    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "929146430", dueStroops: "929146430", fundable: true, refundable: false }));
+    const calls = renderCheckout(inv, null, () => (boxAt(address, token("XLM", "929146430", "929146430", true))));
     await open();
     await screen.findByTestId("reconcile-result");
     const posts = calls.filter((c) => c.method === "POST");
     expect(posts.map((c) => [c.path, c.body])).toEqual([["/api/invoices/1040/fund-from-box", { mode: "already-sent", payer: PAYER }]]);
   });
 
+  it("asks for the token the client picked, and takes whichever one arrives", async () => {
+    const inv = draft({ pay_symbol: "EURC", quoted_pay_amount_stroops: "20000000", also_accepts: [{ symbol: "USDC", token: USDC_SAC, quoted_pay_amount_stroops: "21400000", quoted_fx_rate_e7: "10700000" }] });
+    const address = await addressOf(inv);
+    let arrived = false;
+    const calls = renderCheckout(inv, null, () => boxAt(address, token("EURC", "0", "20000000"), token("USDC", arrived ? "21400000" : "0", "21400000", arrived)));
+    fireEvent.click(await screen.findByTestId("pay-token-USDC"));
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.1400 USDC");
+    await open();
+    expect(screen.getByTestId("sep7-amount").textContent).toBe("2.14 USDC");
+    expect(screen.getByTestId("deposit-note").textContent).toContain("It takes USDC or EURC");
+    fireEvent.click(screen.getByTestId("pay-token-EURC"));
+    expect(screen.getByTestId("sep7-amount").textContent).toBe("2 EURC");
+    expect(screen.getByTestId("deposit-address").textContent).toBe(address);
+    arrived = true;
+    fireEvent.change(screen.getByTestId("deposit-payer"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("deposit-payer"), { target: { value: PAYER } });
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/fund-from-box")).map((c) => c.body)).toEqual([{ mode: "already-sent", payer: PAYER }]));
+    // The test bank sells USDC only, so that way pays this euro invoice in USDC without a new one.
+    fireEvent.click(screen.getByTestId("pay-mode-bank"));
+    expect(screen.queryByTestId("bank-usdc-only")).toBeNull();
+    expect(screen.getByText(/Amount due now/).textContent).toContain("USDC");
+  });
+
   it("says how much is missing after a partial payment", async () => {
     const inv = draft();
     const address = await addressOf(inv);
-    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "900000000", dueStroops: "929146430", fundable: false, refundable: false }));
+    const calls = renderCheckout(inv, null, () => (boxAt(address, token("XLM", "900000000", "929146430", false))));
     await open();
     await waitFor(() => expect(screen.getByTestId("deposit-status").textContent).toContain("2.9146 XLM is still missing"));
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("warns instead of showing an address when the server names a different one", async () => {
-    renderCheckout(draft(), null, () => ({ invoiceId: 1040, payer: PAYER, address: ESCROW, paySymbol: "XLM", balanceStroops: "0", dueStroops: "1", fundable: false, refundable: false }));
+    renderCheckout(draft(), null, () => (boxAt(ESCROW, token("XLM", "0", "1", false))));
     await open().catch(() => undefined);
     await screen.findByText(/different deposit address than this browser computed/);
     expect(screen.queryByTestId("deposit-address")).toBeNull();
@@ -526,12 +629,12 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
   it("matches a transfer to the shared W... address through the arbiter", async () => {
     const inv = draft();
     const address = await addressOf(inv);
-    const calls = renderCheckout(inv, null, () => ({ invoiceId: 1040, payer: PAYER, address, paySymbol: "XLM", balanceStroops: "0", dueStroops: "929146430", fundable: false, refundable: false }));
+    const calls = renderCheckout(inv, null, () => (boxAt(address, token("XLM", "0", "929146430", false))));
     await open();
     fireEvent.click(screen.getByTestId("sep7-reconcile"));
     await screen.findByTestId("reconcile-result");
     const sent = calls.find((c) => c.method === "POST")!;
-    expect([sent.path, sent.body]).toEqual(["/api/invoices/1040/reconcile", { payer: PAYER }]);
+    expect([sent.path, sent.body]).toEqual(["/api/invoices/1040/reconcile", { payer: PAYER, pay: "XLM" }]);
   });
 
   it("closes the ways to pay when the named website does not list the seller", async () => {
@@ -618,7 +721,7 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
   it("a USDC invoice's CLI command uses the USDC SAC", async () => {
     const inv = draft({ id: "1041", ...{ pay_symbol: "USDC", pay_token: makeInvoice().pay_token } });
     const address = await addressOf(inv);
-    renderCheckout(inv, null, () => ({ invoiceId: 1041, payer: PAYER, address, paySymbol: "USDC", balanceStroops: "0", dueStroops: "107074000", fundable: false, refundable: false }));
+    renderCheckout(inv, null, () => (boxAt(address, token("USDC", "0", "107074000", false))));
     await open();
     expect(screen.getByTestId("cli-command").textContent).toContain(`--id ${inv.pay_token} `);
     expect(screen.getByTestId("cli-command").textContent).toContain("--amount 107074000");

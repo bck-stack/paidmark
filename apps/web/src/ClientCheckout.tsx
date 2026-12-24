@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  acceptedSymbols,
+  afterDiscount,
   fromE7,
+  paidIn,
   plainE7,
+  quotedDue,
   slippageBps,
   splitAmount,
   type FxQuoteJson,
 } from "@paidmark/sdk/browser";
-import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type InvoiceView, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
 import { RecoveryFileCard } from "./components/RecoveryFileCard";
+import { PayDates } from "./components/PayDates";
 import { DeliveredWork } from "./components/DeliveredWork";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
@@ -28,7 +33,7 @@ import { StudioServer } from "./components/StudioServer";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
 import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
-import { cpu, currencyLabel, pct, usd } from "./format";
+import { cpu, currencyLabel, pct, periodLabel, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "./signer";
 import { connectStellarWallet } from "./stellarWallet";
@@ -47,6 +52,10 @@ const TX_LABEL: Record<string, string> = {
   dispute: "Dispute recorded, the money stays locked",
   "decide-client": "Refunded to the client",
   "decide-studio": "Paid to the studio",
+  "offer-split": "Your offer is on the ledger",
+  "drop-split": "Offer taken back",
+  "accept-split": "Settled, both sides are paid",
+  settle: "Settled by the terms of the invoice",
 };
 
 type MarketQuote = FxQuoteJson & { cpuInstructions: number };
@@ -74,6 +83,8 @@ export function ClientCheckout({
   const [lastTx, setLastTx] = useState<(TxInfo & { what: string }) | null>(null);
   const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
   const [payMode, setPayMode] = useState<"passkey" | "external" | "bank">("passkey");
+  /** The token the client chose; null keeps the invoice's first one. */
+  const [payWith, setPayWith] = useState<string | null>(null);
   const [lastDeposit, setLastDeposit] = useState<LockedDeposit | null>(null);
   const [biometric, setBiometric] = useState<boolean | null>(null);
   const [step, setStep] = useState<string | null>(null);
@@ -96,7 +107,13 @@ export function ClientCheckout({
     return () => clearInterval(t);
   }, [load]);
 
-  const inv = detail?.invoice;
+  const issued = detail?.invoice;
+  // Until it is paid, an invoice that accepts several tokens reads as an invoice in the chosen one.
+  const inUsdc = useMemo(() => (issued ? paidIn(issued, "USDC") : null), [issued]);
+  const inv = useMemo(() => {
+    if (!issued || issued.status !== "Draft") return issued;
+    return (payMode === "bank" ? inUsdc : null) ?? (payWith ? paidIn(issued, payWith) : null) ?? issued;
+  }, [issued, inUsdc, payMode, payWith]);
   const currency = inv ? currencyLabel(inv.invoice_currency) : "";
   useEffect(() => {
     if (!inv || (currency !== "EUR" && currency !== "USD")) return;
@@ -167,14 +184,22 @@ export function ClientCheckout({
   const fundingTx = detail.txs?.funding ?? null;
 
   // Amount due: live quote while unpaid, the locked amount once funded.
-  const dueStroops = isDraft ? (detail.liveQuote?.pay_amount_stroops ?? inv.quoted_pay_amount_stroops) : inv.funded_amount;
-  const drift = isDraft && detail.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
+  const dueIn = (option: InvoiceView) => (detail.liveQuotes?.[option.pay_symbol] ?? (option.pay_symbol === detail.invoice.pay_symbol ? detail.liveQuote : null))?.pay_amount_stroops ?? null;
+  const live = isDraft ? dueIn(inv) : null;
+  const dueStroops = isDraft ? (live ?? quotedDue(inv).toString()) : inv.funded_amount;
+  const drift = live ? slippageBps(quotedDue(inv), BigInt(live)) : null;
+  const choices = isDraft ? acceptedSymbols(detail.invoice) : [];
   const withinGuard = drift === null || drift <= inv.max_slippage_bps;
-  const payoutBase = BigInt(dueStroops || "0");
-  const withMargin = ((payoutBase * 101n) / 100n).toString();
+  const withMargin = ((BigInt(dueStroops) * 101n) / 100n).toString();
+  // What the studio is paid from: an early payment discount never gets there.
+  const payoutBase = isDraft ? afterDiscount(inv, BigInt(dueStroops)) : BigInt(inv.funded_amount);
   const stillLocked = payoutBase - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
   const untouched = !isDraft && stillLocked === payoutBase;
   const splitShares = splitAmount(payoutBase, inv.splits.map((s) => s.bps));
+  const receiptOf = (i: number) => detail.receipts.find((r) => r.milestone_index === i);
+  const paidOut = (i: number) => BigInt(receiptOf(i)?.payout_amount ?? 0);
+  // A milestone both sides settled for less than all of it: the rest went back to the client.
+  const milestoneShares = splitAmount(payoutBase, inv.milestones.map((m) => m.bps));
   const names = accountNames(state, wallet?.meta.accountAddress);
   const seller = sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress });
   // A fresh demo invoice keeps this invoice's asset.
@@ -202,11 +227,13 @@ export function ClientCheckout({
     }
   };
 
-  const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id))).tx);
+  const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id), inv.pay_symbol)).tx);
   // Every milestone of this invoice is already paid out (or it was
   // refunded), so there is nothing left to approve: make a fresh one.
   const refunded = inv.status === "Refunded";
   const exhausted = inv.status === "Completed" || inv.status === "Refunded";
+  const demoStudio = !!state && inv.splits[0]?.recipient === state.demoStudio.contractor;
+  const demoArbiter = demoStudio && !!inv.arbiter && inv.arbiter === state?.roles?.escrowArbiter;
   const openFresh = async () => {
     setBusy("fresh");
     setError(null);
@@ -244,22 +271,22 @@ export function ClientCheckout({
       setBusy(null);
     }
   };
-  const payWallet = () => run("Paid", async () => (await payInvoice(Number(inv.id), wallet!.meta.accountAddress, wallet, () => setSignAgain(true))).tx);
+  const payWallet = () => run("Paid", async () => (await payInvoice(Number(inv.id), wallet!.meta.accountAddress, wallet, () => setSignAgain(true), inv.pay_symbol)).tx);
   // First-time client: one press makes the passkey account and pays from it. If the
   // payment does not go through, the account stays and "Pay with my Passkey" is offered.
   const payNewPasskey = () =>
     run("Paid", async () => {
       try {
         setStep("Opening your account. The network fee is covered.");
-        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", Number(inv.id));
+        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", { invoiceId: Number(inv.id), symbol: inv.pay_symbol });
         onWallet(rec);
         setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
-        return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true))).tx;
+        return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true), inv.pay_symbol)).tx;
       } finally {
         setStep(null);
       }
     });
-  const payStellar = () => run("Paid", async () => (await payInvoice(Number(inv.id), await connectStellarWallet(), null, () => setSignAgain(true))).tx);
+  const payStellar = () => run("Paid", async () => (await payInvoice(Number(inv.id), await connectStellarWallet(), null, () => setSignAgain(true), inv.pay_symbol)).tx);
   const release = () => {
     const idx = nextMilestone;
     return run(
@@ -285,12 +312,28 @@ export function ClientCheckout({
     return run(
       payStudio ? "decide-studio" : "decide-client",
       async () => {
-        if (!inv.arbiter) return (await api.studioArbitrate(Number(inv.id), idx, payStudio)).tx;
+        if (demoArbiter) return (await api.studioArbitrate(Number(inv.id), idx, payStudio)).tx;
         const prep = await api.resolvePrepare(Number(inv.id), idx, payStudio);
         return (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       },
       (tx) => payStudio && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
     );
+  };
+  const offer = (studioBps: number | null) => {
+    const idx = nextMilestone;
+    const accepting = studioBps !== null && studioBps === (detail.milestoneReview?.[idx]?.contractor_offer ?? null);
+    return run(
+      studioBps === null ? "drop-split" : accepting ? "accept-split" : "offer-split",
+      async () => {
+        const prep = await api.offerPrepare(Number(inv.id), idx, "client", studioBps);
+        return (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
+      },
+      (tx) => accepting && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
+    );
+  };
+  const settle = () => {
+    const idx = nextMilestone;
+    return run("settle", async () => (await api.settleDispute(Number(inv.id))).tx, (tx) => setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })));
   };
   // An account without a payment, for a client whose money still has to come from somewhere else.
   const openAccount = async () => {
@@ -439,6 +482,7 @@ export function ClientCheckout({
           <p className="num mt-4 text-[34px] leading-none font-bold tracking-tight" data-testid="checkout-amount">
             {fromE7(inv.invoice_amount_e7, 2)} {currency}
           </p>
+          {isDraft && <PayDates inv={inv} dueStroops={dueStroops} />}
           <p className="num mt-2 text-[14px] text-ink-soft">
             {isDraft ? "Amount due now: " : untouched ? "Locked in escrow: " : "Paid: "}
             <span className="font-semibold text-ink">
@@ -449,6 +493,16 @@ export function ClientCheckout({
               <span className="text-ink-faint">
                 {" "}
                 at {fromE7(inv.locked_fx_rate_e7, 7)} {inv.pay_symbol} per {currency}
+              </span>
+            )}
+            {BigInt(inv.discount_amount) > 0n && (
+              <span className="block text-forest" data-testid="checkout-discount">
+                Paid early: {fromE7(inv.discount_amount, 4)} {inv.pay_symbol} came back to the client
+              </span>
+            )}
+            {BigInt(inv.late_fee_e7) > 0n && (
+              <span className="block" data-testid="checkout-late-fee">
+                Paid late: includes {fromE7(inv.late_fee_e7, 2)} {currency}
               </span>
             )}
             {!isDraft && !untouched && stillLocked > 0n && (
@@ -477,6 +531,20 @@ export function ClientCheckout({
                   ]}
                 />
               </div>
+              {choices.length > 1 && payMode !== "bank" && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-testid="pay-token">
+                  <Segmented
+                    value={inv.pay_symbol}
+                    onChange={setPayWith}
+                    testIdPrefix="pay-token"
+                    options={choices.map((symbol) => {
+                      const due = dueIn(paidIn(detail.invoice, symbol)!);
+                      return { value: symbol, label: due ? `${fromE7(due, 2)} ${symbol}` : symbol };
+                    })}
+                  />
+                  <span className="text-[12px] text-ink-faint">Same invoice, whichever you have. The studio takes {choices.slice(0, -1).join(", ")} or {choices.at(-1)}.</span>
+                </div>
+              )}
               {payMode === "passkey" ? (
                 <div className="flex flex-wrap gap-2" data-testid="passkey-pay">
                   {canCreatePasskey && demoPayable && (
@@ -523,7 +591,7 @@ export function ClientCheckout({
                   {inv.pay_symbol === "USDC" ? (
                     <>
                       {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
-                      <AnchorCard wallet={wallet} pay={{ invoiceId: Number(inv.id), dueStroops: withMargin, onPaid: load }} onOpenAccount={onOpenAccount} />
+                      <AnchorCard wallet={wallet} pay={{ invoiceId: Number(inv.id), symbol: inv.pay_symbol, dueStroops: withMargin, onPaid: load }} onOpenAccount={onOpenAccount} />
                       <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
                     </>
                   ) : (
@@ -548,7 +616,7 @@ export function ClientCheckout({
                   escrowId={escrowId}
                   onFund={(input) => void lockDeposit(input.mode, () => api.fundFromBox(Number(inv.id), input))}
                   onStellarWallet={() => void payStellar()}
-                  onReconcile={(payer) => void lockDeposit("reconcile", () => api.reconcile(Number(inv.id), payer))}
+                  onReconcile={(payer) => void lockDeposit("reconcile", () => api.reconcile(Number(inv.id), payer, inv.pay_symbol))}
                 />
               )}
             </div>
@@ -560,19 +628,21 @@ export function ClientCheckout({
           )}
           {isDraft && (
             <p className="text-[12px] text-ink-faint" data-testid="who-decides">
-              Your money stays in the escrow contract until you approve the work. If you object, {inv.arbiter ? <AddressLink address={inv.arbiter} head={5} tail={4} /> : "Paidmark's arbiter"} decides, and can only pay the studio or refund you.
-              {inv.arbiter && " The seller chose this arbiter; pay only if you know them too."}
+              Your money stays in the escrow contract until you approve the work. If you object, you and the studio can agree on any split
+              {demoArbiter ? ", or the demo arbiter decides" : inv.arbiter ? <>, or <AddressLink address={inv.arbiter} head={5} tail={4} /> decides</> : ""}. After {periodLabel(inv.decision_secs)} without a result, the contract itself gives {pct(inv.undecided_bps)} to the studio and {pct(10_000 - inv.undecided_bps)} back to you.
+              {inv.arbiter && !demoArbiter && " The seller chose this arbiter; pay only if you know them too."}
             </p>
           )}
           {detail.milestoneReview?.map(
-            (r, i) => r.released && r.file_hash && inv.splits[0]?.recipient !== state?.demoStudio.contractor && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} released />,
+            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && inv.splits[0]?.recipient !== state?.demoStudio.contractor && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} released />,
           )}
           {active && nextMilestone >= 0 && (
             <ReviewCard
               inv={inv}
               review={detail.milestoneReview?.[nextMilestone] ?? null}
               index={nextMilestone}
-              demoStudio={!!state && inv.splits[0]?.recipient === state.demoStudio.contractor}
+              demoStudio={demoStudio}
+              demoArbiter={demoArbiter}
               signer={releaseSigner}
               isArbiter={!!inv.arbiter && inv.arbiter === wallet?.meta.accountAddress}
               busy={busy}
@@ -591,6 +661,8 @@ export function ClientCheckout({
               onApprove={() => void release()}
               onDispute={() => void dispute()}
               onDecide={(payStudio) => void decide(payStudio)}
+              onOffer={(studioBps) => void offer(studioBps)}
+              onSettle={() => void settle()}
               onReload={load}
             />
           )}
@@ -633,6 +705,9 @@ export function ClientCheckout({
                 )}
                 {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
                 <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                {BigInt(lastDeposit.discountStroops ?? 0) > 0n && (
+                  <KV k="Discount for paying early, sent back to you" v={<span data-testid="deposit-discount">{fromE7(lastDeposit.discountStroops!, 7)} {inv.pay_symbol} <TxLink hash={lastDeposit.txHash} /></span>} />
+                )}
                 {lastDeposit.returned && (
                   <KV
                     k="Too much, sent back to you"
@@ -692,7 +767,13 @@ export function ClientCheckout({
                       </span>
                     )}
                   </span>
-                  {inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
+                  {receiptOf(i) && paidOut(i) < (milestoneShares[i] ?? 0n) ? (
+                    <span className="num shrink-0 text-right text-[12px]" data-testid={`split-result-${i}`}>
+                      <Badge tone="cobalt">Split</Badge>
+                      <span className="mt-1 block text-ink-soft">{fromE7(paidOut(i), 2)} {inv.pay_symbol} to the studio</span>
+                      <span className="block text-ink-soft">{fromE7(milestoneShares[i]! - paidOut(i), 2)} {inv.pay_symbol} back to the client</span>
+                    </span>
+                  ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
                 </li>
               ))}
             </ol>

@@ -1,20 +1,29 @@
 import { useState } from "react";
-import { fromE7 } from "@paidmark/sdk/browser";
+import { acceptedSymbols, fromE7 } from "@paidmark/sdk/browser";
 import { ApiError, api, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { ACCOUNT_RE } from "./ExternalWalletPay";
 import { Badge, Button, ErrorNote, TxLink, inputBase } from "./ui";
 
+/** Nothing of this payer in that place; the next one may hold it. */
+const EMPTY = new Set(["NothingToRefund", "PayerNotVerified", "TxAlreadyReconciled"]);
+
 type Refunded = { refundedStroops: string; paySymbol: string; txHash: string };
 
 /** The payer's own deposit address first; the shared W... address, through the arbiter, when that one is empty. */
-async function returnDeposit(invoiceId: number, payer: string): Promise<Refunded> {
-  try {
-    return await api.refundBox(invoiceId, payer);
-  } catch (e) {
-    if (!(e instanceof ApiError) || e.code !== "NothingToRefund") throw e;
-    return api.refundUnallocated(invoiceId, payer);
+async function returnDeposit(inv: InvoiceView, payer: string): Promise<Refunded> {
+  const id = Number(inv.id);
+  const tries = [() => api.refundBox(id, payer), ...acceptedSymbols(inv).map((symbol) => () => api.refundUnallocated(id, payer, symbol))];
+  let last: unknown;
+  for (const attempt of tries) {
+    try {
+      return await attempt();
+    } catch (e) {
+      if (!(e instanceof ApiError) || !EMPTY.has(e.code ?? "")) throw e;
+      last = e;
+    }
   }
+  throw last;
 }
 
 /**
@@ -34,7 +43,7 @@ export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
     setError(null);
     setDone(null);
     try {
-      setDone(await returnDeposit(Number(inv.id), sender));
+      setDone(await returnDeposit(inv, sender));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

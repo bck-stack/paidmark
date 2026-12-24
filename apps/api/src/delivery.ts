@@ -304,6 +304,8 @@ const EVENT_TYPE: Record<string, WebhookEventType> = {
   milestone_delivered: "milestone.delivered",
   milestone_dispute_opened: "milestone.disputed",
   milestone_dispute_resolved: "milestone.dispute_resolved",
+  split_offered: "milestone.split_offered",
+  milestone_split: "milestone.split",
   milestone_released: "milestone.released",
   invoice_refunded: "invoice.refunded",
 };
@@ -316,8 +318,10 @@ const SUMMARY: Record<string, string> = {
   "milestone.delivered": "work delivered, review started",
   "milestone.disputed": "milestone disputed by the client",
   "milestone.dispute_resolved": "dispute resolved",
+  "milestone.split_offered": "one side offered to split a milestone",
+  "milestone.split": "milestone split between both sides",
   "milestone.released": "milestone approved and paid out",
-  "invoice.completed": "completed, every milestone paid out",
+  "invoice.completed": "completed, every milestone settled",
   "invoice.refunded": "refunded to the client",
 };
 
@@ -345,7 +349,7 @@ export interface DeliveryEngineOptions {
 }
 
 /** Steps a client wants to hear about: work to review, and where the money went. */
-const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set(["milestone.delivered", "milestone.dispute_resolved", "milestone.released", "invoice.refunded"]);
+const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set(["milestone.delivered", "milestone.dispute_resolved", "milestone.split_offered", "milestone.split", "milestone.released", "invoice.refunded"]);
 /** Chats per invoice: the client, the studio, and a few people around them. */
 const MAX_CHATS = 5;
 

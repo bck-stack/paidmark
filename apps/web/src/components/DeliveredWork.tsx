@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { base64UrlDecode, hexToBytes, openSealed, parcelHash, sha256HexOf, slipProblem, type ParcelSlip } from "@paidmark/sdk/browser";
 import { api, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
+import { sha256Hex } from "../fileHash";
 import { downloadBytes } from "../receipts";
 import { fileSize } from "./DeliverPanel";
 import { Button, ErrorNote } from "./ui";
@@ -27,7 +28,7 @@ export async function fetchPaidFile(id: number, slip: ParcelSlip): Promise<Uint8
 }
 
 /** What the client gets to see of one delivered milestone: the marked preview before paying, the file after. */
-export function DeliveredWork({ id, index, label, ledgerHash, released }: { id: number; index: number; label: string; ledgerHash: string | null; released: boolean }) {
+export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter = false }: { id: number; index: number; label: string; ledgerHash: string | null; released: boolean; arbiter?: boolean }) {
   const [view, setView] = useState<ParcelView | null>(null);
   const [looked, setLooked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -70,7 +71,7 @@ export function DeliveredWork({ id, index, label, ledgerHash, released }: { id: 
   if (view.locked) {
     return (
       <p className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid={`parcel-locked-${index}`}>
-        {linkSecret(id) ? `The link you opened is not the one for "${label}".` : `A file was handed in for "${label}".`} Open the link that the studio sent with this delivery to {released ? "get it" : "see its preview"}.
+        {linkSecret(id) ? `The link you opened is not the one for "${label}".` : `A file was handed in for "${label}".`} {arbiter ? "Ask one of the two sides for the link of this invoice to see its preview" : `Open the link that the studio sent with this delivery to ${released ? "get it" : "see its preview"}`}.
       </p>
     );
   }
@@ -112,7 +113,26 @@ export function DeliveredWork({ id, index, label, ledgerHash, released }: { id: 
           {view.preview ? "" : "The studio added no preview; ask for one before you approve. "}The finished file is here already, locked. It opens on this page as soon as you approve, and it must be exactly the file the studio signed for.
         </p>
       )}
+      {arbiter && <FileCheck fileHash={slip.file} />}
       <ErrorNote error={error} />
+    </div>
+  );
+}
+
+/** The arbiter gets the finished file from the studio by any way they like; this says whether it is the one it signed for. */
+function FileCheck({ fileHash }: { fileHash: string }) {
+  const [same, setSame] = useState<boolean | null>(null);
+  return (
+    <div className="mt-3 border-t border-line pt-3 text-[13px]" data-testid="arbiter-file-check">
+      <label className="block">
+        Ask the studio for the finished file, then choose it here to see whether it is the one that is locked. It stays on this device.
+        <input type="file" className="mt-2 block w-full text-[12px]" onChange={(e) => { const f = e.target.files?.[0]; setSame(null); if (f) void sha256Hex(f).then((h) => setSame(h === fileHash)); }} data-testid="arbiter-file" />
+      </label>
+      {same !== null && (
+        <p className={`mt-2 font-semibold ${same ? "text-forest" : "text-brick"}`} data-testid="arbiter-file-result">
+          {same ? "This is the file the studio delivered." : "This is not the file the studio delivered."}
+        </p>
+      )}
     </div>
   );
 }

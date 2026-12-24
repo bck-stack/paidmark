@@ -66,6 +66,7 @@ function harness(inv: Inv, opts: { payerBalance?: bigint } = {}) {
           invoice_currency: inv.currency,
           invoice_amount_e7: inv.amountE7,
           pay_symbol: pay,
+          also_accepts: [], dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 },
           pay_token: pay === "XLM" ? XLM_SAC : USDC_SAC,
           milestones: [{ label: "a", bps: 10_000 }],
           released: [false],

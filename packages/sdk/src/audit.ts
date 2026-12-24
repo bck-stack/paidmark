@@ -1,5 +1,5 @@
 import type { InvoiceJson, MilestoneReceiptJson } from "./deployment.js";
-import { splitAmount } from "./fx.js";
+import { bpsShare, splitAmount } from "./fx.js";
 import { scv } from "./stellar.js";
 import type { xdr } from "@stellar/stellar-sdk";
 
@@ -55,12 +55,16 @@ export function auditInvoice(inv: InvoiceJson, receipts: MilestoneReceiptJson[])
   const refunded = BigInt(inv.refunded_amount);
   const done = new Set<number>();
   let paid = 0n;
+  // What a split of a milestone gave back to the client instead of the contractor.
+  let returned = 0n;
   for (const r of receipts) {
     const i = r.milestone_index;
     const last = done.size === inv.milestones.length - 1;
-    const due = last ? funded - paid : (funded * BigInt(inv.milestones[i]?.bps ?? 0)) / 10_000n;
+    const due = last ? funded - paid - returned : (funded * BigInt(inv.milestones[i]?.bps ?? 0)) / 10_000n;
     const payout = BigInt(r.payout_amount);
-    same(`milestone ${i + 1} payout`, payout, due);
+    // A milestone both sides split pays the contractor less; the rest must show up as refunded.
+    if (payout < due) returned += due - payout;
+    else same(`milestone ${i + 1} payout`, payout, due);
     const shares = splitAmount(payout, inv.splits.map((s) => s.bps));
     checks++;
     const paidOut = r.payouts.every((p, k) => BigInt(p.amount) === shares[k] && p.recipient === inv.splits[k]?.recipient);
@@ -70,8 +74,21 @@ export function auditInvoice(inv: InvoiceJson, receipts: MilestoneReceiptJson[])
     done.add(i);
     paid += payout;
   }
+  checks++;
+  if (inv.status === "Refunded" ? refunded < returned : refunded !== returned) problems.push(`returned to the client: contract says ${refunded}, the splits returned ${returned}`);
   same("released total", BigInt(inv.released_amount), paid);
   same("released milestones", BigInt(inv.released.filter(Boolean).length), BigInt(done.size));
+  if (inv.status !== "Draft" && funded > 0n) {
+    // The date terms the client saw before paying are the ones that were applied.
+    const { early_until, early_bps, due_ts, late_bps } = inv.dates;
+    const paidAt = Number(inv.funded_at);
+    const late = Number(due_ts) > 0 && paidAt > Number(due_ts) ? bpsShare(BigInt(inv.invoice_amount_e7), late_bps) : 0n;
+    same("late fee", BigInt(inv.late_fee_e7), late);
+    const discount = BigInt(inv.discount_amount);
+    const most = paidAt <= Number(early_until) ? bpsShare(funded + discount, early_bps) + 1n : 0n;
+    checks++;
+    if (discount < 0n || discount > most) problems.push(`early payment discount: contract says ${discount}, the terms allow ${most}`);
+  }
   const held = funded - paid - refunded;
   if (inv.status === "Draft" || inv.status === "Completed" || inv.status === "Refunded") same("money still held", 0n, held);
   else {

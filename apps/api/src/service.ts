@@ -7,6 +7,7 @@
  * therefore never hold XLM for fees.
  */
 import type { AutopayDraft, AutopayOrder } from "./autopay.js";
+import { STUDIO_MIN_SPLIT_BPS } from "./demo-studio.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { horizonAccount, horizonGet } from "./horizon.js";
@@ -42,6 +43,9 @@ import {
   TESTNET_USDC_ISSUER,
   testnetIssuerOf,
   payProblem,
+  paidIn,
+  acceptedSymbols,
+  coversInvoice,
   type PaySymbol,
   TransactionBuilder,
   PaidmarkContractError,
@@ -97,6 +101,7 @@ import {
   type ApiService,
   type CancelResult,
   type DepositBoxInfo,
+  type DepositBoxToken,
   type FundFromBoxInput,
   type FundFromBoxResult,
   type RefundBoxResult,
@@ -115,6 +120,7 @@ import {
   type InvoiceDetail,
   type InvoiceView,
   type MilestoneAction,
+  type MilestoneDetails,
   type MilestoneReviewJson,
   type PasskeyAccountInfo,
   type PrepareCreateInput,
@@ -158,14 +164,15 @@ const DEMO_PAYER_USDC_STOCK_STROOPS = 120_000_000n;
 const DEMO_PAYER_USDC_LOW_STROOPS = 70_000_000n;
 /** Most milestones an invoice can have, as in the escrow contract. */
 const MAX_MILESTONES = 5;
+/** Dispute terms of an invoice that sets none: two weeks to agree, then half each. */
+const DEFAULT_DECISION_HOURS = 14 * 24;
+const DEFAULT_UNDECIDED_BPS = 5_000;
 /** What the demo wallet sends on top when it is asked to pay too much (0.50). */
 const DEMO_EXCESS_STROOPS = 5_000_000n;
 /** Most EURC one demo payment gets. EURC has no market on the Testnet SDEX, so the stock comes from Circle's faucet. */
 const DEMO_EURC_CAP_STROOPS = 100_000_000n;
 /** Below this the demo studio's EURC is collected in the background: three visitors at 2 EURC. */
 const DEMO_EURC_LOW_STROOPS = 60_000_000n;
-/** Below 0.01 of the asset an excess payment is not worth a transaction; it stays refundable. */
-const MIN_EXCESS_STROOPS = 100_000n;
 /** Starting balance of a demo studio account: its reserve with two trustlines, and some room. */
 const STUDIO_ACCOUNT_XLM = "5";
 /** Top-ups bring the demo payer to the quote plus this amount. */
@@ -202,7 +209,7 @@ interface Pending {
 const BOX_WATCH_MS = 60 * 60_000;
 const BOX_WATCH_MAX = 100;
 /** Actions submitted through the generic `submitPrepared`. */
-const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve"]);
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
 class Mutex {
@@ -230,6 +237,28 @@ function txInfo(r: InvokeResult): TxInfo {
     userFeeStroops: 0,
   };
 }
+
+/** `DateTerms` of the escrow, counted from now: until when a discount applies, and what a payment after the due date adds. */
+function dateTerms(input: CreateInvoiceInput, now: number): xdr.ScVal {
+  const at = (days: number | undefined) => scv.u64(days === undefined ? 0 : now + Math.round(days * 86_400));
+  return scv.struct({
+    early_until: at(input.earlyDays),
+    early_bps: scv.u32(input.earlyBps ?? 0),
+    due_ts: at(input.dueDays),
+    late_bps: scv.u32(input.lateBps ?? 0),
+  });
+}
+
+/** `DisputeTerms` of the escrow: who decides, how long that may take, and what happens without a decision. */
+function disputeTerms(arbiter: string | null, decisionHours = DEFAULT_DECISION_HOURS, undecidedBps = DEFAULT_UNDECIDED_BPS): xdr.ScVal {
+  return scv.struct({
+    arbiter: scv.option(arbiter ? scv.address(arbiter) : null),
+    decision_secs: scv.u64(decisionHours * 3_600),
+    undecided_bps: scv.u32(undecidedBps),
+  });
+}
+
+const tokenOfBox = (box: Pick<DepositBoxInfo, "tokens"> & DepositBoxToken, symbol: string): DepositBoxToken => box.tokens.find((t) => t.paySymbol === symbol) ?? box;
 
 function contractErrorName(e: unknown): string {
   if (e instanceof PaidmarkContractError) return e.errorName ?? e.message;
@@ -502,8 +531,24 @@ export class LiveService implements ApiService {
     }
   }
 
-  private async liveQuote(id: number): Promise<FxQuoteJson> {
-    return (await this.chain.read<FxQuoteJson>(this.escrowId(), "quote_invoice", [scv.u64(id)])).value;
+  private async liveQuote(id: number, pay: string): Promise<FxQuoteJson> {
+    return (await this.chain.read<FxQuoteJson>(this.escrowId(), "quote_invoice", [scv.u64(id), scv.symbol(pay)])).value;
+  }
+
+  /** Invoice and live quote in the token the client chose; the first token of the invoice without a choice. */
+  private async forPayment(id: number, pay?: PaySymbol): Promise<{ inv: InvoiceView; quoted: Promise<FxQuoteJson> }> {
+    const early = pay ? this.liveQuote(id, pay) : null;
+    early?.catch(() => undefined);
+    const inv = this.inPayToken(await this.readInvoice(id), pay);
+    const quoted = early ?? this.liveQuote(id, inv.pay_symbol);
+    quoted.catch(() => undefined);
+    return { inv, quoted };
+  }
+
+  private inPayToken(inv: InvoiceView, pay?: string): InvoiceView {
+    const view = pay ? paidIn(inv, pay) : inv;
+    if (!view) throw new HttpError(400, `invoice ${inv.id} accepts ${acceptedSymbols(inv).join(" and ")}, not ${pay}`, "PayTokenNotAccepted");
+    return view;
   }
 
   private async xlmBalance(holder: string): Promise<bigint> {
@@ -863,16 +908,22 @@ export class LiveService implements ApiService {
     const receipts = (await this.chain.read<MilestoneReceiptJson[]>(this.escrowId(), "get_receipts", [scv.u64(id)])).value;
     let liveQuote: FxQuoteJson | null = null;
     let liveQuoteError: string | null = null;
+    const liveQuotes: Record<string, FxQuoteJson> = {};
     if (invoice.status === "Draft") {
-      try {
-        liveQuote = await this.liveQuote(id);
-      } catch (e) {
-        liveQuoteError = contractErrorName(e);
-      }
+      await Promise.all(
+        acceptedSymbols(invoice).map(async (symbol) => {
+          try {
+            liveQuotes[symbol] = await this.liveQuote(id, symbol);
+          } catch (e) {
+            if (symbol === invoice.pay_symbol) liveQuoteError = contractErrorName(e);
+          }
+        }),
+      );
+      liveQuote = liveQuotes[invoice.pay_symbol] ?? null;
     }
     const txs = this.txLog.get(id) ?? { funding: null, releases: {} };
     const [milestoneReview, heldShares] = await Promise.all([this.readReview(id), invoice.status === "Draft" || invoice.status === "Funded" ? [] : this.readHeldShares(id)]);
-    return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } }, milestoneReview, heldShares };
+    return { invoice, receipts, liveQuote, liveQuoteError, liveQuotes, txs: { funding: txs.funding, releases: { ...txs.releases } }, milestoneReview, heldShares };
   }
 
   private async readHeldShares(id: number): Promise<HeldShareJson[]> {
@@ -914,6 +965,8 @@ export class LiveService implements ApiService {
             disputed_at: String(r.disputed_at ?? "0"),
             dispute_timeout_at: String(r.dispute_timeout_at ?? "0"),
             file_hash: r.file_hash ?? null,
+            payer_offer: r.payer_offer ?? null,
+            contractor_offer: r.contractor_offer ?? null,
           }))
         : null;
     } catch (e) {
@@ -1005,7 +1058,8 @@ export class LiveService implements ApiService {
   private async startingMoney(account: string, input: DeployPasskeyInput): Promise<{ txHash: string | null; xlm: string | null }> {
     if (input.payInvoiceId !== undefined) {
       try {
-        const [inv, quote] = await Promise.all([this.readInvoice(input.payInvoiceId), this.liveQuote(input.payInvoiceId)]);
+        const { inv, quoted } = await this.forPayment(input.payInvoiceId, input.payWith);
+        const quote = await quoted;
         if (inv.status === "Draft" && !inv.payer && withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7)) {
           // The rate may move before the payment is signed; 2% more keeps the balance sufficient.
           return { txHash: await this.ensureSettlementFunds(account, inv, (BigInt(quote.pay_amount_stroops) * 102n) / 100n), xlm: null };
@@ -1134,7 +1188,7 @@ export class LiveService implements ApiService {
       muxedAddress: deriveInvoiceAddress(this.escrowId(), invoiceId),
       txHash: r.hash,
       tx: txInfo(r),
-      quote: await this.liveQuote(invoiceId),
+      quote: await this.liveQuote(invoiceId, input.pay),
       // Only ever returned here, to the caller that created the invoice.
       cancelCode: deriveCancelCode(this.channel.rawSecretKey(), invoiceId),
     };
@@ -1184,13 +1238,17 @@ export class LiveService implements ApiService {
         throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet ${input.pay} trustline, so a ${input.pay} release could not pay it; use a C... account or a G... account with a ${input.pay} trustline`, "RecipientNoTrustline");
       }
     }
+    // The demo studio has a demo arbiter. Any other invoice names its own, or nobody decides but the two sides.
+    const arbiter = input.arbiter ?? (input.splits ? null : this.arbiter.publicKey());
     if (input.arbiter) {
       if ([creator, input.payer, ...splits.map((s) => s.recipient)].includes(input.arbiter)) {
         throw new HttpError(400, "arbiter: must not be the seller, the client or anyone who gets paid by this invoice", "ArbiterIsParty");
       }
       if (!(await this.canSign(input.arbiter))) throw new HttpError(400, `arbiter: ${input.arbiter} is neither an open Stellar account nor a passkey account, so it could not decide a dispute`, "ArbiterCannotSign");
     }
-    const expiry = Math.floor(Date.now() / 1000) + input.expiryDays * 86_400;
+    const others = await this.otherTokens(input, splits);
+    const now = Math.floor(Date.now() / 1000);
+    const expiry = now + input.expiryDays * 86_400;
     return [
       scv.address(creator),
       scv.option(input.payer ? scv.address(input.payer) : null),
@@ -1199,12 +1257,44 @@ export class LiveService implements ApiService {
       scv.i128(toE7(input.amount)),
       scv.address(this.payTokenFor(input.pay)),
       scv.symbol(input.pay),
+      scv.vec(others.map((s) => scv.symbol(s))),
       scv.u32(input.slippageBps),
       scv.u64(expiry),
       scv.vec(input.milestones.map((m) => scv.struct({ label: scv.string(m.label), bps: scv.u32(m.bps) }))),
       scv.vec(splits.map((s) => scv.struct({ recipient: scv.address(s.recipient), bps: scv.u32(s.bps) }))),
-      scv.option(input.arbiter ? scv.address(input.arbiter) : null),
+      disputeTerms(arbiter, input.decisionHours, input.undecidedBps),
+      dateTerms(input, now),
+      scv.option(input.documentHash ? scv.bytes(hexToBytes(input.documentHash)) : null),
     ];
+  }
+
+  /**
+   * The further tokens the client may pay in. Named by the seller they must all
+   * work; without a choice a euro invoice takes EURC and USDC, as far as everyone
+   * paid by it can receive both and there is a price for both.
+   */
+  private async otherTokens(input: CreateInvoiceInput, splits: { recipient: string }[]): Promise<PaySymbol[]> {
+    const chosen = input.alsoAccept !== undefined;
+    const wanted = chosen ? [...new Set(input.alsoAccept)].filter((s) => s !== input.pay) : input.currency === "EUR" && input.pay !== "XLM" ? [input.pay === "EURC" ? ("USDC" as const) : ("EURC" as const)] : [];
+    const usable = await Promise.all(
+      wanted.map(async (pay) => {
+        try {
+          const [, stuck] = await Promise.all([this.quote(input.currency, input.amount, pay), this.cannotReceive(input.splits ? splits : [], pay)]);
+          if (stuck) throw new HttpError(400, `alsoAccept: ${stuck} could not be paid in ${pay}; it needs a Circle Testnet ${pay} trustline first`, "RecipientNoTrustline");
+          return true;
+        } catch (e) {
+          if (chosen) throw e;
+          this.log(`new invoice accepts ${input.pay} only, not ${pay}: ${errorMessage(e)}`);
+          return false;
+        }
+      }),
+    );
+    return wanted.filter((_, i) => usable[i]);
+  }
+
+  private async cannotReceive(splits: { recipient: string }[], pay: PaySymbol): Promise<string | null> {
+    for (const s of splits) if (!(await this.canReceive(s.recipient, pay))) return s.recipient;
+    return null;
   }
 
   /**
@@ -1238,7 +1328,7 @@ export class LiveService implements ApiService {
       creator: p.signer,
       txHash: r.hash,
       tx: txInfo(r),
-      quote: await this.liveQuote(invoiceId),
+      quote: await this.liveQuote(invoiceId, (await this.readInvoice(invoiceId)).pay_symbol),
     };
   }
 
@@ -1347,10 +1437,8 @@ export class LiveService implements ApiService {
     return p;
   }
 
-  async fundDemo(id: number) {
-    const quoted = this.liveQuote(id);
-    quoted.catch(() => undefined);
-    const inv = await this.readInvoice(id);
+  async fundDemo(id: number, payWith?: PaySymbol) {
+    const { inv, quoted } = await this.forPayment(id, payWith);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     // Checked before the demo payer is set up or topped up, so an oversized invoice costs the sponsor nothing.
     assertDemoFundingCap(inv);
@@ -1370,7 +1458,7 @@ export class LiveService implements ApiService {
       return this.relay(
         this.escrowId(),
         "deposit_for_invoice",
-        [scv.address(demo.account), scv.address(w), scv.i128(amount)],
+        [scv.address(demo.account), scv.address(w), scv.i128(amount), scv.symbol(inv.pay_symbol)],
         { [demo.account]: this.passkeySigner(demo.passkey) },
       );
     };
@@ -1378,7 +1466,7 @@ export class LiveService implements ApiService {
     // quote and the payment, the quoted amount is a few stroops short: pay the new one.
     const r = await pay(await quoted).catch(async (e: unknown) => {
       if (contractErrorName(e) !== "AmountTooLow") throw e;
-      return pay(await this.liveQuote(id));
+      return pay(await this.liveQuote(id, inv.pay_symbol));
     });
     const after = r.returnValue as InvoiceJson;
     this.noteTx(id, "funding", r.hash);
@@ -1401,8 +1489,9 @@ export class LiveService implements ApiService {
    * Testnet demo only: tops up the passkey account an unpaid invoice is bound
    * to before its owner presses Pay, so the payment itself is one transaction.
    */
-  async fundWarm(id: number): Promise<{ topUpTxHash: string | null }> {
-    const [inv, quote] = await Promise.all([this.readInvoice(id), this.liveQuote(id)]);
+  async fundWarm(id: number, payWith?: PaySymbol): Promise<{ topUpTxHash: string | null }> {
+    const { inv, quoted } = await this.forPayment(id, payWith);
+    const quote = await quoted;
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (!inv.payer || !(await this.isPasskeyAccount(inv.payer))) throw new HttpError(409, `invoice ${id} is not bound to a passkey account`, "Unauthorized");
     assertDemoFundingCap(inv);
@@ -1410,10 +1499,8 @@ export class LiveService implements ApiService {
     return { topUpTxHash: await this.ensureSettlementFunds(inv.payer, inv, (BigInt(quote.pay_amount_stroops) * 102n) / 100n) };
   }
 
-  async fundPrepare(id: number, payer: string): Promise<PrepareInfo> {
-    const quoted = this.liveQuote(id);
-    quoted.catch(() => undefined);
-    const [canSign, inv] = await Promise.all([this.canSign(payer), this.readInvoice(id)]);
+  async fundPrepare(id: number, payer: string, payWith?: PaySymbol): Promise<PrepareInfo> {
+    const [canSign, { inv, quoted }] = await Promise.all([this.canSign(payer), this.forPayment(id, payWith)]);
     if (!canSign) throw new HttpError(400, "payer must be a Stellar account (G...) or a deployed paidmark-passkey-account (C...)");
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     if (inv.payer && inv.payer !== payer) throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}`, "Unauthorized");
@@ -1436,7 +1523,7 @@ export class LiveService implements ApiService {
       );
     }
     const w = deriveInvoiceAddress(this.escrowId(), id);
-    return this.prepare("fund", id, payer, "deposit_for_invoice", [scv.address(payer), scv.address(w), scv.i128(amount)], amount);
+    return this.prepare("fund", id, payer, "deposit_for_invoice", [scv.address(payer), scv.address(w), scv.i128(amount), scv.symbol(inv.pay_symbol)], amount);
   }
 
   async releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo> {
@@ -1455,10 +1542,13 @@ export class LiveService implements ApiService {
   /**
    * Contractor protection, signed in the browser by a passkey account or a wallet:
    * `deliver` is `mark_milestone_delivered` by the lead contractor (first
-   * split recipient), `dispute` is `dispute_milestone` by the payer and
-   * `resolve` is `resolve_dispute` by the arbiter the invoice names.
+   * split recipient), `dispute` is `dispute_milestone` by the payer,
+   * `resolve` is `resolve_dispute` by the arbiter the invoice names and
+   * `offer` is `offer_split` by either side.
    */
-  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string, payStudio?: boolean): Promise<PrepareInfo> {
+  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details: MilestoneDetails = {}): Promise<PrepareInfo> {
+    const { fileHash, payStudio, side, studioBps } = details;
+    if (action === "offer" && (!side || studioBps === undefined)) throw new HttpError(400, "an offer needs side and studioBps", "MissingOffer");
     if (action === "resolve" && payStudio === undefined) throw new HttpError(400, "a decision needs payStudio", "MissingDecision");
     if (action === "deliver" && !fileHash) throw new HttpError(400, "a delivery needs the SHA-256 of the delivered file", "MissingDeliveryHash");
     const inv = await this.readInvoice(id);
@@ -1467,11 +1557,12 @@ export class LiveService implements ApiService {
     }
     if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
-    if (action === "resolve" && !inv.arbiter) throw new HttpError(409, `invoice ${id} names no arbiter of its own; the escrow arbiter decides it`, "NoOwnArbiter");
+    if (action === "resolve" && !inv.arbiter) throw new HttpError(409, `invoice ${id} names no arbiter: the two sides agree on a split, or the deadline settles it`, "NoArbiter");
     const { signer, role, method } = {
       deliver: { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)", method: "mark_milestone_delivered" },
       dispute: { signer: inv.payer, role: "payer", method: "dispute_milestone" },
       resolve: { signer: inv.arbiter, role: "arbiter", method: "resolve_dispute" },
+      offer: side === "studio" ? { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)", method: "offer_split" } : { signer: inv.payer, role: "payer", method: "offer_split" },
     }[action];
     if (!signer || !(await this.canSign(signer))) {
       throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${method} with its own wallet`, "Unauthorized");
@@ -1479,6 +1570,7 @@ export class LiveService implements ApiService {
     const args = [scv.u64(id), scv.u32(milestoneIndex)];
     if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)));
     if (action === "resolve") args.push(scv.bool(payStudio!));
+    if (action === "offer") args.push(scv.address(signer), scv.option(studioBps === null ? null : scv.u32(studioBps!)));
     return this.prepare(action, id, signer, method, args);
   }
 
@@ -1528,7 +1620,9 @@ export class LiveService implements ApiService {
   async studioArbitrate(id: number, milestoneIndex: number, payStudio: boolean): Promise<{ txHash: string; tx: TxInfo }> {
     const inv = await this.readInvoice(id);
     this.requireDemoStudio(inv);
-    if (inv.arbiter) throw new HttpError(409, `invoice ${id} names its own arbiter, ${inv.arbiter}; only that account can decide`, "ArbiterNotManaged");
+    if (inv.arbiter !== this.arbiter.publicKey()) {
+      throw new HttpError(409, inv.arbiter ? `invoice ${id} names its own arbiter, ${inv.arbiter}; only that account can decide` : `invoice ${id} names no arbiter`, "ArbiterNotManaged");
+    }
     await this.requireManagedArbiter("decide a dispute", "resolve_dispute");
     const args = [scv.u64(id), scv.u32(milestoneIndex), scv.bool(payStudio)];
     try {
@@ -1541,6 +1635,55 @@ export class LiveService implements ApiService {
     if (payStudio) this.noteTx(id, "release", r.hash, milestoneIndex);
     this.stateCache = null;
     return { txHash: r.hash, tx: txInfo(r) };
+  }
+
+  /** Milestones of this invoice that paid the contractor something: approved, claimed or split, but not given back whole. */
+  async paidMilestones(id: number): Promise<number[]> {
+    const receipts = (await this.chain.read<MilestoneReceiptJson[]>(this.escrowId(), "get_receipts", [scv.u64(id)])).value;
+    return receipts.filter((r) => BigInt(r.payout_amount) > 0n).map((r) => r.milestone_index);
+  }
+
+  /**
+   * The demo studio's answer to a split the client offers: it takes half or
+   * more, and asks for half when it is offered less. Null without an open offer.
+   */
+  studioAnswerOffer(id: number, milestoneIndex: number): Promise<{ studioBps: number; settled: boolean; txHash: string; tx: TxInfo } | null> {
+    return this.studioLock.run(async () => {
+      const [inv, reviews] = await Promise.all([this.readInvoice(id), this.readReview(id)]);
+      this.requireDemoStudio(inv);
+      const review = reviews?.[milestoneIndex];
+      if (!review || review.released || review.payer_offer === null) return null;
+      const studioBps = Math.max(review.payer_offer, STUDIO_MIN_SPLIT_BPS);
+      if (review.contractor_offer === studioBps) return null;
+      const r = await this.chain.invoke({
+        source: this.studio.contractor,
+        feeBump: this.sponsor,
+        contractId: this.escrowId(),
+        method: "offer_split",
+        args: [scv.u64(id), scv.u32(milestoneIndex), scv.address(this.studio.contractor.publicKey()), scv.option(scv.u32(studioBps))],
+      });
+      const settled = r.returnValue != null;
+      if (settled) this.noteTx(id, "release", r.hash, milestoneIndex);
+      this.stateCache = null;
+      return { studioBps, settled, txHash: r.hash, tx: txInfo(r) };
+    });
+  }
+
+  /** Permissionless `settle_lapsed_dispute`: nobody decided in time, so the split the invoice names applies. */
+  async settleLapsedDispute(id: number) {
+    await this.readInvoice(id);
+    const args = [scv.u64(id)];
+    try {
+      await this.chain.read(this.escrowId(), "settle_lapsed_dispute", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(422, `settle_lapsed_dispute rejected in simulation: ${name}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "settle_lapsed_dispute", args);
+    const receipt = r.returnValue as MilestoneReceiptJson;
+    this.noteTx(id, "release", r.hash, receipt.milestone_index);
+    this.stateCache = null;
+    return { txHash: r.hash, tx: txInfo(r), receipt };
   }
 
   /**
@@ -1620,8 +1763,8 @@ export class LiveService implements ApiService {
     this.pending.delete(requestId);
     const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
-    // A decision for the studio pays the milestone out, so it returns a receipt like a release does.
-    else if (p.action === "release" || (p.action === "resolve" && r.returnValue)) this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
+    // A decision for the studio and an agreed split pay the milestone out, so they return a receipt like a release does.
+    else if (p.action === "release" || ((p.action === "resolve" || p.action === "offer") && r.returnValue)) this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
     this.stateCache = null;
     return { action: p.action, signedBy: wallet ? ("wallet" as const) : ("passkey" as const), txHash: r.hash, tx: txInfo(r), result: r.returnValue };
   }
@@ -1650,17 +1793,33 @@ export class LiveService implements ApiService {
    * plain transfer. The escrow derives it from the invoice and the payer, so
    * the money can only fund this invoice or go back to this payer.
    */
-  async depositBox(id: number, payer: string): Promise<DepositBoxInfo> {
+  async depositBox(id: number, payer: string, payWith?: string): Promise<DepositBoxInfo> {
     const inv = await this.readInvoice(id);
     const payable = inv.status === "Draft" && Date.now() / 1000 <= Number(inv.expiry_ts);
     if (payable && inv.payer && inv.payer !== payer) {
       throw new HttpError(409, `invoice ${id} is bound to payer ${inv.payer}, not ${payer}`, "Unauthorized");
     }
     const address = await deriveDepositBoxAddress({ escrowContractId: this.escrowId(), invoiceId: id, payer, networkPassphrase: this.d.networkPassphrase });
-    const [balance, live] = await Promise.all([this.chain.tokenBalance(inv.pay_token, address), payable ? this.liveQuote(id) : Promise.resolve(null)]);
-    // Same rule as the contract's `direct_lock_amount`.
-    const floor = (v: string): bigint => (BigInt(v) * BigInt(10_000 - inv.max_slippage_bps)) / 10_000n;
-    const fundable = live !== null && balance > 0n && balance >= floor(live.pay_amount_stroops) && balance >= floor(inv.quoted_pay_amount_stroops);
+    const first = this.inPayToken(inv, payWith).pay_symbol;
+    const tokens = await Promise.all(
+      acceptedSymbols(inv).map(async (symbol): Promise<DepositBoxToken> => {
+        const view = paidIn(inv, symbol)!;
+        // A token without a price right now cannot fund the invoice, but the address still shows what it holds.
+        const [balance, live] = await Promise.all([
+          this.chain.tokenBalance(view.pay_token, address),
+          payable ? this.liveQuote(id, symbol).catch((e: unknown) => (symbol === first ? Promise.reject(e) : null)) : null,
+        ]);
+        return {
+          paySymbol: symbol,
+          balanceStroops: balance.toString(),
+          dueStroops: live?.pay_amount_stroops ?? null,
+          fundable: live !== null && coversInvoice(view, BigInt(live.pay_amount_stroops), balance),
+          refundable: !payable && balance > 0n,
+        };
+      }),
+    );
+    // What the client really sent wins over what the page last showed.
+    const shown = tokens.find((t) => t.fundable) ?? tokens.find((t) => t.paySymbol === first && (payable || t.refundable)) ?? tokens.find((t) => t.refundable) ?? tokens[0]!;
     if (payable) {
       this.watchedBoxes.set(`${id}|${payer}`, { id, payer, until: Date.now() + BOX_WATCH_MS });
       if (this.watchedBoxes.size > BOX_WATCH_MAX) this.watchedBoxes.delete(this.watchedBoxes.keys().next().value!);
@@ -1669,12 +1828,9 @@ export class LiveService implements ApiService {
       invoiceId: id,
       payer,
       address,
-      paySymbol: inv.pay_symbol,
       invoiceStatus: inv.status,
-      balanceStroops: balance.toString(),
-      dueStroops: live?.pay_amount_stroops ?? null,
-      fundable,
-      refundable: !payable && balance > 0n,
+      ...shown,
+      tokens,
     };
   }
 
@@ -1685,16 +1841,17 @@ export class LiveService implements ApiService {
     const running = this.boxFunding.get(key);
     if (running) return running;
     const send = input.mode === "demo-wallet" ? (input.tooMuch ? DEMO_EXCESS_STROOPS : 0n) : null;
-    const job = this.lockDepositBox(id, payer, send).finally(() => this.boxFunding.delete(key));
+    const job = this.lockDepositBox(id, payer, send, input.mode === "demo-wallet" ? input.pay : undefined).finally(() => this.boxFunding.delete(key));
     this.boxFunding.set(key, job);
     return job;
   }
 
   /** `extra` is what the demo wallet sends on top of the amount due; null when the payer has already sent the money. */
-  private async lockDepositBox(id: number, payer: string, extra: bigint | null): Promise<FundFromBoxResult> {
-    const inv = await this.readInvoice(id);
-    if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
-    const box = await this.depositBox(id, payer);
+  private async lockDepositBox(id: number, payer: string, extra: bigint | null, payWith?: PaySymbol): Promise<FundFromBoxResult> {
+    const draft = await this.readInvoice(id);
+    if (draft.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${draft.status}, not Draft`, "InvalidInvoiceState");
+    const box = await this.depositBox(id, payer, payWith);
+    const inv = this.inPayToken(draft, box.paySymbol);
     let transfer: FundFromBoxResult["transfer"] = null;
     if (extra !== null) {
       assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet");
@@ -1713,7 +1870,7 @@ export class LiveService implements ApiService {
       const t = await this.lock.run(() => this.chain.transfer(inv.pay_token, ext, box.address, amount));
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
     }
-    const args = [scv.u64(id), scv.address(payer)];
+    const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol)];
     try {
       await this.chain.read(this.escrowId(), "fund_from_box", args);
     } catch (e) {
@@ -1738,20 +1895,25 @@ export class LiveService implements ApiService {
       fundedStroops: after.funded_amount,
       fundingMethod: after.funding_method,
       lockedRate: after.locked_fx_rate_e7,
-      returned: await this.returnExcess(id, payer, BigInt(box.balanceStroops) + BigInt(transfer?.amountStroops ?? 0) - BigInt(after.funded_amount)),
+      discountStroops: after.discount_amount,
+      returned: await this.returnedExcess(id, box.address, inv.pay_token, BigInt(box.balanceStroops) + BigInt(transfer?.amountStroops ?? 0), after, r.hash),
     };
   }
 
-  /** Sends back what a payer paid too much. Without a trustline for it the money stays in the box and can be returned later. */
-  private async returnExcess(id: number, payer: string, excess: bigint): Promise<FundFromBoxResult["returned"]> {
-    if (excess < MIN_EXCESS_STROOPS) return null;
-    try {
-      const r = await this.refundBox(id, payer);
-      return { txHash: r.txHash, amountStroops: r.refundedStroops };
-    } catch (e) {
-      console.warn(`[api] the excess payment of invoice #${id} could not be returned yet: ${errorMessage(e)}`);
+  /**
+   * What `fund_from_box` sent back besides the discount: the payment above the
+   * amount due. A payer without a trustline cannot receive it, then all of it
+   * stays in the box and can be returned later.
+   */
+  private async returnedExcess(id: number, box: string, token: string, held: bigint, after: InvoiceJson, txHash: string): Promise<FundFromBoxResult["returned"]> {
+    const rest = held - BigInt(after.funded_amount);
+    if (rest <= 0n) return null;
+    if ((await this.chain.tokenBalance(token, box)) > 0n) {
+      console.warn(`[api] ${rest} stroops above invoice #${id} could not be returned to the payer yet; they wait at ${box}`);
       return null;
     }
+    const excess = rest - BigInt(after.discount_amount);
+    return excess > 0n ? { txHash, amountStroops: excess.toString() } : null;
   }
 
   /**
@@ -1777,15 +1939,16 @@ export class LiveService implements ApiService {
   }
 
   /** One transfer from `payer` to this invoice's deposit box, to be signed before the money is there. */
-  async autopayDraft(id: number, payer: string): Promise<AutopayDraft> {
-    const inv = await this.readInvoice(id);
+  async autopayDraft(id: number, payer: string, payWith?: PaySymbol): Promise<AutopayDraft> {
+    const inv = this.inPayToken(await this.readInvoice(id), payWith);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
-    const box = await this.depositBox(id, payer);
+    const { address, ...all } = await this.depositBox(id, payer, inv.pay_symbol);
+    const box = tokenOfBox(all, inv.pay_symbol);
     if (box.dueStroops === null) throw new HttpError(409, `invoice ${id} has expired`, "InvoiceExpired");
     // 1% more than today's amount, so a small rate move cannot leave it short; the rest comes back.
     const amount = inv.pay_symbol === "EURC" ? BigInt(box.dueStroops) : (BigInt(box.dueStroops) * 101n + 99n) / 100n;
-    const t = await this.chain.prepareTransfer({ tokenId: inv.pay_token, from: payer, to: box.address, amount, validForLedgers: AUTOPAY_LEDGERS });
-    return { amountStroops: amount.toString(), entryXdr: t.entryXdr, payloadHex: bytesToHex(t.payload), validUntilLedger: t.validUntil };
+    const t = await this.chain.prepareTransfer({ tokenId: inv.pay_token, from: payer, to: address, amount, validForLedgers: AUTOPAY_LEDGERS });
+    return { paySymbol: inv.pay_symbol as PaySymbol, amountStroops: amount.toString(), entryXdr: t.entryXdr, payloadHex: bytesToHex(t.payload), validUntilLedger: t.validUntil };
   }
 
   autopaySign(draft: AutopayDraft, sig: WebAuthnSigDataJson): Promise<string> {
@@ -1793,9 +1956,9 @@ export class LiveService implements ApiService {
   }
 
   async autopayCheck(order: AutopayOrder): Promise<{ balance: bigint; inBox: bigint; ledger: number; payable: boolean }> {
-    const inv = await this.readInvoice(order.invoiceId);
+    const inv = this.inPayToken(await this.readInvoice(order.invoiceId), order.paySymbol);
     const [box, balance, latest] = await Promise.all([
-      this.depositBox(order.invoiceId, order.payer).catch((e: unknown) => {
+      this.depositBox(order.invoiceId, order.payer, inv.pay_symbol).then((b) => tokenOfBox(b, inv.pay_symbol)).catch((e: unknown) => {
         // Another account became the payer in the meantime.
         if (e instanceof HttpError && e.code === "Unauthorized") return null;
         throw e;
@@ -1807,19 +1970,21 @@ export class LiveService implements ApiService {
   }
 
   async autopayTransfer(order: AutopayOrder): Promise<string> {
-    const [inv, box] = await Promise.all([this.readInvoice(order.invoiceId), this.depositBox(order.invoiceId, order.payer)]);
+    const [draft, box] = await Promise.all([this.readInvoice(order.invoiceId), this.depositBox(order.invoiceId, order.payer, order.paySymbol)]);
+    const inv = this.inPayToken(draft, order.paySymbol);
     const p = { tokenId: inv.pay_token, from: order.payer, to: box.address, amount: BigInt(order.amountStroops), source: this.channel, feeBump: this.sponsor };
     return (await this.lock.run(() => this.chain.submitTransfer(p, order.entryXdr))).hash;
   }
 
   /** Returns a deposit box's money to its payer once it cannot fund the invoice any more. */
-  async refundBox(id: number, payer: string): Promise<RefundBoxResult> {
-    const box = await this.depositBox(id, payer);
+  async refundBox(id: number, payer: string, symbol?: string): Promise<RefundBoxResult> {
+    const all = await this.depositBox(id, payer, symbol);
+    const box = { address: all.address, ...(symbol ? tokenOfBox(all, symbol) : all) };
     if (box.balanceStroops === "0") throw new HttpError(409, `the deposit address of ${payer} for invoice ${id} is empty`, "NothingToRefund");
     if (!box.refundable) {
       throw new HttpError(409, `invoice ${id} can still be paid from this deposit, so only ${payer} can take it back, by signing refund_box`, "DepositStillPayable");
     }
-    const inv = await this.readInvoice(id);
+    const inv = this.inPayToken(await this.readInvoice(id), box.paySymbol);
     const r = await this.relay(this.escrowId(), "refund_box", [scv.u64(id), scv.address(payer), scv.address(inv.pay_token)], {});
     this.log(`deposit box of invoice #${id} returned ${String(r.returnValue)} stroops to ${payer} (${r.hash})`);
     return { invoiceId: id, payer, depositBox: box.address, paySymbol: box.paySymbol, refundedStroops: String(r.returnValue), txHash: r.hash, tx: txInfo(r) };
@@ -1835,7 +2000,7 @@ export class LiveService implements ApiService {
    * `to_muxed_id == invoice id`, adding up to the live quote.
    */
   async reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult> {
-    const inv = await this.readInvoice(id);
+    const inv = this.inPayToken(await this.readInvoice(id), input.pay);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     const w = deriveInvoiceAddress(this.escrowId(), id);
     const payer = inv.payer ?? input.payer;
@@ -1849,7 +2014,7 @@ export class LiveService implements ApiService {
 
     // The arbiter's duty before signing: the payer must really have sent at
     // least the live quote to this invoice's W... address.
-    const live = BigInt((await this.liveQuote(id)).pay_amount_stroops);
+    const live = BigInt((await this.liveQuote(id, inv.pay_symbol)).pay_amount_stroops);
     let found: { totalStroops: bigint; txHashes: string[] };
     try {
       found = await findInvoiceTransfers(this.chain, {
@@ -1879,7 +2044,7 @@ export class LiveService implements ApiService {
     if (!txRef) {
       throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
     }
-    const args = [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(txRef))];
+    const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(txRef))];
     try {
       await this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", args);
     } catch (e) {
@@ -1938,7 +2103,8 @@ export class LiveService implements ApiService {
    * `balance - tracked_balance`.
    */
   async refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult> {
-    const inv = await this.readInvoice(id);
+    const stored = await this.readInvoice(id);
+    const inv = this.inPayToken(stored, input.pay);
     const w = deriveInvoiceAddress(this.escrowId(), id);
     await this.requireManagedArbiter("refund unallocated deposits", "refund_unallocated_deposit");
     const payer = input.payer;
@@ -1959,7 +2125,7 @@ export class LiveService implements ApiService {
       transfers.map(async (t) => ({ ...t, reg: await registry(t.txHash), excessRef: excessRefFor(t.txHash), excessReg: await registry(excessRefFor(t.txHash)) })),
     );
     const refunded = new Set(rows.filter((r) => r.reg === "0" || r.excessReg === "0").map((r) => r.txHash));
-    const allocated = inv.status !== "Draft" && inv.payer === payer ? BigInt(inv.funded_amount) : 0n;
+    const allocated = inv.status !== "Draft" && inv.payer === payer && stored.pay_symbol === inv.pay_symbol ? BigInt(inv.funded_amount) + BigInt(inv.discount_amount) : 0n;
     const acct = owedToPayer({ transfers, allocatedStroops: allocated, refundedTxHashes: refunded });
     if (acct.owedStroops <= 0n) {
       throw new HttpError(409, `nothing to refund: ${payer} sent ${acct.sentStroops} stroops to ${w}, the invoice holds ${allocated} of them and ${acct.refundedUpperStroops} were refunded`, "NothingToRefund");
@@ -1970,7 +2136,7 @@ export class LiveService implements ApiService {
     if (!pick) throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled or refunded`, "TxAlreadyReconciled");
     if (inv.status === "Draft" && pick.kind === "transfer" && Date.now() / 1000 <= Number(inv.expiry_ts)) {
       const canFund = await this.chain
-        .read(this.escrowId(), "reconcile_direct_muxed_deposit", [scv.u64(id), scv.address(payer), scv.bytes(hexToBytes(pick.ref))])
+        .read(this.escrowId(), "reconcile_direct_muxed_deposit", [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(pick.ref))])
         .then(
           () => true,
           () => false,
@@ -2482,11 +2648,12 @@ export class LiveService implements ApiService {
           scv.i128(toE7("10")),
           scv.address(this.d.references.nativeXlmSac),
           scv.symbol("XLM"),
+          scv.vec([]),
           scv.u32(1_001),
           scv.u64(Math.floor(Date.now() / 1000) + 86_400),
           scv.vec([scv.struct({ label: scv.string("All"), bps: scv.u32(10_000) })]),
           scv.vec([scv.struct({ recipient: scv.address(this.d.accounts.taxVault), bps: scv.u32(10_000) })]),
-          scv.option(null),
+          disputeTerms(null),
         ]);
       } catch (e) {
         const name = contractErrorName(e);

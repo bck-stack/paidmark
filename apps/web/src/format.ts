@@ -8,6 +8,17 @@ export const currencyLabel = (symbol: string): string => symbolToCurrency(symbol
 
 export const pct = (bps: number): string => `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}%`;
 
+/** A period such as `decision_secs`: whole days when it is some, else hours. */
+export function periodLabel(secs: string | number): string {
+  const hours = Math.round(Number(secs) / 3600);
+  const [n, unit] = hours >= 48 && hours % 24 === 0 ? [hours / 24, "day"] : [hours, "hour"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/** Unix seconds as the reader's own day and time, "3 Jan, 14:05". */
+export const dayTime = (secs: string | number): string =>
+  new Date(Number(secs) * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
 export const cpu = (n: number | null | undefined): string => (n ? n.toLocaleString("en-US") : "n/a");
 
 export const xlmFromStroops = (n: number | null | undefined): string => (n === null || n === undefined ? "n/a" : `${(n / 1e7).toFixed(4)} XLM`);

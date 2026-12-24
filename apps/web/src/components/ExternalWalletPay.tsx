@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount, testnetIssuerOf } from "@paidmark/sdk/browser";
+import { acceptedSymbols, buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount, testnetIssuerOf } from "@paidmark/sdk/browser";
 import { api, type DepositBoxInfo, type FundFromBoxInput, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { hasStellarWallet } from "../stellarWallet";
@@ -55,6 +55,7 @@ export function ExternalWalletPay({
   onStellarWallet,
   onReconcile,
 }: {
+  /** The invoice as it reads in the token the client chose. */
   inv: InvoiceView;
   escrowId: string;
   dueStroops: string;
@@ -122,12 +123,16 @@ export function ExternalWalletPay({
   }, [payer, address, inv.id]);
 
   // Lock the money as soon as it covers the invoice; once per balance, so a refusal is shown, not repeated.
+  // The address takes every token of the invoice, so what arrived counts, whatever was chosen on this page.
+  const got = box ? (box.tokens.find((t) => t.fundable) ?? box.tokens.find((t) => t.balanceStroops !== "0") ?? null) : null;
   const tried = useRef("");
   useEffect(() => {
-    if (!box?.fundable || busy || tried.current === `${box.address}:${box.balanceStroops}`) return;
-    tried.current = `${box.address}:${box.balanceStroops}`;
+    if (!box || !got?.fundable || busy) return;
+    const seen = `${box.address}:${got.paySymbol}:${got.balanceStroops}`;
+    if (tried.current === seen) return;
+    tried.current = seen;
     onFund({ mode: "already-sent", payer: box.payer });
-  }, [box, busy, onFund]);
+  }, [box, got, busy, onFund]);
 
   const xlm = inv.pay_symbol === "XLM";
   const amount = stroopsToSep7Amount(dueStroops);
@@ -135,7 +140,9 @@ export function ExternalWalletPay({
   const canDemo = !boundToOther && !!externalAccount && withinDemoCap;
   const uri = address ? invoicePayUri(inv, address, dueStroops) : null;
   const cli = address ? invoiceCliCommand(inv.pay_token, address, dueStroops) : null;
-  const received = box ? BigInt(box.balanceStroops) : 0n;
+  const received = BigInt(got?.balanceStroops ?? 0);
+  const missing = BigInt(got?.dueStroops ?? dueStroops) - received;
+  const accepted = acceptedSymbols(inv);
 
   return (
     <div className="rounded-lg border border-line p-4" data-testid="sep7-panel">
@@ -226,10 +233,10 @@ export function ExternalWalletPay({
                 <Badge tone="muted">Waiting for your payment</Badge>
                 <span className="text-ink-soft">This page checks the address every few seconds and locks the payment by itself.</span>
               </>
-            ) : box?.fundable ? (
+            ) : box && got?.fundable ? (
               <>
                 <Badge tone="forest">
-                  {fromE7(box.balanceStroops, 4)} {inv.pay_symbol} received
+                  {fromE7(got.balanceStroops, 4)} {got.paySymbol} received
                 </Badge>
                 <span className="text-ink-soft">{busy === "already-sent" ? "Locking it into the escrow..." : "It covers the invoice."}</span>
                 {!busy && (
@@ -241,16 +248,17 @@ export function ExternalWalletPay({
             ) : (
               <>
                 <Badge tone="ochre">
-                  {fromE7(received, 4)} {inv.pay_symbol} received
+                  {fromE7(received, 4)} {got?.paySymbol} received
                 </Badge>
                 <span className="text-ink-soft">
-                  {fromE7(BigInt(dueStroops) > received ? BigInt(dueStroops) - received : 0n, 4)} {inv.pay_symbol} is still missing. Send the rest to the same address.
+                  {fromE7(missing > 0n ? missing : 0n, 4)} {got?.paySymbol} is still missing. Send the rest to the same address.
                 </span>
               </>
             )}
           </div>
 
-          <p className="text-[12px] text-ink-faint">
+          <p className="text-[12px] text-ink-faint" data-testid="deposit-note">
+            {accepted.length > 1 && `It takes ${accepted.slice(0, -1).join(", ")} or ${accepted.at(-1)}, and whichever arrives pays the invoice. `}
             {plain
               ? `This address belongs to invoice #${inv.id} and your account only. There is no memo to forget. If you send too much, the rest comes back to you by itself; money sent here can go nowhere else.`
               : `deposit_box(${inv.id}, payer): derived in this browser from the escrow, the invoice id and the payer. fund_from_box and refund_box need no signature and can only move the balance into this invoice or back to this payer; an excess is refunded right after the lock.`}
@@ -273,11 +281,11 @@ export function ExternalWalletPay({
       )}
 
       <div className="mt-4 border-t border-line pt-3">
-        <Button variant="forest" onClick={() => onFund({ mode: "demo-wallet" })} busy={busy === "demo-wallet"} disabled={!canDemo || busy !== null || !withinGuard} testId="deposit-demo">
+        <Button variant="forest" onClick={() => onFund({ mode: "demo-wallet", pay: inv.pay_symbol })} busy={busy === "demo-wallet"} disabled={!canDemo || busy !== null || !withinGuard} testId="deposit-demo">
           No wallet? Let the demo wallet pay
         </Button>
         {canDemo && (
-          <Button className="mt-2 sm:mt-0 sm:ml-2" variant="secondary" onClick={() => onFund({ mode: "demo-wallet", tooMuch: true })} disabled={busy !== null || !withinGuard} testId="deposit-demo-more">
+          <Button className="mt-2 sm:mt-0 sm:ml-2" variant="secondary" onClick={() => onFund({ mode: "demo-wallet", tooMuch: true, pay: inv.pay_symbol })} disabled={busy !== null || !withinGuard} testId="deposit-demo-more">
             Let it pay 0.50 {inv.pay_symbol} too much
           </Button>
         )}

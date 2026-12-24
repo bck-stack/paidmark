@@ -17,9 +17,11 @@ const SECRET = Buffer.from("server secret");
 const FILE = new TextEncoder().encode("the finished work ".repeat(90_000)); // two rows in the store
 
 let review: MilestoneReviewJson;
+/** False when a split gave the milestone back to the client whole. */
+let paidOut = true;
 let parcel: Parcel;
 let store: MemoryStore;
-const desk = (max?: number, s = store) => new ParcelDesk(s, SECRET, ESCROW, async () => [review], max);
+const desk = (max?: number, s = store) => new ParcelDesk(s, SECRET, ESCROW, async () => [review], async () => (review.released && paidOut ? [0] : []), max);
 let server: Server | undefined;
 /** The API on a free port; returns a call with the client's link in the header the page uses. */
 async function app(d = desk()) {
@@ -34,9 +36,10 @@ async function app(d = desk()) {
 afterEach(() => void server?.close());
 
 beforeEach(async () => {
+  paidOut = true;
   store = new MemoryStore();
   parcel = await makeParcel({ escrow: ESCROW, invoice: 1052, milestone: 0, name: "logo.zip", type: "application/zip", file: FILE, preview: { bytes: Uint8Array.of(1, 2, 3), type: "image/webp" }, linkSecret: LINK });
-  review = { milestone_index: 0, released: false, delivered_at: "1", review_ends_at: "2", disputed: false, disputed_at: "0", dispute_timeout_at: "0", file_hash: await parcelHash(parcel.slip) };
+  review = { milestone_index: 0, released: false, delivered_at: "1", review_ends_at: "2", disputed: false, disputed_at: "0", dispute_timeout_at: "0", file_hash: await parcelHash(parcel.slip), payer_offer: null, contractor_offer: null };
 });
 
 describe("sealed deliveries", () => {
@@ -49,6 +52,9 @@ describe("sealed deliveries", () => {
     expect(early.status).toBe(403);
     expect(early.headers.get("x-paidmark-key")).toBeNull();
     review.released = true;
+    paidOut = false;
+    expect((await a.get("1052/milestones/0/parcel", LINK)).status).toBe(403);
+    paidOut = true;
     const paid = await a.get("1052/milestones/0/parcel", LINK);
     expect(paid.status).toBe(200);
     const file = await openSealed(new Uint8Array(await paid.arrayBuffer()), paid.headers.get("x-paidmark-key")!);

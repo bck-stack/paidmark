@@ -3,6 +3,7 @@ import { encodeMuxedContractLocal, fromE7, hexToBytes, isAccountIdLocal, isContr
 import { DEMO_STUDIO, api, payOptions, withinDemoFundingCap, demoPaysEurc, type PayAsset, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
+import { DateTermsFields } from "../components/DateTermsFields";
 import { SplitEditor, recipientProblem, type SplitRow } from "../components/SplitEditor";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
@@ -86,8 +87,16 @@ function SingleInvoice({
   const [amount, setAmount] = useState("10");
   // "Bill in euros. Get paid in digital euros.": EURC is the default asset, at face value.
   const [pay, setPay] = useState<PayAsset>("EURC");
-  /** Who decides a dispute: null is the escrow's arbiter, a string an address both sides know. */
+  /** The client may pay in the other stablecoin too; euro invoices only. */
+  const [either, setEither] = useState(true);
+  /** Who may decide a dispute besides the two sides: null is nobody, a string an address both know. */
   const [arbiter, setArbiter] = useState<string | null>(null);
+  /** When nothing is settled: how long the two sides have, and the studio's part after that. */
+  const [decisionDays, setDecisionDays] = useState(14);
+  const [undecided, setUndecided] = useState(5000);
+  /** What the day of the payment does to the amount; days count from the moment the invoice is created. */
+  const [early, setEarly] = useState({ on: false, days: 10, bps: 200 });
+  const [due, setDue] = useState({ on: false, days: 14, bps: 0 });
   const [slippage, setSlippage] = useState(150);
   const [milestones, setMilestones] = useState<Row[]>([
     { label: "Delivery", bps: 5000 },
@@ -169,6 +178,12 @@ function SingleInvoice({
     return a === own || (splits ?? []).some((s) => s.recipient.trim() === a) ? "The arbiter cannot be you or anyone this invoice pays" : null;
   }, [arbiter, own, splits]);
 
+  const datesProblem = early.on && due.on && early.days > due.days ? "The discount cannot run past the due date" : null;
+
+  const otherToken: PayAsset | null = currency !== "EUR" || pay === "XLM" ? null : pay === "EURC" ? "USDC" : "EURC";
+  /** With the demo studio as the one who gets paid, its test arbiter can decide too. */
+  const demoStudio = !typedSplits && !own;
+
   const invoiceBody = () => ({
     reference,
     currency,
@@ -180,6 +195,12 @@ function SingleInvoice({
     splits: (splits ?? []).map(({ recipient, bps }) => ({ recipient, bps })),
     payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
     arbiter: arbiter?.trim() || null,
+    // Without a choice the server adds the other stablecoin only where everyone can receive it.
+    ...(either && otherToken ? {} : { alsoAccept: [] }),
+    ...(early.on ? { earlyDays: early.days, earlyBps: early.bps } : {}),
+    ...(due.on ? { dueDays: due.days, lateBps: due.bps } : {}),
+    decisionHours: decisionDays * 24,
+    undecidedBps: undecided,
   });
 
   /** Quick demo: the API's relayer is the on-chain creator; the browser keeps the invoice's cancel code. */
@@ -300,6 +321,15 @@ function SingleInvoice({
             >
               <Segmented value={pay} onChange={setPay} testIdPrefix="pay" options={payOptions(currency)} />
             </Field>
+            {otherToken && (
+              <label className="flex items-start gap-2 text-[13px] sm:col-span-2">
+                <input type="checkbox" className="mt-1" checked={either} onChange={(e) => setEither(e.target.checked)} data-testid="accept-either" />
+                <span>
+                  Let the client pay in {otherToken} too
+                  <span className="block text-[12px] text-ink-faint">They choose on the payment page. You are paid in the one they pick.</span>
+                </span>
+              </label>
+            )}
             <Field label={`Amount (${currency})`}>
               <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
             </Field>
@@ -318,6 +348,8 @@ function SingleInvoice({
               />
             </Field>
           </div>
+
+          <DateTermsFields early={early} due={due} onEarly={setEarly} onDue={setDue} problem={datesProblem} />
 
           <div>
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Milestones</p>
@@ -364,26 +396,51 @@ function SingleInvoice({
           </div>
 
           <Field
-            label="Who decides a dispute"
+            label="If the client says something is wrong"
             hint={
               arbiter === null
-                ? "If your client says that something is wrong, the arbiter of this service decides. Its key is on the Paidmark server."
-                : "Someone you and your client both trust. Only this address can decide then, not this service. It is fixed for the life of the invoice, and your client sees it before paying."
+                ? `You two can agree on any split.${demoStudio ? " The demo studio also has a test arbiter you can play." : " Nobody else can decide, not even this service."}`
+                : "You two can agree on any split, or this address decides. Not this service. It is fixed for the life of the invoice, and your client sees it before paying."
             }
           >
             <Segmented
-              value={arbiter === null ? "service" : "own"}
+              value={arbiter === null ? "both" : "own"}
               onChange={(v) => setArbiter(v === "own" ? "" : null)}
               testIdPrefix="arbiter"
               options={[
-                { value: "service", label: "Paidmark" },
-                { value: "own", label: "Someone we choose" },
+                { value: "both", label: "We settle it ourselves" },
+                { value: "own", label: "Someone we both know" },
               ]}
             />
             {arbiter !== null && (
               <input className={`${inputClass} mt-2`} value={arbiter} onChange={(e) => setArbiter(e.target.value)} placeholder="Their Stellar address, G... or C..." aria-label="Address of the arbiter" data-testid="arbiter-address" />
             )}
             {arbiterProblem && <span className="mt-1 block text-[12px] text-brick">{arbiterProblem}</span>}
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px]" data-testid="undecided-terms">
+              <span>Not settled after</span>
+              <input
+                className={`${inputBase} w-16 text-right`}
+                type="number"
+                min={1}
+                max={30}
+                value={decisionDays}
+                onChange={(e) => setDecisionDays(Math.max(1, Math.min(30, Math.round(Number(e.target.value)) || 1)))}
+                aria-label="Days to settle a dispute"
+                data-testid="decision-days"
+              />
+              <span>days: the contract gives you</span>
+              <input
+                className={`${inputBase} w-20 text-right`}
+                type="number"
+                min={0}
+                max={100}
+                value={undecided / 100}
+                onChange={(e) => setUndecided(Math.max(0, Math.min(10_000, Math.round(Number(e.target.value) * 100) || 0)))}
+                aria-label="Your part in percent when nothing is settled"
+                data-testid="undecided-share"
+              />
+              <span>% and the client the rest.</span>
+            </div>
           </Field>
 
           <Field label="Payer">
@@ -423,12 +480,12 @@ function SingleInvoice({
                   variant="cobalt"
                   onClick={createWithPasskey}
                   busy={busy === "create-passkey"}
-                  disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null}
+                  disabled={!!msError || !!spError || !!arbiterProblem || !!datesProblem || !quote || busy !== null}
                   testId="create-invoice-passkey"
                 >
                   Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)
                 </Button>
-                <Button variant="secondary" onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null} testId="create-invoice">
+                <Button variant="secondary" onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !!datesProblem || !quote || busy !== null} testId="create-invoice">
                   Quick demo: issue via relayer
                 </Button>
               </div>
@@ -441,7 +498,7 @@ function SingleInvoice({
             </div>
           ) : (
             <div className="space-y-2">
-              <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null} testId="create-invoice">
+              <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !!datesProblem || !quote || busy !== null} testId="create-invoice">
                 Create Invoice on Testnet
               </Button>
               <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">

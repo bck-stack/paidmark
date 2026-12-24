@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { fromE7, splitAmount } from "@paidmark/sdk/browser";
 import { api, type InvoiceView, type MilestoneReview, type Notifications } from "../api";
+import { pct } from "../format";
 import { useMode } from "../mode";
 import { download, payLink } from "../receipts";
 import type { ReleaseSigner } from "../signer";
 import { DeliveredWork } from "./DeliveredWork";
+import { SplitTalk } from "./SplitTalk";
 import { Badge, Button, ErrorNote } from "./ui";
 
 /** "6 days 23 hours", "3 hours", "12 minutes". */
@@ -55,14 +57,16 @@ const GIVE_UP_AFTER = 40;
 /**
  * The client's side of a paid invoice: what was delivered, how long there is
  * to answer, and both answers next to each other. A dispute freezes the
- * milestone until the arbiter decides; on a demo invoice the visitor may play
- * the arbiter, so both endings can be seen at once.
+ * milestone until it is settled: by a split both sides name, by the arbiter
+ * if the invoice has one, or by the deadline. On a demo invoice the studio
+ * answers offers by itself and the visitor may also play the arbiter.
  */
 export function ReviewCard({
   inv,
   review,
   index,
   demoStudio,
+  demoArbiter,
   signer,
   isArbiter,
   busy,
@@ -71,6 +75,8 @@ export function ReviewCard({
   onApprove,
   onDispute,
   onDecide,
+  onOffer,
+  onSettle,
   onReload,
 }: {
   inv: InvoiceView;
@@ -78,6 +84,8 @@ export function ReviewCard({
   index: number;
   /** The demo studio is the contractor of this invoice. */
   demoStudio: boolean;
+  /** The invoice names this service's test arbiter, whose key the visitor may use. */
+  demoArbiter: boolean;
   signer: ReleaseSigner;
   /** This browser holds the passkey of the arbiter the invoice names. */
   isArbiter: boolean;
@@ -87,6 +95,9 @@ export function ReviewCard({
   onApprove: () => void;
   onDispute: () => void;
   onDecide: (payStudio: boolean) => void;
+  onOffer: (studioBps: number | null) => void;
+  /** Applies the split the invoice names, once the deadline of the dispute has passed. */
+  onSettle: () => void;
   onReload: () => void;
 }) {
   const plain = useMode().mode === "plain";
@@ -100,6 +111,10 @@ export function ReviewCard({
   const studio = demoStudio ? (info?.studio ?? null) : null;
   const preview = delivered && !!studio && (studio.delivered ?? []).includes(index);
   const waiting = !!studio && !delivered;
+  const mine = review?.payer_offer ?? null;
+  const theirs = review?.contractor_offer ?? null;
+  // The demo studio's server hears of an offer and answers it, half at least.
+  const answering = !!studio && disputed && mine !== null && (theirs === null || mine > theirs);
 
   useEffect(() => {
     let live = true;
@@ -113,15 +128,16 @@ export function ReviewCard({
     };
   }, [id, index, delivered, demoStudio]);
 
-  useEffect(() => setLooks(0), [index, waiting]);
+  const expecting = waiting || answering;
+  useEffect(() => setLooks(0), [index, expecting]);
   useEffect(() => {
-    if (!waiting || looks >= GIVE_UP_AFTER) return;
+    if (!expecting || looks >= GIVE_UP_AFTER) return;
     const t = setTimeout(() => {
       setLooks((n) => n + 1);
       if (!document.hidden) onReload();
     }, WAIT_MS);
     return () => clearTimeout(t);
-  }, [waiting, looks, onReload]);
+  }, [expecting, looks, onReload]);
 
   const ask = async () => {
     setAsking(true);
@@ -144,8 +160,11 @@ export function ReviewCard({
   const held = BigInt(inv.funded_amount) - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
   const money = (stroops: bigint) => `${fromE7(stroops, 2)} ${inv.pay_symbol}`;
   // An arbiter with a classic account signs in the Freighter extension, so the page cannot know who is looking.
-  const mayDecide = inv.arbiter ? isArbiter || inv.arbiter.startsWith("G") : demoStudio;
+  const mayDecide = demoArbiter || (!!inv.arbiter && (isArbiter || inv.arbiter.startsWith("G")));
   const ownKey = signer === "wallet" || signer === "stellar";
+  const settleBy = Number(review?.dispute_timeout_at ?? 0);
+  const lapsed = disputed && settleBy > 0 && now >= settleBy;
+  const undecided = `${pct(inv.undecided_bps)} goes to the studio and ${pct(10_000 - inv.undecided_bps)} back to ${ownKey ? "you" : "the client"}`;
 
   return (
     <div className="space-y-3" data-testid="review-card">
@@ -154,14 +173,14 @@ export function ReviewCard({
           {disputed ? (ownKey ? `You disputed "${label}"` : `The client disputed "${label}"`) : delivered ? `"${label}" was delivered. Is it right?` : `Waiting for "${label}"`}
         </p>
         <span data-testid="review-state">
-          <Badge tone={disputed ? "brick" : delivered ? "ochre" : "muted"}>{disputed ? "Disputed" : reviewOpen ? `${timeLeft(endsAt - now)} left` : delivered ? "Review time is over" : "Not delivered yet"}</Badge>
+          <Badge tone={disputed ? "brick" : delivered ? "ochre" : "muted"}>{lapsed ? "Time to settle is over" : disputed ? `Disputed, ${timeLeft(settleBy - now)} to settle` : reviewOpen ? `${timeLeft(endsAt - now)} left` : delivered ? "Review time is over" : "Not delivered yet"}</Badge>
         </span>
       </div>
 
       {preview && (
         <img src={`/api/invoices/${id}/studio/previews/${index}`} alt={`Preview of ${label}`} className="w-full max-w-[340px] rounded-lg border border-line bg-white" data-testid="review-preview" />
       )}
-      {delivered && !studio && <DeliveredWork id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} released={false} />}
+      {delivered && !studio && <DeliveredWork id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} released={false} arbiter={disputed && isArbiter} />}
       {delivered && review.file_hash && !plain && (
         <p className="mono text-[11px] break-all text-ink-faint" data-testid="review-hash">
           mark_milestone_delivered, SHA-256 {review.file_hash}
@@ -170,7 +189,9 @@ export function ReviewCard({
 
       <p className="text-[13px] text-ink-soft" data-testid="review-note">
         {disputed
-          ? `${money(held)} stays locked. Nobody can take it until ${inv.arbiter ? `the arbiter you both know, ${inv.arbiter.slice(0, 5)}...${inv.arbiter.slice(-4)},` : "the arbiter"} has decided.${demoStudio && !inv.arbiter ? "" : " Without a decision within 14 days, a refund opens again when the invoice expires."}`
+          ? lapsed
+            ? `Nobody settled it in time, so the terms of this invoice apply: of ${money(share)}, ${undecided}.`
+            : `${money(share)} stays locked while the two sides settle it.${inv.arbiter ? ` ${demoArbiter ? "The demo arbiter" : `The arbiter you both know, ${inv.arbiter.slice(0, 5)}...${inv.arbiter.slice(-4)},`} can decide too.` : " This invoice has no arbiter."} If nothing is settled in ${timeLeft(settleBy - now)}, ${undecided}.`
           : reviewOpen
             ? `Approve, and ${money(share)} goes out now. If something is wrong, say so within this time and the money stays locked. Without an answer the studio may collect it afterwards.`
             : delivered
@@ -180,10 +201,19 @@ export function ReviewCard({
                 : "Your money stays in the escrow until you approve. You do not have to wait for the delivery notice if you already have the work."}
       </p>
 
+      {lapsed && (
+        <div data-testid="lapsed">
+          <Button variant="cobalt" onClick={onSettle} busy={busy === "settle"} disabled={busy !== null} testId="settle-dispute">
+            Split it now, as the invoice says
+          </Button>
+          <p className="mt-1.5 text-[12px] text-ink-faint">Anyone may press this. It needs no signature and can only pay the two sides of this invoice.</p>
+        </div>
+      )}
+      {disputed && !lapsed && ownKey && <SplitTalk key={index} side="client" share={share} symbol={inv.pay_symbol} mine={mine} theirs={theirs} busy={busy} waiting={answering && looks < GIVE_UP_AFTER} onOffer={onOffer} />}
       {disputed ? (
-        mayDecide && (
+        mayDecide && !lapsed && (
           <div className="rounded-lg border border-line bg-paper p-3" data-testid="arbiter">
-            <p className="text-[13px] font-semibold">{inv.arbiter ? "For the arbiter of this invoice" : "Now play the arbiter. How do you decide?"}</p>
+            <p className="text-[13px] font-semibold">{demoArbiter ? "Or play the arbiter. How do you decide?" : "For the arbiter of this invoice"}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="cobalt" onClick={() => onDecide(false)} busy={busy === "decide-client"} disabled={busy !== null} testId="arbiter-client">
                 The client is right: refund {money(held)}
@@ -192,7 +222,7 @@ export function ReviewCard({
                 The studio is right: pay {money(share)}
               </Button>
             </div>
-            <p className="mt-2 text-[12px] text-ink-faint">{inv.arbiter ? "Only the signature of that address counts. Nobody else can decide, not even this service." : "On this demo the arbiter's test key signs what you choose. On a real invoice the client and the studio cannot press these."}</p>
+            <p className="mt-2 text-[12px] text-ink-faint">{demoArbiter ? "On this demo the arbiter's test key signs what you choose. On a real invoice the client and the studio cannot press these." : "Only the signature of that address counts. Nobody else can decide, not even this service."}</p>
           </div>
         )
       ) : (
@@ -227,7 +257,7 @@ export function ReviewCard({
         <div className="rounded-lg border border-line bg-paper p-3" data-testid="keep-me-posted">
           <p className="text-[13px] font-semibold">{delivered && !disputed ? "Do not miss your answer" : "You can close this page"}</p>
           <p className="mt-0.5 text-[12px] text-ink-soft">
-            {disputed ? "The money stays locked while the arbiter decides. Get a message when it moves." : delivered ? "The money goes to the studio if nobody answers in time." : "Get a message when the work arrives, and again whenever money moves."}
+            {disputed ? "The money stays locked until this is settled. Get a message when the studio answers or money moves." : delivered ? "The money goes to the studio if nobody answers in time." : "Get a message when the work arrives, and again whenever money moves."}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {info?.follow && (

@@ -150,6 +150,8 @@ export interface InvoiceDetail {
   receipts: MilestoneReceiptJson[];
   liveQuote: FxQuoteJson | null;
   liveQuoteError: string | null;
+  /** The amount due now per token the invoice accepts, for the ones with a price. */
+  liveQuotes: Record<string, FxQuoteJson>;
   /** Known funding and release tx hashes (recorded proofs and txs relayed by this API). */
   txs: { funding: string | null; releases: Record<string, string> };
   /**
@@ -179,8 +181,8 @@ export interface ClaimHeldShareResult {
 /**
  * `paidmark-escrow.get_milestone_review` entry. Timestamps are Unix seconds;
  * 0 means not delivered (`delivered_at`) or not disputed (`disputed_at`,
- * `dispute_timeout_at`). After `dispute_timeout_at` an unresolved dispute no
- * longer blocks `refund_expired`.
+ * `dispute_timeout_at`). After `dispute_timeout_at` anyone can settle an
+ * undecided dispute by the split the invoice names.
  */
 export interface MilestoneReviewJson {
   milestone_index: number;
@@ -192,10 +194,23 @@ export interface MilestoneReviewJson {
   dispute_timeout_at: string;
   /** SHA-256 the contractor signed at delivery, hex; kept after the payout. Null before a delivery. */
   file_hash: string | null;
+  /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
+  payer_offer: number | null;
+  contractor_offer: number | null;
 }
 
-/** Contractor (`deliver`) or payer (`dispute`) action that needs a passkey signature. */
-export type MilestoneAction = "deliver" | "dispute" | "resolve";
+/** An action on a milestone that needs a signature: the contractor's, the payer's or the arbiter's. */
+export type MilestoneAction = "deliver" | "dispute" | "resolve" | "offer";
+
+export interface MilestoneDetails {
+  /** `deliver` */
+  fileHash?: string;
+  /** `resolve` */
+  payStudio?: boolean;
+  /** `offer`: who makes it, and the contractor's part; null takes the offer back. */
+  side?: "client" | "studio";
+  studioBps?: number | null;
+}
 
 export interface CreateInvoiceInput {
   reference: string;
@@ -206,7 +221,21 @@ export interface CreateInvoiceInput {
   expiryDays: number;
   milestones: { label: string; bps: number }[];
   splits?: { recipient: string; bps: number }[];
+  /** Further tokens the client may choose. Without it a euro invoice takes both EURC and USDC. */
+  alsoAccept?: PaySymbol[];
+  /** Who decides a dispute; without one the two sides agree or the deadline settles it. */
   arbiter?: string | null;
+  /** How long a dispute may stay undecided, and the contractor's part when it does. */
+  decisionHours?: number;
+  undecidedBps?: number;
+  /** Days from now a payment gets `earlyBps` of it back. */
+  earlyDays?: number;
+  earlyBps?: number;
+  /** Days until the invoice is due; a later payment adds `lateBps` once. */
+  dueDays?: number;
+  lateBps?: number;
+  /** SHA-256 (hex) of the seller's own invoice document; the file itself is never sent. */
+  documentHash?: string;
   payer?: string | null;
 }
 
@@ -253,13 +282,18 @@ export interface SubmitCreateResult {
 }
 
 /** What a payer needs to pay an invoice with a plain token transfer, from any wallet. */
-export interface DepositBoxInfo {
+export interface DepositBoxInfo extends DepositBoxToken {
   invoiceId: number;
   payer: string;
-  /** Address derived from the escrow, the invoice and the payer (`deposit_box`). */
+  /** Address derived from the escrow, the invoice and the payer (`deposit_box`). It takes every token of the invoice. */
   address: string;
-  paySymbol: string;
   invoiceStatus: InvoiceView["status"];
+  /** Each token the invoice accepts; the fields next to this list are those of the one that counts now. */
+  tokens: DepositBoxToken[];
+}
+
+export interface DepositBoxToken {
+  paySymbol: string;
   /** Settlement tokens waiting at the address. */
   balanceStroops: string;
   /** Live quote while the invoice is payable, else null. */
@@ -275,7 +309,7 @@ export interface DepositBoxInfo {
  * to its deposit box. `already-sent`: locks what `payer` already sent.
  */
 /** `tooMuch` sends half a unit more than the invoice asks, to show that the excess comes back. */
-export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean } | { mode: "already-sent"; payer: string };
+export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean; pay?: PaySymbol } | { mode: "already-sent"; payer: string };
 
 export interface FundFromBoxResult {
   invoiceId: number;
@@ -287,6 +321,8 @@ export interface FundFromBoxResult {
   fundedStroops: string;
   fundingMethod: string;
   lockedRate: string;
+  /** Early payment discount, sent back to the payer in the same transaction; "0" without one. */
+  discountStroops: string;
   /** What came in above the amount due, already sent back to the payer. */
   returned: { txHash: string; amountStroops: string } | null;
 }
@@ -310,6 +346,8 @@ export interface ReconcileInput {
    * invoice's `W...` address (`to_muxed_id == invoice id`).
    */
   payer?: string;
+  /** The token that was sent; the first token of the invoice when absent. */
+  pay?: PaySymbol;
 }
 
 export interface ReconcileResult {
@@ -331,6 +369,8 @@ export interface DeployPasskeyInput {
   fundTestXlm: boolean;
   /** Open invoice this new account is about to pay: its amount is sent as test money instead of the XLM. */
   payInvoiceId?: number;
+  /** The token it will pay in; the first token of the invoice when absent. */
+  payWith?: PaySymbol;
   rpId?: string;
   /** Attach the API's recovery guardian key as the CAP-71 guardian (ignored when `guardian` is set). */
   enableGuardian?: boolean;
@@ -490,6 +530,8 @@ export interface StatsSnapshot {
 export interface RefundUnallocatedInput {
   /** The sender of the stranded transfer (`G...` or `C...`); the refund only ever goes back to it. */
   payer: string;
+  /** The token that was sent; the invoice's own when absent. */
+  pay?: PaySymbol;
 }
 
 export interface RefundUnallocatedResult {
@@ -576,9 +618,9 @@ export interface ApiService {
     challengeHex32: string;
   } & WebAuthnSigDataJson): Promise<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>;
   createInvoice(input: CreateInvoiceInput): Promise<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode: string }>;
-  fundDemo(id: number): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
-  fundWarm(id: number): Promise<{ topUpTxHash: string | null }>;
-  fundPrepare(id: number, payer: string): Promise<PrepareInfo>;
+  fundDemo(id: number, payWith?: PaySymbol): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
+  fundWarm(id: number, payWith?: PaySymbol): Promise<{ topUpTxHash: string | null }>;
+  fundPrepare(id: number, payer: string, payWith?: PaySymbol): Promise<PrepareInfo>;
   releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo>;
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson | WalletSigJson): Promise<{ action: string; signedBy: "passkey" | "wallet"; txHash: string; tx: TxInfo; result: unknown }>;
   releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
@@ -600,14 +642,16 @@ export interface ApiService {
   prepareRequote(id: number): Promise<SellerPrepareInfo>;
   /** Attaches the creator's WebAuthn assertion and submits `requote_invoice` (fee-bumped). */
   submitRequote(id: number, prepareId: string, sig: WebAuthnSigDataJson): Promise<RequoteResult>;
-  depositBox(id: number, payer: string): Promise<DepositBoxInfo>;
+  depositBox(id: number, payer: string, payWith?: string): Promise<DepositBoxInfo>;
   fundFromBox(id: number, input: FundFromBoxInput): Promise<FundFromBoxResult>;
   refundBox(id: number, payer: string): Promise<RefundBoxResult>;
   /** Permissionless `claim_held_share` for one split recipient of the invoice. */
   claimHeldShare(id: number, recipient: string): Promise<ClaimHeldShareResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
-  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string, payStudio?: boolean): Promise<PrepareInfo>;
+  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details?: MilestoneDetails): Promise<PrepareInfo>;
+  /** Permissionless once a dispute is past its deadline: the split the invoice names applies. */
+  settleLapsedDispute(id: number): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>;
   /** Demo studio invoices only: the studio delivers its next open milestone; null when there is nothing to deliver. */
   studioDeliver(id: number, fileHash: (milestoneIndex: number) => string): Promise<{ milestoneIndex: number; txHash: string; tx: TxInfo } | null>;
   /** Demo studio invoices only: the arbiter decides an open dispute. */

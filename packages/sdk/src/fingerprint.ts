@@ -67,6 +67,8 @@ export interface ReceiptSourceInvoice {
   funded_amount: string;
   released_amount: string;
   refunded_amount?: string;
+  discount_amount?: string;
+  late_fee_e7?: string;
   funded_at: string;
   funded_ledger: number;
   funding_method: string;
@@ -105,6 +107,8 @@ export interface CanonicalReceipt {
   fundedStroops: string;
   releasedStroops: string;
   refundedStroops: string;
+  discountStroops: string;
+  lateFeeE7: string;
   fundedAt: string;
   fundedLedger: number;
   fundingMethod: string;
@@ -159,6 +163,8 @@ export function canonicalReceipt(
     fundedStroops: String(invoice.funded_amount),
     releasedStroops: String(invoice.released_amount),
     refundedStroops: String(invoice.refunded_amount ?? "0"),
+    discountStroops: String(invoice.discount_amount ?? "0"),
+    lateFeeE7: String(invoice.late_fee_e7 ?? "0"),
     fundedAt: String(invoice.funded_at),
     fundedLedger: Number(invoice.funded_ledger),
     fundingMethod: invoice.funding_method,

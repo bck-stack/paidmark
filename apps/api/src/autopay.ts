@@ -1,4 +1,4 @@
-import { PaidmarkContractError, errorMessage, type WebAuthnSigDataJson } from "@paidmark/sdk";
+import { PaidmarkContractError, errorMessage, type PaySymbol, type WebAuthnSigDataJson } from "@paidmark/sdk";
 import type { DeliveryStore } from "./delivery.js";
 import { HttpError, type FundFromBoxResult } from "./types.js";
 
@@ -12,6 +12,8 @@ import { HttpError, type FundFromBoxResult } from "./types.js";
 export interface AutopayOrder {
   invoiceId: number;
   payer: string;
+  /** The token the client signed for; orders from before the choice existed have none. */
+  paySymbol?: PaySymbol;
   amountStroops: string;
   /** The signed authorization entry; emptied once the order is finished. */
   entryXdr: string;
@@ -25,6 +27,7 @@ export interface AutopayOrder {
 export type AutopayView = Omit<AutopayOrder, "entryXdr"> & { balanceStroops: string | null };
 
 export interface AutopayDraft {
+  paySymbol?: PaySymbol;
   amountStroops: string;
   entryXdr: string;
   payloadHex: string;
@@ -33,7 +36,7 @@ export interface AutopayDraft {
 
 /** What the live service does for an order. */
 export interface AutopayBackend {
-  autopayDraft(invoiceId: number, payer: string): Promise<AutopayDraft>;
+  autopayDraft(invoiceId: number, payer: string, payWith?: PaySymbol): Promise<AutopayDraft>;
   autopaySign(draft: AutopayDraft, sig: WebAuthnSigDataJson): Promise<string>;
   /** Balance of the payer in the invoice's token, and whether the order can still pay the invoice. */
   autopayCheck(order: AutopayOrder): Promise<{ balance: bigint; inBox: bigint; ledger: number; payable: boolean }>;
@@ -68,10 +71,10 @@ export class Autopay {
     return [...this.orders.values()].filter((o) => o.status === "waiting").length;
   }
 
-  async prepare(invoiceId: number, payer: string): Promise<{ requestId: string; challengeHex32: string; amountStroops: string; validUntilLedger: number }> {
+  async prepare(invoiceId: number, payer: string, payWith?: PaySymbol): Promise<{ requestId: string; challengeHex32: string; amountStroops: string; validUntilLedger: number }> {
     const now = Date.now();
     for (const [k, d] of this.drafts) if (d.expires < now) this.drafts.delete(k);
-    const draft = await this.backend.autopayDraft(invoiceId, payer);
+    const draft = await this.backend.autopayDraft(invoiceId, payer, payWith);
     const requestId = crypto.randomUUID();
     this.drafts.set(requestId, { invoiceId, payer, draft, expires: now + DRAFT_TTL_MS });
     return { requestId, challengeHex32: draft.payloadHex, amountStroops: draft.amountStroops, validUntilLedger: draft.validUntilLedger };
@@ -84,6 +87,7 @@ export class Autopay {
     const order: AutopayOrder = {
       invoiceId,
       payer: d.payer,
+      paySymbol: d.draft.paySymbol,
       amountStroops: d.draft.amountStroops,
       entryXdr: await this.backend.autopaySign(d.draft, sig),
       validUntilLedger: d.draft.validUntilLedger,

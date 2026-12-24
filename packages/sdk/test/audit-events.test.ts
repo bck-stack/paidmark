@@ -43,6 +43,9 @@ const invoice = (over: Partial<InvoiceJson> = {}): InvoiceJson =>
     funded_amount: "1001",
     released_amount: "333",
     refunded_amount: "0",
+    dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 },
+    discount_amount: "0",
+    late_fee_e7: "0",
     ...over,
   }) as InvoiceJson;
 const receipt = (i: number, amount: string, parts: [string, string]): MilestoneReceiptJson =>
@@ -55,6 +58,15 @@ describe("audit", () => {
     expect(auditInvoice(invoice(), [first]).result).toMatchObject({ held: "668", problems: [] });
     const done = invoice({ status: "Completed", released: [true, true], released_amount: "1001" });
     expect(auditInvoice(done, [first, second]).result).toMatchObject({ held: "0", problems: [] });
+  });
+
+  it("follows a milestone that both sides split, and notices when the client's part is missing", () => {
+    const books = invoice({ released_amount: "199", refunded_amount: "134" });
+    const split = receipt(0, "199", ["159", "40"]);
+    expect(auditInvoice(books, [split]).result).toMatchObject({ held: "668", problems: [] });
+    expect(auditInvoice(invoice({ released_amount: "199" }), [split]).result.problems.join()).toContain("the splits returned 134");
+    const done = invoice({ status: "Completed", released: [true, true], released_amount: "867", refunded_amount: "134" });
+    expect(auditInvoice(done, [split, second]).result).toMatchObject({ held: "0", problems: [] });
   });
 
   it.each([

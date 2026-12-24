@@ -190,7 +190,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
           <p>
             <span className="font-semibold text-ink">Reclaims escrow.</span> It prints the <span className="mono text-[12px]">stellar contract invoke</span> commands for{" "}
             <span className="mono text-[12px]">get_invoice</span> and the permissionless <span className="mono text-[12px]">refund_expired</span>, which returns 100% of
-            unreleased funds to the bound payer after expiry, unless a milestone the contractor marked delivered is still in review or disputed. A dispute holds the refund for at most 14 days; if the arbiter has not ruled by then, the refund works again.
+            unreleased funds to the bound payer after expiry, unless a milestone the contractor marked delivered is still in review or disputed. A dispute always ends: by a split both sides sign, by the arbiter the invoice names, or at its deadline by the split written into the invoice.
           </p>
         </div>
       </Card>

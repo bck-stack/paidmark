@@ -78,7 +78,7 @@ function harness(invoice: { creator: string; status?: string; payer?: string | n
     }
     if (method === "get_stats") return { value: { next_invoice_id: "1030" }, cpuInstructions: 1 };
     if (method === "get_invoice") {
-      return { value: { id: "1031", creator: invoice.creator, payer: invoice.payer ?? G, status: invoice.status ?? "Funded", pay_symbol: "XLM", quoted_pay_amount_stroops: "50000000", expiry_ts: invoice.expiry_ts ?? String(Math.floor(Date.now() / 1000) + 86_400) }, cpuInstructions: 1 };
+      return { value: { id: "1031", creator: invoice.creator, payer: invoice.payer ?? G, status: invoice.status ?? "Funded", pay_symbol: "XLM", also_accepts: [], dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 }, quoted_pay_amount_stroops: "50000000", expiry_ts: invoice.expiry_ts ?? String(Math.floor(Date.now() / 1000) + 86_400) }, cpuInstructions: 1 };
     }
     if (method === "quote_invoice") return { value: { pay_amount_stroops: "53500000" }, cpuInstructions: 1 };
     return { value: null, cpuInstructions: 1 };
@@ -113,6 +113,43 @@ describe("LiveService passkey seller identity", () => {
     expect(p.challengeHex32).toBe("07".repeat(32));
     expect(p.challengeBase64Url).toBe(Buffer.from(new Uint8Array(32).fill(7)).toString("base64url"));
     expect(p.action).toBe(`create_invoice(#1030, creator ${STUDIO})`);
+  });
+
+  it("counts the discount and due dates from now", async () => {
+    const dates = async (over: Partial<CreateInvoiceInput>) => {
+      const h = harness();
+      await h.svc.prepareCreate({ ...invoiceInput(over), creatorAccount: STUDIO });
+      const now = Date.now() / 1000;
+      const d = scValToNative(h.prepared[0]!.args[13]!) as { early_until: bigint; early_bps: number; due_ts: bigint; late_bps: number };
+      const inMinutes = (ts: bigint) => (ts === 0n ? 0 : Math.round((Number(ts) - now) / 60));
+      return [inMinutes(d.early_until), d.early_bps, inMinutes(d.due_ts), d.late_bps];
+    };
+    expect(await dates({})).toEqual([0, 0, 0, 0]);
+    expect(await dates({ earlyDays: 10, earlyBps: 200, dueDays: 14, lateBps: 500 })).toEqual([14_400, 200, 20_160, 500]);
+    expect(await dates({ dueDays: 1 / 1440 })).toEqual([0, 0, 1, 0]);
+  });
+
+  it("a euro invoice takes EURC and USDC as far as everyone can receive both, and says how a dispute ends", async () => {
+    const terms = async (over: Partial<CreateInvoiceInput>, broken = false) => {
+      const h = harness();
+      (h.svc as unknown as Record<string, unknown>).quote = async () => (broken ? Promise.reject(new Error("StaleOraclePrice")) : {});
+      await h.svc.prepareCreate({ ...invoiceInput(over), creatorAccount: STUDIO });
+      const args = h.prepared[0]!.args.map((a) => scValToNative(a) as unknown);
+      const t = args[12] as { arbiter: string | null; decision_secs: bigint; undecided_bps: number };
+      return { others: args[7], arbiter: t.arbiter === h.svc.roles().escrowArbiter ? "demo" : t.arbiter, secs: Number(t.decision_secs), bps: t.undecided_bps };
+    };
+    expect(await terms({})).toEqual({ others: ["EURC"], arbiter: "demo", secs: 14 * 86_400, bps: 5_000 });
+    expect((await terms({ pay: "EURC" })).others).toEqual(["USDC"]);
+    expect((await terms({ pay: "XLM" })).others).toEqual([]);
+    expect((await terms({ currency: "USD" })).others).toEqual([]);
+    expect((await terms({ alsoAccept: ["XLM", "USDC"] })).others).toEqual(["XLM"]);
+    // A second token without a price does not stop the invoice, unless the seller asked for it.
+    expect((await terms({}, true)).others).toEqual([]);
+    await expect(terms({ alsoAccept: ["XLM"] }, true)).rejects.toThrow("StaleOraclePrice");
+    // Someone else's invoice has no arbiter unless it names one.
+    const splits = [{ recipient: CONTRACTOR, bps: 10_000 }];
+    expect(await terms({ splits, decisionHours: 1, undecidedBps: 7_000 })).toEqual({ others: ["EURC"], arbiter: null, secs: 3_600, bps: 7_000 });
+    expect((await terms({ splits, arbiter: G })).arbiter).toBe(G);
   });
 
   it("prepareCreate refuses a creator that is not a deployed passkey account", async () => {

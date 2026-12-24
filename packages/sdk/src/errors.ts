@@ -29,7 +29,7 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   27: { name: "FuturePriceTimestamp", message: "Reflector price is dated more than 60 seconds ahead of the ledger clock." },
   28: { name: "TxAlreadyReconciled", message: "This transfer (tx_ref) was already reconciled into an invoice." },
   29: { name: "MilestonePendingReview", message: "A delivered milestone is in its review window; it cannot be refunded or claimed yet." },
-  30: { name: "MilestoneDisputed", message: "The milestone is disputed and waits for the escrow arbiter (refunds reopen 14 days after the dispute if it is not resolved)." },
+  30: { name: "MilestoneDisputed", message: "The milestone is disputed and waits for a decision: by the arbiter the invoice names, by both sides agreeing on a split, or by the deadline of the invoice." },
   31: { name: "MilestoneNotDelivered", message: "The contractor has not marked this milestone delivered." },
   32: { name: "ReviewWindowClosed", message: "The review window for this delivered milestone has closed." },
   33: { name: "OracleDivergence", message: "Reflector and the second price source (RedStone, or Chainlink for EUR) are both fresh but further apart than the guard allows." },
@@ -37,6 +37,9 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   35: { name: "MissingDeliveryHash", message: "A delivery needs the SHA-256 of the delivered file, so both sides can prove which file it was." },
   36: { name: "NothingHeld", message: "The escrow holds no unpaid share for this recipient and token." },
   37: { name: "SecondPriceMissing", message: "Only one price source answers right now, and one alone may price at most 1,000 USD. Try again in a few minutes, or pay in EURC." },
+  38: { name: "PayTokenNotAccepted", message: "This invoice does not accept that token." },
+  39: { name: "NoArbiter", message: "This invoice names no arbiter: the two sides agree on a split, or the deadline of the dispute settles it." },
+  40: { name: "InvalidDateTerms", message: "The discount and due dates must lie before the expiry, the discount first, and neither rate may exceed 25%." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

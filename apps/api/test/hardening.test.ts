@@ -451,8 +451,9 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
     expect(call.method).toBe("reconcile_direct_muxed_deposit");
     expect(Object.keys(call.signers)).toEqual([h.arbiter.publicKey()]);
     const sim = h.reads.find((x) => x.method === "reconcile_direct_muxed_deposit")!;
-    expect(sim.args).toHaveLength(3);
-    expect(Buffer.from(scValToNative(sim.args[2]!) as Uint8Array).toString("hex")).toBe("cd".repeat(32));
+    expect(sim.args).toHaveLength(4);
+    expect(scValToNative(sim.args[2]!)).toBe("XLM");
+    expect(Buffer.from(scValToNative(sim.args[3]!) as Uint8Array).toString("hex")).toBe("cd".repeat(32));
   });
 
   it("skips already reconciled transfers and answers 409 TxAlreadyReconciled when none is left", async () => {
@@ -567,6 +568,7 @@ describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => 
     pay_token: ACCOUNT,
     created_ledger: 100,
     funded_amount: "0",
+    discount_amount: "0",
     expiry_ts: "1",
     ...over,
   });
@@ -607,6 +609,13 @@ describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => 
     (h.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 1250n, 120]]);
     const r = await h.svc.refundUnallocated(1010, { payer });
     expect(r).toMatchObject({ refundedStroops: "250", txRef: excessRefFor(t1), refKind: "excess", refTransferTx: t1 });
+  });
+
+  it("counts an early payment discount as returned already", async () => {
+    const h = harness({ guardian: null }, { unallocated: "999", reconciled: [t1] });
+    h.s.readInvoice = async () => draft({ status: "Funded", funded_amount: "980", discount_amount: "20" });
+    (h.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 1000n, 120]]);
+    expect(await codeOf(h.svc.refundUnallocated(1010, { payer }))).toBe("NothingToRefund");
   });
 
   it("never refunds more than the unallocated balance, nor anything once the payer is made whole", async () => {
@@ -674,8 +683,8 @@ describe("LiveService contractor review window", () => {
     h.s.readInvoice = async () => funded([{ recipient: ESCROW, bps: 10_000 }]);
     h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT;
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver"))).toBe("MissingDeliveryHash");
-    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver", "ab".repeat(32)))).toBe("Unauthorized");
-    expect(await codeOf(h.svc.milestonePrepare(1011, 0, "deliver", "ab".repeat(32)))).toBe("MilestoneAlreadyReleased");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver", { fileHash: "ab".repeat(32) }))).toBe("Unauthorized");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 0, "deliver", { fileHash: "ab".repeat(32) }))).toBe("MilestoneAlreadyReleased");
     expect(await codeOf(h.svc.milestonePrepare(1011, 4, "dispute"))).toBe("InvalidMilestoneIndex");
     h.s.readInvoice = async () => ({ ...funded([]), status: "Draft" });
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "dispute"))).toBe("InvalidInvoiceState");
@@ -686,7 +695,8 @@ describe("LiveService contractor review window", () => {
     h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT;
     const inv = funded([{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }], ESCROW);
     h.s.readInvoice = async () => inv;
-    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "resolve", undefined, true))).toBe("NoOwnArbiter");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "resolve", { payStudio: true }))).toBe("NoArbiter");
+    expect(await codeOf(h.svc.studioArbitrate(1011, 1, true))).toBe("ArbiterNotManaged");
     h.s.readInvoice = async () => ({ ...inv, arbiter: ACCOUNT });
     expect(await codeOf(h.svc.studioArbitrate(1011, 1, true))).toBe("ArbiterNotManaged");
     let prepared: unknown;
@@ -695,11 +705,52 @@ describe("LiveService contractor review window", () => {
       return { payload: new Uint8Array(32), validUntil: 9 };
     };
     (h.svc.chain as unknown as Record<string, unknown>).completeInvoke = async () => ({ hash: "cd".repeat(32), ledger: 1, returnValue: null });
-    const { requestId } = await h.svc.milestonePrepare(1011, 1, "resolve", undefined, false);
+    const { requestId } = await h.svc.milestonePrepare(1011, 1, "resolve", { payStudio: false });
     const assertion = { authenticatorDataHex: "00".repeat(37), clientDataJsonBase64: "e30=", signatureHex64: "11".repeat(64) } as never;
     expect(await h.svc.submitPrepared(requestId, assertion)).toMatchObject({ action: "resolve", signedBy: "passkey" });
     expect(prepared).toEqual({ method: "resolve_dispute", signer: ACCOUNT, args: [1011n, 1, false] });
     expect(h.relayed).toHaveLength(0);
+  });
+
+  it("lets either side offer a split with its own signature, and take it back", async () => {
+    const h = harness({ guardian: null });
+    h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT || a === ESCROW;
+    h.s.readInvoice = async () => funded([{ recipient: ACCOUNT, bps: 10_000 }], ESCROW);
+    const prepared: unknown[] = [];
+    (h.svc.chain as unknown as Record<string, unknown>).prepareInvoke = async (o: { method: string; args: xdr.ScVal[] }, signer: string) => {
+      prepared.push([o.method, signer, ...o.args.slice(2).map((a) => scValToNative(a) as unknown)]);
+      return { payload: new Uint8Array(32), validUntil: 9 };
+    };
+    await h.svc.milestonePrepare(1011, 1, "offer", { side: "client", studioBps: 6_000 });
+    await h.svc.milestonePrepare(1011, 1, "offer", { side: "studio", studioBps: null });
+    expect(prepared).toEqual([
+      ["offer_split", ESCROW, ESCROW, 6_000],
+      ["offer_split", ACCOUNT, ACCOUNT, null],
+    ]);
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "offer", { side: "client" }))).toBe("MissingOffer");
+  });
+
+  it("the demo studio takes half or more of a milestone, asks for half otherwise, and never answers twice", async () => {
+    const h = harness({ guardian: null });
+    const review = { milestone_index: 1, released: false, delivered_at: "5", payer_offer: 3_000 as number | null, contractor_offer: null as number | null };
+    const asked: unknown[] = [];
+    h.s.readInvoice = async () => funded([{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }]);
+    Object.assign(h.svc.chain as unknown as Record<string, unknown>, {
+      read: async () => ({ value: [{ ...review, milestone_index: 0, released: true }, review] }),
+      invoke: async (o: { args: xdr.ScVal[] }) => {
+        const bps = scValToNative(o.args[3]!) as number;
+        asked.push(bps);
+        review.contractor_offer = bps;
+        return { hash: "cd".repeat(32), ledger: 1, returnValue: bps === review.payer_offer ? { payout_amount: "1" } : null };
+      },
+    });
+    expect(await h.svc.studioAnswerOffer(1011, 1)).toMatchObject({ studioBps: 5_000, settled: false });
+    expect(await h.svc.studioAnswerOffer(1011, 1)).toBeNull();
+    review.payer_offer = 6_000;
+    expect(await h.svc.studioAnswerOffer(1011, 1)).toMatchObject({ studioBps: 6_000, settled: true });
+    review.payer_offer = null;
+    expect(await h.svc.studioAnswerOffer(1011, 1)).toBeNull();
+    expect(asked).toEqual([5_000, 6_000]);
   });
 
   it("prepares mark_milestone_delivered for the lead contractor passkey account", async () => {
@@ -710,7 +761,7 @@ describe("LiveService contractor review window", () => {
       prepared = { method: o.method, signer, hash: Buffer.from(scValToNative(o.args[2]!)).toString("hex") };
       return { payload: new Uint8Array(32), validUntil: 9 };
     };
-    const r = await h.svc.milestonePrepare(1011, 1, "deliver", "ab".repeat(32));
+    const r = await h.svc.milestonePrepare(1011, 1, "deliver", { fileHash: "ab".repeat(32) });
     expect(prepared).toEqual({ method: "mark_milestone_delivered", signer: ACCOUNT, hash: "ab".repeat(32) });
     expect(r).toMatchObject({ signer: ACCOUNT, action: "mark_milestone_delivered(1011)" });
   });

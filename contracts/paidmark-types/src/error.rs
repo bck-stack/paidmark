@@ -51,4 +51,10 @@ pub enum PaidmarkError {
     NothingHeld = 36,
     /// Only one price source answers, and the amount is above what one source may decide.
     SecondPriceMissing = 37,
+    /// The invoice cannot be paid in this token.
+    PayTokenNotAccepted = 38,
+    /// The invoice names no arbiter: only both sides together, or the deadline, end a dispute.
+    NoArbiter = 39,
+    /// Discount or due dates outside the life of the invoice, in the wrong order, or a rate above 25%.
+    InvalidDateTerms = 40,
 }

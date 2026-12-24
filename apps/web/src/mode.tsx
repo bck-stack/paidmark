@@ -71,6 +71,8 @@ export const COPY = {
         "milestone.delivered": "Work delivered",
         "milestone.disputed": "Milestone disputed",
         "milestone.dispute_resolved": "Dispute resolved",
+        "milestone.split_offered": "Split offered",
+        "milestone.split": "Milestone split",
       } as Record<string, string>,
     },
   },
@@ -82,7 +84,7 @@ export const COPY = {
       "Passkey smart accounts (CAP-51) as payer and seller, one CAP-84 W... address per invoice, a Reflector rate cross-checked by Chainlink and RedStone, sponsored fee bumps, and milestone escrow with atomic splits.",
     heroPoints: [
       ["deposit_box(invoice, payer):", "a contract address derived from both, so a plain transfer without a memo or a signature funds the invoice, and any excess can only go back to that payer."],
-      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. create_invoice(arbiter) fixes who decides a dispute; the escrow's arbiter does when none is named."],
+      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. A dispute ends by offer_split from both sides, by the arbiter the invoice names, or at its deadline by the split it fixed at creation (settle_lapsed_dispute)."],
     ],
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
     selfTestTitle: "5-second self-test",

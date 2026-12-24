@@ -48,6 +48,8 @@ export function toReceipt(d: InvoiceDetail, escrowId: string, txByMilestone: Rec
     invoiceAmountE7: inv.invoice_amount_e7,
     paySymbol: inv.pay_symbol,
     fundedAmount: inv.funded_amount,
+    discountAmount: inv.discount_amount,
+    lateFeeE7: inv.late_fee_e7,
     lockedFxRateE7: inv.locked_fx_rate_e7,
     lockedPayUsdE7: inv.locked_pay_usd_e7,
     fundedLedger: inv.funded_ledger,

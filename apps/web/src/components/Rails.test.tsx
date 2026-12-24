@@ -149,7 +149,7 @@ describe("SDF Test Anchor card", () => {
       "POST /api/anchor/sep24/interactive": () => ({ kind: "deposit", status: 200, url: "https://testanchor.stellar.org/form", id: "9", anchorError: null }),
       "POST /api/anchor/sep24/transaction": () => ({ id: "9", kind: "deposit", status: "completed", amount_in: "2.41", amount_out: "2.169" }),
     });
-    wrap(<AnchorCard wallet={makeWallet()} pay={{ invoiceId: 1008, dueStroops: "21612345", onPaid }} />);
+    wrap(<AnchorCard wallet={makeWallet()} pay={{ invoiceId: 1008, symbol: "USDC", dueStroops: "21612345", onPaid }} />);
     const button = await screen.findByTestId("bank-pay-button");
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     fireEvent.click(button);
@@ -168,11 +168,11 @@ describe("SDF Test Anchor card", () => {
       "GET /api/invoices/1008/autopay\\?payer=.*": () => ({ status: "none" }),
     });
     const open = vi.fn();
-    const pay = { invoiceId: 1008, dueStroops: "21612345", onPaid: vi.fn() };
+    const pay = { invoiceId: 1008, symbol: "USDC", dueStroops: "21612345", onPaid: vi.fn() };
     const { rerender } = render(<AnchorCard wallet={null} pay={pay} onOpenAccount={open} />);
     fireEvent.click(await screen.findByTestId("anchor-open-account"));
     expect(open).toHaveBeenCalledOnce();
-    rerender(<AnchorCard wallet={makeWallet()} pay={{ ...pay, dueStroops: "95000000" }} />);
+    rerender(<AnchorCard wallet={makeWallet()} pay={{ ...pay, symbol: "USDC", dueStroops: "95000000" }} />);
     await waitFor(() => expect(screen.getByTestId("anchor-card").textContent).toContain("at most 10 USDC"));
     expect(screen.queryByTestId("bank-pay-button")).toBeNull();
   });

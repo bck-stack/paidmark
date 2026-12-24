@@ -40,6 +40,8 @@ export class ParcelDesk {
     secret: Buffer,
     private readonly escrow: string,
     private readonly reviewOf: (invoiceId: number) => Promise<MilestoneReviewJson[] | null>,
+    /** Milestones that paid the studio something. */
+    private readonly paidOf: (invoiceId: number) => Promise<number[]>,
     private readonly maxTotalBytes = MAX_TOTAL_BYTES,
   ) {
     this.wrapKey = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "paidmark-parcel-keys-v1", 32));
@@ -119,7 +121,7 @@ export class ParcelDesk {
     const kept = this.kept.get(at(id, idx));
     if (!kept) throw new HttpError(404, "no file was delivered here", "NoParcel");
     if (!this.knows(kept, secret)) throw new HttpError(403, "open the link that the studio sent you to get this file", "LinkNeeded");
-    if (!(await this.onLedger(id, idx)).released) throw new HttpError(403, "this file opens when the milestone is paid", "NotPaidYet");
+    if (!(await this.paidOf(id)).includes(idx)) throw new HttpError(403, "this file opens when the milestone is paid", "NotPaidYet");
     const parts = await Promise.all(Array.from({ length: kept.parts }, (_, i) => this.store.getBytes(`file:${at(id, idx)}/${i}`)));
     if (parts.some((p) => !p)) throw new HttpError(500, "a part of this file is missing", "ParcelBroken");
     return { sealed: Buffer.concat(parts as Uint8Array[]), keyHex: this.unwrap(kept.sealedKey) };

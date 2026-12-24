@@ -13,6 +13,7 @@ export const USDC_STUDIO_OPS = "GBTXY7VJHOMSQ5M2WEKRUOLIJECCNTQCEVNHG6PVS3Q2XTP5
 export const MY_PASSKEY = "CDYLUPAZE64P6XYWOUSOKHYFLX7G64XYT3OUGUNL4645I4NT6ECBWTLY";
 export const USDC_SAC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 export const XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+export const DEMO_ARBITER = "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO";
 export const TX = "ab".repeat(32);
 
 export function makeInvoice(over: Partial<InvoiceView> = {}): InvoiceView {
@@ -53,6 +54,14 @@ export function makeInvoice(over: Partial<InvoiceView> = {}): InvoiceView {
     funded_ledger: 6400010,
     funding_method: "MuxedDeposit",
     muxedAddress: encodeMuxedContractLocal(ESCROW, Number(id)),
+    document: null,
+    also_accepts: [],
+    arbiter: DEMO_ARBITER,
+    decision_secs: "1209600",
+    undecided_bps: 5000,
+    dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 },
+    discount_amount: "0",
+    late_fee_e7: "0",
     ...over,
   };
 }
@@ -81,6 +90,7 @@ export function makeState(invoices: InvoiceView[] = [makeInvoice()]): AppState {
   return {
     network: "testnet",
     ledger: { sequence: 6400100, protocolVersion: 30 },
+    roles: { roleSeparation: true, feeSponsor: STUDIO_OPS, escrowArbiter: DEMO_ARBITER, recoveryGuardian: TAX_VAULT, relayerChannel: API_CREATOR },
     fx: {
       xlm_usd_e7: "1152103",
       usdc_usd_e7: "9997501",
@@ -190,7 +200,7 @@ export const quote = (pay = "USDC") => ({
   invoice_price_e7: "10704724",
   pay_usd_e7: pay === "USDC" ? "9997501" : "1152103",
   fx_rate_e7: pay === "USDC" ? "10707400" : "92914643",
-  pay_amount_stroops: pay === "USDC" ? "107074000" : "929146430",
+  pay_amount_stroops: pay === "USDC" ? "107074000" : pay === "EURC" ? "20000000" : "929146430",
   oracle_timestamp: "1797990000",
   ledger_sequence: 6400100,
   cpuInstructions: 3000000,

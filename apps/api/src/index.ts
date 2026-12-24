@@ -78,7 +78,7 @@ async function main(): Promise<void> {
   };
   const bot = new TelegramBot(service, telegramOptions);
   const storeKey = await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim());
-  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id));
+  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id), (id) => service.paidMilestones(id));
   const delivery = new DeliveryEngine({
     store: invoices,
     key: storeKey,
@@ -98,6 +98,12 @@ async function main(): Promise<void> {
       delivery.nudge();
     }
     return r;
+  }, async (id, milestoneIndex) => {
+    const r = await service.studioAnswerOffer(id, milestoneIndex);
+    if (!r) return;
+    console.log(`[api] demo studio ${r.settled ? "took" : "asked for"} ${r.studioBps / 100}% of milestone ${milestoneIndex + 1} of invoice #${id} (${r.txHash})`);
+    stateCache.invalidate();
+    delivery.nudge();
   });
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {

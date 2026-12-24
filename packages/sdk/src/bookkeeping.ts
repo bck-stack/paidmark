@@ -17,6 +17,8 @@ export const BOOKKEEPING_COLUMNS = [
   "LockedFxRate",
   "FundedStroops",
   "ReleasedStroops",
+  "DiscountStroops",
+  "LateFee",
   "MuxedAddress",
   "TxHash",
 ] as const;
@@ -32,6 +34,8 @@ export interface BookkeepingInvoice {
   locked_fx_rate_e7: string;
   funded_amount: string;
   refunded_amount?: string;
+  discount_amount?: string;
+  late_fee_e7?: string;
   funded_at: string;
   muxedAddress: string;
 }
@@ -73,7 +77,7 @@ export function bookkeepingRows(entries: BookkeepingEntry[]): string[][] {
     const inv = e.invoice;
     if (BigInt(inv.funded_amount || "0") <= 0n) continue;
     const currency = symbolToCurrency(inv.invoice_currency) ?? inv.invoice_currency;
-    const base = (date: string, reference: string, status: string, funded: string, released: string, tx: string): string[] => [
+    const base = (date: string, reference: string, status: string, funded: string, released: string, tx: string, discount = "0", lateFee = "0"): string[] => [
       date,
       inv.id,
       reference,
@@ -84,10 +88,12 @@ export function bookkeepingRows(entries: BookkeepingEntry[]): string[][] {
       plainE7(inv.locked_fx_rate_e7),
       funded,
       released,
+      discount,
+      plainE7(lateFee, 2),
       inv.muxedAddress,
       tx,
     ];
-    rows.push(base(isoSeconds(inv.funded_at), inv.reference, "Funded", inv.funded_amount, "0", e.fundingTxHash ?? ""));
+    rows.push(base(isoSeconds(inv.funded_at), inv.reference, "Funded", inv.funded_amount, "0", e.fundingTxHash ?? "", inv.discount_amount, inv.late_fee_e7));
     const receipts = [...e.receipts].sort((a, b) => a.milestone_index - b.milestone_index);
     for (const r of receipts) {
       rows.push(

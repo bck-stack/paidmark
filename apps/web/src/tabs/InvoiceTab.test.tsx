@@ -118,6 +118,48 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(calls.find((c) => c.path === "/api/invoices/prepare-create")!.body).toMatchObject({ arbiter: USDC_TAX_VAULT });
   });
 
+  it("sends the terms the seller chose: one token, the end of a dispute, the discount and the due date", async () => {
+    const { calls } = renderTab(true);
+    const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    const type = (testId: string, value: string) => fireEvent.change(screen.getByTestId(testId), { target: { value } });
+    fireEvent.click(screen.getByTestId("accept-either"));
+    type("decision-days", "3");
+    type("undecided-share", "70");
+    fireEvent.click(screen.getByTestId("early-on"));
+    fireEvent.click(screen.getByTestId("due-on"));
+    type("early-days", "20");
+    expect(screen.getByText("The discount cannot run past the due date")).toBeTruthy();
+    expect(button.disabled).toBe(true);
+    type("early-days", "7");
+    type("early-percent", "2.5");
+    type("late-percent", "5");
+    fireEvent.click(button);
+    await screen.findByTestId("created-seller");
+    expect(calls.find((c) => c.path === "/api/invoices/prepare-create")!.body).toMatchObject({ alsoAccept: [], decisionHours: 72, undecidedBps: 7000, earlyDays: 7, earlyBps: 250, dueDays: 14, lateBps: 500 });
+  });
+
+  it("without a choice names no dates and leaves the second token to the server", async () => {
+    const { calls } = renderTab(true);
+    const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await screen.findByTestId("created-seller");
+    const body = calls.find((c) => c.path === "/api/invoices/prepare-create")!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ decisionHours: 14 * 24, undecidedBps: 5000 });
+    expect(["alsoAccept", "earlyDays", "earlyBps", "dueDays", "lateBps"].filter((k) => k in body)).toEqual([]);
+  });
+
+  it("a due date can pass within a minute, to see the late amount", async () => {
+    const { calls } = renderTab(false);
+    fireEvent.click(screen.getByTestId("due-on"));
+    fireEvent.click(screen.getByTestId("due-rush"));
+    const button = screen.getByTestId("create-invoice") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/invoices/create")?.body).toMatchObject({ dueDays: 1 / 1440, lateBps: 500 }));
+  });
+
   it("lets the seller name every recipient and refuses an address or a share that cannot work", async () => {
     const { calls } = renderTab(true);
     const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;

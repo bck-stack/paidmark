@@ -149,10 +149,13 @@ async function main() {
       scv.i128(toE7("2.5")),
       scv.address(TESTNET.usdcSac),
       scv.symbol("USDC"),
+      scv.vec([]),
       scv.u32(150),
       scv.u64(expiry),
       milestones,
       splits,
+      scv.struct({ arbiter: scv.option(null), decision_secs: scv.u64(14 * 86_400), undecided_bps: scv.u32(5000) }),
+      scv.struct({ early_until: scv.u64(0), early_bps: scv.u32(0), due_ts: scv.u64(0), late_bps: scv.u32(0) }),
       scv.option(null),
     ],
   });
@@ -160,7 +163,7 @@ async function main() {
   const muxedW = deriveInvoiceAddress(escrowId, invoiceId);
   console.log(`[usdc] created invoice #${invoiceId} at ${muxedW} (tx ${cRes.hash})`);
 
-  const quoteVal = (await chain.read(escrowId, "quote_invoice", [scv.u64(invoiceId)])).value;
+  const quoteVal = (await chain.read(escrowId, "quote_invoice", [scv.u64(invoiceId), scv.symbol("USDC")])).value;
   const payStroops = BigInt(quoteVal.pay_amount_stroops);
   console.log(`[usdc] live Reflector fiat EUR/USD and USDC quote: 2.50 EUR = ${fromE7(payStroops)} USDC`);
 
@@ -170,7 +173,7 @@ async function main() {
     feeBump: deployer,
     contractId: escrowId,
     method: "deposit_for_invoice",
-    args: [scv.address(payerAccount), scv.address(muxedW), scv.i128(payStroops)],
+    args: [scv.address(payerAccount), scv.address(muxedW), scv.i128(payStroops), scv.symbol("USDC")],
     signers: { [payerAccount]: payerSigner },
   });
   console.log(`[usdc] funded! tx=${depRes.hash} cpu=${depRes.cpuInstructions} checkAuthCpu=${depRes.checkAuthCpuInstructions}`);

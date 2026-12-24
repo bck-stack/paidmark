@@ -19,7 +19,7 @@
  * full button spec is still returned in the webhook JSON.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { PAY_SYMBOLS, PaidmarkContractError, errorMessage, explorerTx, fromE7, payProblem, symbolToCurrency, type PaySymbol } from "@paidmark/sdk";
+import { PAY_SYMBOLS, PaidmarkContractError, acceptedSymbols, payStage, errorMessage, explorerTx, fromE7, payProblem, symbolToCurrency, type PaySymbol } from "@paidmark/sdk";
 import { z } from "zod";
 import { TELEGRAM_BOT_HANDLE } from "./discovery.js";
 import { HttpError, type ApiService } from "./types.js";
@@ -65,6 +65,8 @@ export interface TelegramOptions {
 const NEWS: Partial<Record<string, string>> = {
   "milestone.delivered": "New work is ready for your review. Approve it or dispute it within 7 days; after that the contractor can collect the payment.",
   "milestone.dispute_resolved": "The dispute has been decided.",
+  "milestone.split_offered": "One side offered to split a milestone. It counts as soon as the other side names the same part.",
+  "milestone.split": "A milestone was split: a part for the contractor, the rest back to the payer.",
   "milestone.released": "A milestone was paid out.",
   "invoice.refunded": "The money that was still in escrow went back to the payer.",
 };
@@ -359,15 +361,21 @@ async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<Bo
   const lines = [
     `<b>Invoice #${escapeHtml(inv.id)}</b> [${escapeHtml(statusLabel(inv.status))}]`,
     `Reference: ${escapeHtml(inv.reference)}`,
-    `Amount: <b>${fromE7(inv.invoice_amount_e7, 2)} ${cur}</b>, settled in ${sym}`,
+    `Amount: <b>${fromE7(inv.invoice_amount_e7, 2)} ${cur}</b>, ${inv.status === "Draft" && inv.also_accepts.length ? `payable in ${escapeHtml(acceptedSymbols(inv).join(" or "))}` : `settled in ${sym}`}`,
   ];
   if (inv.status === "Draft") {
     if (liveQuote) lines.push(`Due now: <b>${fromE7(liveQuote.pay_amount_stroops)} ${sym}</b> (live quote, ${pct(inv.max_slippage_bps)} slippage guard)`);
+    const stage = payStage(inv);
+    if (stage === "early") lines.push(`Paid by ${isoSeconds(inv.dates.early_until)}, ${pct(inv.dates.early_bps)} of it comes back at once`);
+    else if (stage === "late") lines.push(`Overdue since ${isoSeconds(inv.dates.due_ts)}: the amount includes the ${pct(inv.dates.late_bps)} late fee`);
+    else if (inv.dates.due_ts !== "0") lines.push(`Due by ${isoSeconds(inv.dates.due_ts)}`);
   } else {
     lines.push(
       `Funded: ${fromE7(inv.funded_amount)} ${sym} via ${escapeHtml(inv.funding_method)} at <code>1 ${cur} = ${fromE7(inv.locked_fx_rate_e7)} ${sym}</code>`,
       `Released: ${fromE7(inv.released_amount)} ${sym}, refunded: ${fromE7(inv.refunded_amount)} ${sym}`,
     );
+    if (inv.discount_amount !== "0") lines.push(`Paid early: ${fromE7(inv.discount_amount)} ${sym} went back to the client`);
+    if (inv.late_fee_e7 !== "0") lines.push(`Paid late: includes ${fromE7(inv.late_fee_e7, 2)} ${cur}`);
   }
   lines.push("", `<b>Milestones</b> (${released} of ${inv.milestones.length} released)`);
   inv.milestones.forEach((m, i) => lines.push(`${i + 1}. ${escapeHtml(m.label)} (${pct(m.bps)}): ${inv.released[i] ? "released" : "pending"}`));

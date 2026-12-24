@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { fromE7, hexToBytes, receiptToCsv, receiptToJson, sigDataToJson, slippageBps } from "@paidmark/sdk/browser";
+import { fromE7, hexToBytes, quotedDue, receiptToCsv, receiptToJson, sigDataToJson, slippageBps, splitAmount } from "@paidmark/sdk/browser";
 import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
@@ -9,7 +9,8 @@ import { HeldShares } from "../components/HeldShares";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
 import { DeliverPanel } from "../components/DeliverPanel";
-import { cpu, currencyLabel, fundingLabel, pct, usd } from "../format";
+import { SplitTalk } from "../components/SplitTalk";
+import { cpu, currencyLabel, dayTime, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -131,7 +132,7 @@ export function EscrowTab({
       } else {
         tx = (await api.releaseDemo(Number(inv.id), idx)).tx;
       }
-      setLastTx({ ...tx, what: `Milestone ${idx} released` });
+      setLastTx({ ...tx, what: `Milestone ${idx + 1} released` });
       setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       await load(Number(inv.id));
       onChanged();
@@ -159,7 +160,7 @@ export function EscrowTab({
         const prep = await api.milestonePrepare(Number(inv.id), idx, action, hash);
         tx = (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       }
-      const what = action === "deliver" ? `Milestone ${idx} marked delivered` : action === "dispute" ? `Milestone ${idx} disputed` : `Milestone ${idx} claimed after review`;
+      const what = action === "deliver" ? `Milestone ${idx + 1} marked delivered` : action === "dispute" ? `Milestone ${idx + 1} disputed` : `Milestone ${idx + 1} claimed after review`;
       setLastTx({ ...tx, what });
       await load(Number(inv.id));
       onChanged();
@@ -167,6 +168,25 @@ export function EscrowTab({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+  /** The studio's side of a disagreement: which split it would take, or the invoice's own split after the deadline. */
+  const endDispute = async (idx: number, studioBps: number | null | "deadline") => {
+    if (!inv) return;
+    const accepting = typeof studioBps === "number" && studioBps === (detail?.milestoneReview?.[idx]?.payer_offer ?? null);
+    setBusy(studioBps === "deadline" ? "settle" : studioBps === null ? "drop-split" : accepting ? "accept-split" : "offer-split");
+    setError(null);
+    try {
+      const id = Number(inv.id);
+      const tx = studioBps === "deadline" ? (await api.settleDispute(id)).tx : (await api.milestoneSubmit(id, await signPrepared(await api.offerPrepare(id, idx, "studio", studioBps), wallet))).tx;
+      if (accepting || studioBps === "deadline") setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
+      setLastTx({ ...tx, what: accepting || studioBps === "deadline" ? `Milestone ${idx + 1} settled` : studioBps === null ? "Offer taken back" : `Offer for milestone ${idx + 1} is on the ledger` });
+      await load(id);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -202,7 +222,7 @@ export function EscrowTab({
   // requote_invoice has the same creator rule as cancel_invoice, for unpaid and unexpired invoices only.
   const requotable = cancellable && inv?.status === "Draft" && nowSecs <= Number(inv.expiry_ts);
   const quoteDrift =
-    inv?.status === "Draft" && detail?.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
+    inv?.status === "Draft" && detail?.liveQuote ? slippageBps(quotedDue(inv), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
 
   const requoteInvoice = async () => {
     if (!inv || !requotable) return;
@@ -266,6 +286,7 @@ export function EscrowTab({
   const names = accountNames(state, wallet?.meta.accountAddress);
   const showcase = (state?.deployment.invoices ?? []).filter((i) => i.expectedStatus === "Funded" && invoices.some((x) => x.id === String(i.invoiceId)));
   const milestoneTxs = detail && inv ? releaseTxs(detail, txByMilestone[inv.id] ?? {}) : {};
+  const milestoneShares = inv ? splitAmount(BigInt(inv.funded_amount), inv.milestones.map((m) => m.bps)) : [];
   const receipt = detail && inv ? toReceipt(detail, escrowId, milestoneTxs) : null;
 
   const exportBookkeeping = async () => {
@@ -400,6 +421,10 @@ export function EscrowTab({
                 <KV k="Payer" v={inv.payer ? <AddressLink address={inv.payer} /> : "binds on first deposit"} />
                 <KV k="Funding" v={fundingLabel(inv.funding_method)} />
                 <KV k="Funded" v={`${fromE7(inv.funded_amount, 7)} ${inv.pay_symbol}`} />
+                {BigInt(inv.discount_amount) > 0n && <KV k="Paid early, sent back" v={`${fromE7(inv.discount_amount, 7)} ${inv.pay_symbol}`} />}
+                {BigInt(inv.late_fee_e7) > 0n && <KV k="Late fee included" v={`${fromE7(inv.late_fee_e7, 2)} ${currencyLabel(inv.invoice_currency)}`} />}
+                {inv.dates.early_until !== "0" && <KV k="Discount for paying early" v={`${pct(inv.dates.early_bps)} until ${dayTime(inv.dates.early_until)}`} />}
+                {inv.dates.due_ts !== "0" && <KV k="Due" v={`${dayTime(inv.dates.due_ts)}${inv.dates.late_bps ? `, then ${pct(inv.dates.late_bps)} more` : ""}`} />}
                 <KV k="Locked FX rate" v={inv.locked_fx_rate_e7 !== "0" ? `${fromE7(inv.locked_fx_rate_e7, 7)} ${inv.pay_symbol} per ${currencyLabel(inv.invoice_currency)}` : "n/a"} />
                 <KV k="Locked value" v={inv.locked_pay_usd_e7 !== "0" ? usd(inv.locked_pay_usd_e7, 2) : "n/a"} />
                 <KV k="Released" v={`${fromE7(inv.released_amount, 7)} ${inv.pay_symbol}`} />
@@ -439,24 +464,21 @@ export function EscrowTab({
                   const anotherInReview = detail?.milestoneReview?.some((x) => !x.released && x.delivered_at !== "0") ?? false;
                   const delivered = !!review && review.delivered_at !== "0" && !released;
                   const disputed = delivered && review.disputed;
-                  // Older escrows do not report the arbiter timeout ("0" or missing).
                   const timeoutAt = Number(review?.dispute_timeout_at ?? 0);
-                  const disputeTimedOut = disputed && timeoutAt > 0 && nowSecs >= timeoutAt;
+                  const disputeTimedOut = disputed && nowSecs >= timeoutAt;
                   const disputedOn = day(review?.disputed_at ?? "0");
                   const timeoutOn = day(String(timeoutAt));
                   let disputeText = "";
-                  if (disputed && !timeoutAt) {
+                  const terms = `${pct(inv.undecided_bps)} to the contractor and ${pct(10_000 - inv.undecided_bps)} back to the client`;
+                  const decider = inv.arbiter ? ` or ${short(inv.arbiter, 5, 4)}, the arbiter of this invoice, decides` : "";
+                  if (disputeTimedOut) {
                     disputeText = plain
-                      ? "The client disputed this milestone. The escrow arbiter decides who gets it; refunds wait until then."
-                      : "dispute_milestone: claim and refund blocked (MilestoneDisputed #30) until the arbiter calls resolve_dispute.";
-                  } else if (disputeTimedOut) {
-                    disputeText = plain
-                      ? `The client disputed this milestone and the escrow arbiter did not decide by ${timeoutOn}. The dispute no longer blocks a refund: after the invoice expires, anyone can return the unpaid money to the client.`
-                      : `dispute_milestone at ${disputedOn}; arbiter timeout passed ${timeoutOn} (DISPUTE_TIMEOUT_SECS, 14 days). refund_expired is unblocked after expiry_ts; claim_milestone_after_review stays blocked until resolve_dispute.`;
+                      ? `The client disputed this milestone and nothing was settled by ${timeoutOn}. The invoice's own terms apply now: ${terms}.`
+                      : `dispute_milestone at ${disputedOn}; decision_secs passed ${timeoutOn}. settle_lapsed_dispute is permissionless: ${terms}.`;
                   } else if (disputed) {
                     disputeText = plain
-                      ? `The client disputed this milestone. The escrow arbiter decides who gets it by ${timeoutOn}. Refunds wait until then; if the arbiter has not decided by that date, the client can get the unpaid money back after the invoice expires.`
-                      : `dispute_milestone at ${disputedOn}: claim and refund blocked (MilestoneDisputed #30) until resolve_dispute, at most until ${timeoutOn} (14-day arbiter timeout). After that refund_expired is unblocked once expiry_ts has passed.`;
+                      ? `The client disputed this milestone. The two sides agree on a split${decider}. If nothing is settled by ${timeoutOn}, it is ${terms}.`
+                      : `dispute_milestone at ${disputedOn}: claim and refund blocked (MilestoneDisputed #30). offer_split from both sides${inv.arbiter ? ", resolve_dispute by the arbiter" : ""}, or settle_lapsed_dispute after ${timeoutOn}: ${terms}.`;
                   }
                   const reviewOpen = delivered && !disputed && nowSecs < Number(review.review_ends_at);
                   const claimable = delivered && !disputed && nowSecs >= Number(review.review_ends_at);
@@ -518,6 +540,16 @@ export function EscrowTab({
                       ) : (
                         <Badge tone="ochre">Awaiting funding</Badge>
                       )}
+                      {disputeTimedOut && (
+                        <Button variant="secondary" onClick={() => void endDispute(idx, "deadline")} busy={busy === "settle"} disabled={busy !== null} testId={`settle-${idx}`}>
+                          {plain ? "Split it now, as the invoice says" : "settle_lapsed_dispute"}
+                        </Button>
+                      )}
+                      {disputed && !disputeTimedOut && isLeadContractor && (
+                        <div className="w-full">
+                          <SplitTalk side="studio" share={milestoneShares[idx] ?? 0n} symbol={inv.pay_symbol} mine={review.contractor_offer ?? null} theirs={review.payer_offer ?? null} busy={busy} onOffer={(bps) => void endDispute(idx, bps)} />
+                        </div>
+                      )}
                       {isLeadContractor && (canDeliver || review?.file_hash) && (
                         <DeliverPanel
                           key={`${inv.id}-${idx}`}
@@ -541,8 +573,8 @@ export function EscrowTab({
               {(inv.status === "Funded" || inv.status === "PartiallyReleased") && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="contractor-protection">
                   {plain
-                    ? "Contractor protection: the contractor hands in the finished file locked, with a marked preview, and its fingerprint goes on Stellar. After that the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
-                    : "Contractor protection: splits[0] calls mark_milestone_delivered with one hash over the file, its sealed form, the preview and the key, one milestone at a time; the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
+                    ? "Contractor protection: the contractor hands in the finished file locked, with a marked preview, and its fingerprint goes on Stellar. After that the client has 7 days to dispute it. Without a dispute the milestone pays out. With one, the two sides agree on a split or the invoice's own terms split it at a deadline, so no money stays stuck."
+                    : "Contractor protection: splits[0] calls mark_milestone_delivered with one hash over the file, its sealed form, the preview and the key, one milestone at a time; the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; a dispute ends by offer_split from both sides, by the arbiter the invoice names, or by settle_lapsed_dispute at its deadline."}
                 </p>
               )}
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (

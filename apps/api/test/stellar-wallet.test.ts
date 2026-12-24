@@ -42,7 +42,7 @@ function harness(over: { status?: string; payer?: string | null; held?: bigint |
       if (method === "quote_invoice") return { value: { pay_amount_stroops: DUE.toString() } };
       return {
         value: {
-          id: "7", status: o.status, payer: o.payer, invoice_currency: "EUR", invoice_amount_e7: "20000000", pay_symbol: o.pay, pay_token: o.pay === "USDC" ? USDC_SAC : XLM_SAC,
+          id: "7", status: o.status, payer: o.payer, invoice_currency: "EUR", invoice_amount_e7: "20000000", pay_symbol: o.pay, also_accepts: [], dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 }, pay_token: o.pay === "USDC" ? USDC_SAC : XLM_SAC,
           milestones: [{ label: "a", bps: 10_000 }], released: [false], splits: [], max_slippage_bps: 150, quoted_pay_amount_stroops: DUE.toString(), expiry_ts: "4000000000",
         },
       };

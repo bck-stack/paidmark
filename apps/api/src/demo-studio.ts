@@ -12,6 +12,8 @@ import { WEBHOOK_SIGNATURE_HEADER, verifyPayload } from "./webhooks.js";
  * the next milestone: the SHA-256 of the file goes on-chain, the client sees a
  * marked preview. A switch takes it offline, and then it answers 503.
  */
+/** The demo studio takes any split that leaves it at least half, and asks for half otherwise. */
+export const STUDIO_MIN_SPLIT_BPS = 5_000;
 export const DEMO_OFFLINE_MAX_MS = 10 * 60_000;
 
 interface Desk {
@@ -36,6 +38,8 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
     private readonly secretFor: (invoiceId: number) => string,
     private readonly now: () => number = Date.now,
     private readonly work?: DeliverWork<T>,
+    /** Answers a split the client offers for a milestone. */
+    private readonly answerOffer?: (invoiceId: number, milestoneIndex: number) => Promise<unknown>,
   ) {}
 
   async load(): Promise<void> {
@@ -66,7 +70,7 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
       return 503;
     }
     if (!verifyPayload(Buffer.from(this.secretFor(id), "utf8"), body, signature)) return 401;
-    const event = JSON.parse(body) as { id: string; type: string; data: { invoiceId: number; milestone_index?: number } };
+    const event = JSON.parse(body) as { id: string; type: string; data: { invoiceId: number; milestone_index?: number; payout_amount?: string; from?: string } };
     if (event.data.invoiceId !== id) return 400;
     if (d.seen.includes(event.id)) {
       d.repeats++;
@@ -75,13 +79,17 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
     d.seen.push(event.id);
     if (event.type === "invoice.funded" || event.type === "invoice.reconciled") d.started = true;
     const idx = event.data.milestone_index;
-    if (event.type === "milestone.released" && typeof idx === "number" && !d.files.includes(idx)) d.files.push(idx);
+    // A split can give a milestone back whole; then nothing was bought.
+    if (event.type === "milestone.released" && typeof idx === "number" && event.data.payout_amount !== "0" && !d.files.includes(idx)) d.files.push(idx);
     // On disk before the 204: an acknowledged event is never sent again.
     if (event.type === "milestone.delivered" && typeof idx === "number") this.noteDelivered(d, idx);
     await this.save(id);
     if (event.type === "invoice.funded" || event.type === "invoice.reconciled" || event.type === "milestone.released") {
       // The answer does not wait for the transaction. A failed try can be repeated with `deliver`.
       this.deliver(id).catch((e: unknown) => console.warn(`[demo-studio] delivery for invoice #${id} failed: ${e instanceof Error ? e.message : String(e)}`));
+    }
+    if (event.type === "milestone.split_offered" && typeof idx === "number") {
+      this.answerOffer?.(id, idx).catch((e: unknown) => console.warn(`[demo-studio] the split offer for invoice #${id} was not answered: ${e instanceof Error ? e.message : String(e)}`));
     }
     return 204;
   }
