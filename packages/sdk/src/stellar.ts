@@ -32,14 +32,14 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { bytesEqual, bytesToHex } from "./bytes.js";
+import { STELLAR_TESTNET } from "./proof-check.js";
 import { PaidmarkContractError, toError } from "./errors.js";
 import { sendSigned, withRpcRetry } from "./rpc-retry.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
 export const TESTNET = {
   network: "testnet",
-  rpcUrl: "https://soroban-testnet.stellar.org",
-  horizonUrl: "https://horizon-testnet.stellar.org",
+  ...STELLAR_TESTNET,
   friendbotUrl: "https://friendbot.stellar.org",
   networkPassphrase: "Test SDF Network ; September 2015",
   nativeSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",

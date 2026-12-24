@@ -1,6 +1,7 @@
 import type { AppState } from "../api";
 import { explorerContract } from "../api";
 import { AddressLink, Badge, Card, CardHeader, RecoveryDownload, TxLink } from "../components/ui";
+import { LedgerCheck } from "../components/LedgerCheck";
 import { BooksCheck } from "../components/BooksCheck";
 import { SignedWebhooksCard } from "../components/SignedWebhooksCard";
 import { cpu, xlmFromStroops } from "../format";
@@ -34,6 +35,8 @@ export function ProofsTab({ state }: { state: AppState | null }) {
   ];
   return (
     <div className="min-w-0 space-y-6">
+      <LedgerCheck state={state} />
+
       <Card className="min-w-0">
         <CardHeader title={copy.proofsContractsTitle} subtitle={`Stellar Testnet, deployed ${d.deployedAt.slice(0, 10)} by ${d.deployer.slice(0, 6)}...`} />
         <div className="overflow-x-auto">

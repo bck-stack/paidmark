@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -289,15 +289,17 @@ export interface AppOptions {
   showcaseInvoices?: DiscoveryInvoice[];
 }
 
-const CSP_BASE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; base-uri 'self'";
+const cspBase = (connect: string): string =>
+  `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ${connect}; base-uri 'self'`;
 /** API, discovery and error responses: never framed. */
-export const API_CSP = `${CSP_BASE}; frame-ancestors 'none'`;
+export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
 /**
  * SPA pages: may be framed by Telegram Web so the Paidmark Mini App opens
  * inside web.telegram.org. Mobile and desktop Telegram clients load the page
- * in their own webview and are not affected by `frame-ancestors`.
+ * in their own webview and are not affected by `frame-ancestors`. The ledger
+ * check runs in the visitor's browser, which asks Stellar's public servers.
  */
-export const SPA_CSP = `${CSP_BASE}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl}`)}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
 
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();

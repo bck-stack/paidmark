@@ -98,9 +98,9 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 `pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
 
-**Check the claims yourself:** `pnpm paidmark proofs` reads all 48 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
+**Check the claims yourself:** open [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check). Your own browser asks Stellar's public servers about every recorded transaction and hashes the code of the five contracts; Paidmark's server supplies the list, not the answers. On the command line, `pnpm paidmark proofs` reads all 48 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
 
-Tests: `pnpm test` (624 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (639 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 

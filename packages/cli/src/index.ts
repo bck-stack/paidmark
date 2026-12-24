@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { PaidmarkStellar, describeContractError } from "@paidmark/sdk";
+import { PaidmarkStellar, describeContractError, horizonReader } from "@paidmark/sdk";
 import {
   HELP,
   cmdAudit,
@@ -13,7 +13,7 @@ import {
   parseArgs,
 } from "./commands.js";
 import { cmdVerifyDeployment } from "./deployment-check.js";
-import { cmdProofs, horizonReader } from "./proof-check.js";
+import { cmdProofs } from "./proof-check.js";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));

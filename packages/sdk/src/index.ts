@@ -16,6 +16,7 @@ export * from "./cctp.js";
 export * from "./anchor.js";
 export * from "./seller-domain.js";
 export * from "./embed.js";
+export * from "./proof-check.js";
 export * from "./rpc-retry.js";
 export * from "./stellar.js";
 export * from "./events.js";
