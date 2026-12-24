@@ -149,6 +149,8 @@ const DEMO_PAYER_BUFFER_XLM = "50";
 const DEMO_PAYER_USDC_STOCK_STROOPS = 120_000_000n;
 /** Restocked in the background when it holds less than this (7 USDC, more than one 5 EUR demo invoice). */
 const DEMO_PAYER_USDC_LOW_STROOPS = 70_000_000n;
+/** Most milestones an invoice can have, as in the escrow contract. */
+const MAX_MILESTONES = 5;
 /** Most EURC one demo payment gets. EURC has no market on the Testnet SDEX, so the stock comes from Circle's faucet. */
 const DEMO_EURC_CAP_STROOPS = 100_000_000n;
 /** Below 0.01 of the asset an excess payment is not worth a transaction; it stays refundable. */
@@ -1410,7 +1412,24 @@ export class LiveService implements ApiService {
     }
   }
 
+  /**
+   * Marks the next open milestone delivered. The client may approve that very
+   * milestone while the delivery is on its way; the contract then refuses it, and
+   * the ledger is read again for the milestone that comes after.
+   */
   async studioDeliver(id: number, fileHash: (milestoneIndex: number) => string) {
+    const overtaken = (e: unknown) => e instanceof PaidmarkContractError && e.errorName === "MilestoneAlreadyReleased";
+    for (let left = MAX_MILESTONES; ; left--) {
+      try {
+        return await this.deliverOpenMilestone(id, fileHash);
+      } catch (e) {
+        if (left <= 1 || !overtaken(e)) throw e;
+        this.log(`invoice #${id}: the client approved a milestone before its delivery arrived; looking for the next one`);
+      }
+    }
+  }
+
+  private deliverOpenMilestone(id: number, fileHash: (milestoneIndex: number) => string) {
     return this.studioLock.run(async () => {
       const [inv, reviews] = await Promise.all([this.readInvoice(id), this.readReview(id)]);
       this.requireDemoStudio(inv);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
+import { Keypair, PaidmarkContractError, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
 import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
 import { LiveService, excessRefFor } from "../src/service.js";
 import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
@@ -718,6 +718,39 @@ describe("LiveService contractor review window", () => {
     expect(await codeOf(h.svc.studioDeliver(1011, () => "ab".repeat(32)))).toBe("NotDemoStudio");
     expect(await codeOf(h.svc.studioArbitrate(1011, 1, true))).toBe("NotDemoStudio");
     expect(sent).toHaveLength(1);
+  });
+
+  it("the demo studio goes on to the next milestone when the client approves one before its delivery arrives", async () => {
+    const h = harness({ guardian: null });
+    const own = [{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }];
+    let released = [false, false];
+    const sent: unknown[] = [];
+    h.s.readInvoice = async () => ({ ...funded(own), released: [...released] });
+    Object.assign(h.svc.chain as unknown as Record<string, unknown>, {
+      read: async () => ({ value: released.map((r, i) => ({ milestone_index: i, released: r, delivered_at: "0" })) }),
+      invoke: async (o: { args: xdr.ScVal[] }) => {
+        const index = scValToNative(o.args[1]!) as number;
+        sent.push(index);
+        if (index === 0) {
+          released = [true, false];
+          throw new PaidmarkContractError("HostError: Error(Contract, #19)");
+        }
+        return { hash: "cd".repeat(32), ledger: 1 };
+      },
+    });
+    expect(await h.svc.studioDeliver(1011, () => "ab".repeat(32))).toMatchObject({ milestoneIndex: 1 });
+    expect(sent).toEqual([0, 1]);
+
+    released = [false, false];
+    (h.svc.chain as unknown as Record<string, unknown>).invoke = async () => {
+      released = [true, true];
+      throw new PaidmarkContractError("HostError: Error(Contract, #19)");
+    };
+    expect(await h.svc.studioDeliver(1011, () => "ab".repeat(32))).toBeNull();
+
+    released = [false, false];
+    (h.svc.chain as unknown as Record<string, unknown>).invoke = async () => Promise.reject(new PaidmarkContractError("HostError: Error(Contract, #27)"));
+    await expect(h.svc.studioDeliver(1011, () => "ab".repeat(32))).rejects.toThrow(PaidmarkContractError);
   });
 
   it("claim simulates first and maps a contract rejection to 422 with its error name", async () => {
