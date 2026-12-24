@@ -67,7 +67,7 @@ describe("landing flow", () => {
     ["USDC", null],
   ])("offers to pay before the live state has loaded, on an invoice any payer can settle in %s", async (pay, stock) => {
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
-      url === "/api/state" && stock ? new Response(JSON.stringify({ ...makeState(), ...stock })) : new Response(JSON.stringify({ error: "relayer busy" }), { status: 503 }),
+      url === "/api/state" && stock ? new Response(JSON.stringify({ ...makeState(), ...stock })) : Response.json({ error: "relayer busy" }, { status: 503 }),
     );
     vi.stubGlobal("fetch", fetchMock);
     wrap(<LiveCheckoutBanner state={null} wallet={null} onOpenEscrow={vi.fn()} />);

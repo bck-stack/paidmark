@@ -1,8 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { accountNames, sellerIdentity } from "./accounts";
-import { freshDemoInvoice, payOptions, getCancelCode, mapLimit, normalizeCancelCode, saveCancelCode } from "./api";
+import { api, freshDemoInvoice, payOptions, getCancelCode, mapLimit, normalizeCancelCode, saveCancelCode } from "./api";
 import { isAutomatedRun, orderInvoices } from "./tabs/EscrowTab";
 import { API_CREATOR, CONTRACTOR, MY_PASSKEY, TAX_VAULT, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice, makeState } from "./test/fixtures";
+
+describe("a server that restarts", () => {
+  it("is named as the reason, and the API's own errors are passed on as they are", async () => {
+    vi.stubGlobal("fetch", async () => new Response("Bad Gateway", { status: 502, headers: { "content-type": "text/plain" } }));
+    await expect(api.selfTest()).rejects.toMatchObject({ code: "NoAnswer", message: expect.stringContaining("try again") });
+    vi.stubGlobal("fetch", async () => Response.json({ error: "Horizon does not answer", code: "HorizonUnavailable" }, { status: 502 }));
+    await expect(api.selfTest()).rejects.toMatchObject({ code: "HorizonUnavailable", message: "Horizon does not answer" });
+    vi.unstubAllGlobals();
+  });
+});
 
 describe("names and choices", () => {
   it("offers EURC for euro invoices only", () => {

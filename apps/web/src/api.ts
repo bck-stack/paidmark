@@ -404,6 +404,9 @@ export class ApiError extends Error {
 /** Delays before retrying a GET that failed upstream (public Testnet RPC can briefly answer "preflight queue full"). */
 const GET_RETRY_MS = [800, 2000];
 
+/** The proxy in front of the API answered for it, as during a restart: the API itself always answers in JSON. */
+const fromGateway = (res: Response) => [502, 503, 504].includes(res.status) && !(res.headers.get("content-type") ?? "").includes("json");
+
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   let res: Response;
   for (let attempt = 0; ; attempt++) {
@@ -413,9 +416,10 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     // Reads are idempotent, so a transient upstream failure is retried; writes never are.
-    if (method !== "GET" || res.status !== 502 || attempt >= GET_RETRY_MS.length) break;
+    if (method !== "GET" || !(res.status === 502 || fromGateway(res)) || attempt >= GET_RETRY_MS.length) break;
     await new Promise((r) => setTimeout(r, GET_RETRY_MS[attempt]));
   }
+  if (fromGateway(res)) throw new ApiError("The server gave no answer, it may be restarting. Wait a few seconds and try again.", res.status, "NoAnswer");
   const json = (await res.json().catch(() => ({}))) as { error?: unknown; code?: string; issues?: { path: string; message: string }[] };
   if (!res.ok) {
     const detail = json.issues?.map((i) => `${i.path}: ${i.message}`).join("; ");
