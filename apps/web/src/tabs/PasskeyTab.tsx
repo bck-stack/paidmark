@@ -4,9 +4,10 @@ import { api, type PasskeyAccountInfo, type RotatePasskeyResult } from "../api";
 import { BE_THE_CLIENT_TITLE, BeTheClient } from "../components/BeTheClient";
 import { AnchorCard, CctpPanel } from "../components/Rails";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, TxLink, inputClass, short } from "../components/ui";
+import { RecoveryFileCard } from "../components/RecoveryFileCard";
 import { cpu, xlmFromStroops } from "../format";
-import { useMode } from "../mode";
-import { createPasskeyAccount } from "../passkeyAccount";
+import { useMode, withMode } from "../mode";
+import { createPasskeyAccount, type RecoveryChoice } from "../passkeyAccount";
 import { isTelegramMiniApp, openInBrowser } from "../telegramWebApp";
 import {
   createInstantPasskey,
@@ -28,6 +29,22 @@ interface VerifyResult {
   authDataLen: number;
 }
 
+const RECOVERY_CHOICES: { id: RecoveryChoice; title: string; plain: string; technical: string }[] = [
+  {
+    id: "helper",
+    title: "Paidmark helps me back in",
+    plain: "You keep a code. With it, this server puts a new key on the account; it cannot sign payments directly.",
+    technical: "CAP-71 guardian: a separate API key that can only invoke rotate_passkey (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. Rotation grants future signing power, so this is a Testnet trust model.",
+  },
+  {
+    id: "own",
+    title: "Only my own recovery file",
+    plain: "Nobody else can get back in, this server included. The file works even if Paidmark is gone.",
+    technical: "CAP-71 guardian: an ed25519 key made in this browser and written to your file. It signs rotate_passkey itself, from its own account and without Paidmark's API.",
+  },
+  { id: "none", title: "No way back in", plain: "Lose the device and you lose the account.", technical: "No guardian: only the current passkey can rotate itself." },
+];
+
 export function PasskeyTab({
   wallet,
   onWallet,
@@ -43,7 +60,7 @@ export function PasskeyTab({
   const [busy, setBusy] = useState<"bio" | "soft" | "verify" | "recover" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
-  const [guardianOn, setGuardianOn] = useState(true);
+  const [recovery, setRecovery] = useState<RecoveryChoice>("helper");
   const [onChain, setOnChain] = useState<PasskeyAccountInfo | null>(null);
   const [recoveryInput, setRecoveryInput] = useState("");
   const [rotation, setRotation] = useState<(RotatePasskeyResult & { onChainMatches: boolean }) | null>(null);
@@ -78,7 +95,7 @@ export function PasskeyTab({
     setError(null);
     setVerify(null);
     try {
-      const rec = await createPasskeyAccount(kind === "bio" ? "biometric" : "instant", guardianOn);
+      const rec = await createPasskeyAccount(kind === "bio" ? "biometric" : "instant", recovery);
       onWallet(rec);
       onDone();
     } catch (e) {
@@ -215,26 +232,27 @@ export function PasskeyTab({
               </div>
             )}
           </div>
-          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line p-4" data-testid="guardian-option">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-4 w-4 shrink-0 accent-cobalt"
-              checked={guardianOn}
-              onChange={(e) => setGuardianOn(e.target.checked)}
-              data-testid="guardian-checkbox"
-            />
-            <span className="min-w-0">
-              <span className="block text-[14px] font-semibold">
-                {plain ? "Add account recovery (get back in if you lose this device)" : "Attach CAP-71 Recovery Guardian (recover if device is lost)"}
-              </span>
-              <span className="block text-[12px] text-ink-faint">
-                {plain
-                  ? "A recovery helper can only swap in a new key for you; it cannot sign payments directly. Because a new key can then sign, on this Testnet demo the helper is the Paidmark server plus your recovery code. For real money, pick an independent helper such as a multisig or hardware key."
-                  : "A separate API recovery key is registered as guardian; it is neither the fee sponsor nor the arbiter. It can only invoke rotate_passkey (direct transfers from the guardian fail with Error(Auth, InvalidAction)). Because key rotation grants future signing power, on Testnet it only acts for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian."}
-              </span>
-            </span>
-          </label>
+          <fieldset className="rounded-lg border border-line p-4" data-testid="recovery-choice">
+            <legend className="px-1 text-[14px] font-semibold">If you lose this device</legend>
+            {RECOVERY_CHOICES.map((c) => (
+              <label key={c.id} className="flex cursor-pointer items-start gap-3 py-1.5">
+                <input type="radio" name="recovery" className="mt-0.5 h-4 w-4 shrink-0 accent-cobalt" checked={recovery === c.id} onChange={() => setRecovery(c.id)} data-testid={`recovery-${c.id}`} />
+                <span className="min-w-0">
+                  <span className="block text-[13px] font-semibold">{c.title}</span>
+                  <span className="block text-[12px] text-ink-faint">{plain ? c.plain : c.technical}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <ErrorNote error={error} />
+          {!wallet && (
+            <p className="text-[13px]">
+              Already have an account?{" "}
+              <a className="font-semibold text-cobalt hover:underline" href={withMode("/?view=recover", mode)} data-testid="open-recover">
+                Open it with your recovery file
+              </a>
+            </p>
+          )}
           <p className="text-[12px] leading-relaxed text-ink-faint">
             Testnet demo: after deployment the sponsor also sends 300 Testnet XLM of settlement funds to the new account so it can pay
             invoices. Fees are always paid by the sponsor through FeeBumpTransaction.
@@ -242,7 +260,8 @@ export function PasskeyTab({
         </div>
       </Card>
 
-      <Card>
+      {/* A phone shows the account first once there is one, and no empty card before that. */}
+      <Card className={wallet ? "max-lg:order-first" : "max-lg:hidden lg:self-start"}>
         <CardHeader
           title="Your passkey smart account"
           subtitle={
@@ -271,6 +290,7 @@ export function PasskeyTab({
                 </a>
               </div>
             </div>
+            <RecoveryFileCard wallet={wallet} className="mt-3" />
             <div className="mt-3 divide-y divide-line">
               <KV k="P-256 public key" v={<span className="mono text-[12px]">{short(wallet.meta.publicKeyHex, 10, 8)}</span>} />
               <KV k="Credential id" v={<span className="mono text-[12px]">{short(wallet.meta.credentialIdHex, 8, 6)}</span>} />
@@ -347,7 +367,12 @@ export function PasskeyTab({
                     : "Generates a fresh WebCrypto P-256 key, then the guardian authorizes rotate_passkey through delegate_auth (ADDRESS_WITH_DELEGATES credentials) in a sponsor fee-bumped transaction. The C... address never changes."}
                 </p>
                 {onChain && !onChain.guardianIsApiGuardian ? (
-                  <p className="mt-2 text-[12px] text-ochre">This account's guardian is not this server, so it has to sign the rotation itself.</p>
+                  <p className="mt-2 text-[13px]" data-testid="own-guardian">
+                    Only your recovery file can do this, not this server.{" "}
+                    <a className="font-semibold text-cobalt hover:underline" href={withMode("/?view=recover", mode)}>
+                      Open the file
+                    </a>
+                  </p>
                 ) : (
                   <>
                     <label className="mt-3 block text-[12px] font-semibold text-ink-soft" htmlFor="recovery-code">
@@ -409,10 +434,13 @@ export function PasskeyTab({
           </div>
         )}
       </Card>
-      <div className="grid gap-6 lg:col-span-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" data-testid="passkey-rails">
-        <AnchorCard wallet={wallet} />
-        <CctpPanel account={wallet?.meta.accountAddress ?? null} />
-      </div>
+      <details className="min-w-0 lg:col-span-2" data-testid="passkey-rails">
+        <summary className="cursor-pointer rounded-xl border border-line bg-white px-5 py-4 text-[15px] font-semibold">Add or cash out money: from a bank, or from another chain</summary>
+        <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <AnchorCard wallet={wallet} />
+          <CctpPanel account={wallet?.meta.accountAddress ?? null} />
+        </div>
+      </details>
     </div>
   );
 }

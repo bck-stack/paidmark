@@ -131,6 +131,7 @@ export function isMuxedContractAddress(s: string): boolean {
 }
 
 export const VERSION_ACCOUNT = 6 << 3;
+const VERSION_SEED = 18 << 3;
 export const VERSION_MUXED_ACCOUNT = 12 << 3;
 
 function isStrKey(version: number, s: string, payloadLen: number): boolean {
@@ -145,6 +146,11 @@ function isStrKey(version: number, s: string, payloadLen: number): boolean {
 /** Valid `G...` ed25519 account id (checksum verified, no Stellar SDK). */
 export function isAccountIdLocal(s: string): boolean {
   return isStrKey(VERSION_ACCOUNT, s, 32);
+}
+
+/** Well-formed `S...` secret key (checksum verified). Says nothing about which account it belongs to. */
+export function isSecretKeyLocal(s: string): boolean {
+  return isStrKey(VERSION_SEED, s, 32);
 }
 
 /** The 32-byte ed25519 key of a `G...` account id. */

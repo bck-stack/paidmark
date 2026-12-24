@@ -1,8 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { Keypair, parseRecoveryFile } from "@paidmark/sdk";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
 import { MY_PASSKEY, makeWallet } from "../test/fixtures";
+import { createInstantPasskey, toMeta, type WalletRecord } from "../wallet";
 import { PasskeyTab } from "./PasskeyTab";
 
 vi.mock("../wallet", () => ({
@@ -63,4 +66,34 @@ describe("PasskeyTab Be the Client", () => {
     expect(screen.getByTestId("be-client-xlm").textContent).toBe("Create & Open 2 EUR -> XLM Invoice for My Passkey");
     expect(screen.queryByTestId("be-the-client-hint")).toBeNull();
   });
+});
+
+describe("PasskeyTab recovery", () => {
+  it("registers the owner's own key, never sends its secret, and hands over the file", async () => {
+    vi.mocked(createInstantPasskey).mockResolvedValue({ kind: "software", credentialId: Uint8Array.of(1), publicKey: new Uint8Array(65).fill(4), rpId: "localhost" });
+    vi.mocked(toMeta).mockImplementation((p, accountAddress, extra) => ({ ...makeWallet(accountAddress).meta, rpId: p.rpId, ...extra }));
+    const calls = mockFetch({
+      "POST /api/passkey/deploy": (b) => ({ accountAddress: MY_PASSKEY, guardian: (b as { guardian: string }).guardian, recoveryCode: null, txHash: null }),
+      "GET /api/passkey/.*": () => ({ __status: 404 }),
+    });
+    const Page = () => {
+      const [w, setW] = useState<WalletRecord | null>(null);
+      return <PasskeyTab wallet={w} onWallet={setW} onDone={vi.fn()} />;
+    };
+    render(<ModeProvider><Page /></ModeProvider>);
+    fireEvent.click(screen.getByTestId("recovery-own"));
+    fireEvent.click(screen.getByTestId("create-instant"));
+    const card = await screen.findByTestId("recovery-file", undefined, { timeout: 10_000 });
+    expect(card.textContent).toContain("Save your recovery file now");
+    const body = calls.find((c) => c.path === "/api/passkey/deploy")!.body as Record<string, unknown>;
+    expect(body.guardian).toMatch(/^G[A-Z2-7]{55}$/);
+    expect(body.enableGuardian).toBeUndefined();
+    expect(JSON.stringify(calls)).not.toMatch(/\bS[A-Z2-7]{55}\b/);
+    const text = vi.fn(async (_: string) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: text } });
+    fireEvent.click(screen.getByText("Copy its text"));
+    const file = parseRecoveryFile(text.mock.calls[0]![0]);
+    expect(file).toMatchObject({ account: MY_PASSKEY, rpId: "localhost" });
+    expect(Keypair.fromSecret(file.recoveryKey!).publicKey()).toBe(body.guardian);
+  }, 20_000);
 });

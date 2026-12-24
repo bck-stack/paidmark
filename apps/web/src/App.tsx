@@ -4,6 +4,7 @@ import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { CheckView } from "./CheckView";
 import { ReceiptView } from "./ReceiptView";
+import { RecoverView } from "./RecoverView";
 import { StatsView } from "./StatsView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
 import { LiveCheckoutBanner } from "./components/Rails";
@@ -76,10 +77,11 @@ export function App() {
     if (tabLinked) document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView();
   }, [tabLinked]);
 
-  // Standalone views: `/?view=stats`, `/?view=check`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
+  // Standalone views: `/?view=stats`, `/?view=check`, `/?view=recover`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
   const search = window.location.search;
   const view = new URLSearchParams(search).get("view");
   if (view === "stats") return <StatsView />;
+  if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
   if (view === "check") return <CheckView state={state} error={stateError} />;
   const receiptId = parseInvoiceParam(search, "receipt");
   if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
@@ -179,6 +181,9 @@ export function App() {
           <span className="flex flex-wrap items-center gap-3">
             <a href={withMode("/?view=check", mode)} className="font-semibold text-cobalt hover:underline" data-testid="check-link">
               Check it yourself
+            </a>
+            <a href={withMode("/?view=recover", mode)} className="font-semibold text-cobalt hover:underline" data-testid="recover-link">
+              Lost your device?
             </a>
             <LiveStatsLink />
             <TelegramLink />

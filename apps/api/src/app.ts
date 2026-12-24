@@ -297,9 +297,10 @@ export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
  * SPA pages: may be framed by Telegram Web so the Paidmark Mini App opens
  * inside web.telegram.org. Mobile and desktop Telegram clients load the page
  * in their own webview and are not affected by `frame-ancestors`. The ledger
- * check runs in the visitor's browser, which asks Stellar's public servers.
+ * check and the recovery page run in the visitor's browser, which asks
+ * Stellar's public servers.
  */
-export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl}`)}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`)}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
 
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();

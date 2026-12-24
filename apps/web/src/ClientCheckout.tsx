@@ -10,6 +10,7 @@ import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinD
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
+import { RecoveryFileCard } from "./components/RecoveryFileCard";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
 import { isTelegramMiniApp, openInBrowser } from "./telegramWebApp";
@@ -249,7 +250,7 @@ export function ClientCheckout({
     run("Paid", async () => {
       try {
         setStep("Opening your account. The network fee is covered.");
-        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", true, Number(inv.id));
+        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", Number(inv.id));
         onWallet(rec);
         setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
         return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true))).tx;
@@ -295,7 +296,7 @@ export function ClientCheckout({
     setBusy("account");
     setError(null);
     try {
-      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", true, undefined, true));
+      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", undefined, true));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -732,6 +733,7 @@ export function ClientCheckout({
         )}
 
         <section className="space-y-3 px-6 py-5">
+          {wallet && inv.payer === wallet.meta.accountAddress && <RecoveryFileCard wallet={wallet} />}
           <HeldShares inv={inv} held={detail.heldShares} onPaid={() => void load()} />
           <ReturnDeposit inv={inv} />
         </section>

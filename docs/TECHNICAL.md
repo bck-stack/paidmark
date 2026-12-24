@@ -85,9 +85,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 193, cli 14, api 315, web 117 (639 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 217, cli 17, api 315, web 123 (672 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 27 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (166); 805 tests in total with Vitest
+cargo test --workspace             # Rust unit and integration tests (166); 838 tests in total with Vitest
 stellar contract build             # 5 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json
@@ -95,6 +95,7 @@ pnpm hygiene                       # repo hygiene gate, including the 0-CDN reco
 pnpm build:recovery                # regenerate recovery/paidmark-refund-exit.html only
 pnpm paidmark status               # CLI, see below
 pnpm paidmark audit                # recompute every invoice from its receipts and compare with the money held
+pnpm paidmark rescue <file>        # open a recovery file: look at the account, or move its money with --to <address>
 pnpm paidmark proofs               # read every recorded proof transaction and compare it with its description
 pnpm deploy:testnet                # redeploy everything and re-record proofs
 pnpm extend:ttl                    # extend code, instance and invoice TTLs (default +700,000 ledgers)
@@ -112,7 +113,7 @@ The first screen is an invoice as the client sees it: **Pay it as your client** 
 
 The header carries the **Plain | Technical** toggle (persisted, mirrored in `?mode=plain|technical`) and a **Live Stats** link; live rates, the Telegram bot and the network state are in the footer. Below 768 px the header keeps the name and the toggle and the 4 tabs become a 2 x 2 grid. No page scrolls sideways at 390 or 1440 px.
 
-1. **Passkey Wallet.** Create a biometric or instant passkey; the account is deployed with 0 XLM user fee, pinned to the page's RP ID, and receives 300 Testnet XLM of settlement funds. **Attach CAP-71 Recovery Guardian** is checked by default and returns a recovery code. **Sign & Verify On-Chain** shows a real assertion verified by the deployed account. **Lost Device? Recover Account (CAP-71 Guardian Rotation)** rotates to a fresh key on the same `C...` address.
+1. **Passkey Wallet.** Create a biometric or instant passkey; the account is deployed with 0 XLM user fee, pinned to the page's RP ID, and receives 300 Testnet XLM of settlement funds. **If you lose this device** offers three ways: Paidmark's helper with a recovery code (default), only your own recovery file, or none. **Save recovery file** keeps the way back in; `/?view=recover` opens that file on another device, puts a new key on the account, or sends its money elsewhere. **Sign & Verify On-Chain** shows a real assertion verified by the deployed account. **Lost Device? Recover Account (CAP-71 Guardian Rotation)** rotates to a fresh key on the same `C...` address.
 2. **Issue & Fund Invoice.** The **Cross-Border Fee & FX Savings Calculator** compares a bank wire ($5 + 2.95% in the exchange rate), a card processor (2.9% + $0.30 + 1.5% FX markup), Wise (0.57%), SEPA Instant (free or the price of an ordinary euro transfer) and Paidmark ($0.00 payer gas, 0% protocol FX markup (excludes third-party fiat on/off-ramp fees)) at live Reflector rates. The wire and Wise figures are the quotes for 2,500 USD to EUR in Wise's public price comparison on 24 December 2026, the card figure is published card pricing. *Single Invoice* defaults to 10 EUR settled in USDC; issue it with your passkey or the relayer, then pay its `W...` address with the demo payer (which buys its missing USDC on the SDEX first) or your own passkey. *Payroll Batch* creates one invoice, `W...` address and Pay Link per contractor.
 3. **Milestones & Escrow.** A strip of live showcase invoices (#1003 in XLM, #1011 in USDC) sits above the list, which opens on #1003. Automated test runs (`Smoke...`, `QA...`) sit behind **Show automated test runs (N)**. The **Tax & Split Summary** totals every funded invoice from on-chain receipts with a **0 stroops stranded** badge. Approve milestones with a passkey, mark delivered, dispute or claim after review, and cancel: **Cancel Invoice with my Passkey (0 XLM Fee)** for invoices your passkey issued, or **Cancel unreleased invoice** with the stored `cancelCode` for relayer-issued ones. The same creators can refresh the rate of an unpaid draft. Export bookkeeping CSV, receipts as JSON or CSV, print, share a verified receipt or download the offline recovery HTML.
 4. **On-Chain Proofs.** Contracts, the 23 proof transactions (with their related transactions), RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
@@ -163,7 +164,7 @@ References: Reflector crypto feed `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB
 
 ### Proof transactions
 
-Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17 to 21), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15), `scripts/create-usdc-showcase.mjs` (16), `scripts/prove-eurc-invoice.mjs` (22, 23), `scripts/prove-own-arbiter.mjs` (24), `scripts/prove-held-share.mjs` (25) and `scripts/prove-bank-payment.mjs` (26). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
+Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17 to 21), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15), `scripts/create-usdc-showcase.mjs` (16), `scripts/prove-eurc-invoice.mjs` (22, 23), `scripts/prove-own-arbiter.mjs` (24), `scripts/prove-held-share.mjs` (25), `scripts/prove-bank-payment.mjs` (26) and `scripts/prove-own-recovery.mjs` (27). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
 
 | # | What it proves | Tx | CPU instructions | `__check_auth` | Fee bump |
 | --- | --- | --- | --- | --- | --- |
@@ -193,6 +194,7 @@ Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11,
 | 24 | `escrow.resolve_dispute` #1012: decided by **the arbiter that the invoice names**, a passkey account whose key the server does not hold; the server's own arbiter was refused before that (409 `ArbiterNotManaged`), and 17.6664941 XLM returned to the client | [afc3ba301f3a...](https://stellar.expert/explorer/testnet/tx/afc3ba301f3a709550080fbbb60c89fa8aadb24b2670e3df430632fb579c1757) | 5,961,294 | 3,217,030 | yes |
 | 25 | `escrow.claim_held_share` #1017: a contractor had no USDC trustline when the client approved ([1ad1d684c1e1...](https://stellar.expert/explorer/testnet/tx/1ad1d684c1e18222c696d95a7d09ceb1362cfb16e0fe4c095ec9347161522029)). The studio got its 70% in that transaction, the contract kept 0.6418317 USDC, and paid it to the contractor once the trustline was open | [2afec568a243...](https://stellar.expert/explorer/testnet/tx/2afec568a24397ecb072a3b58d6ff81989127953fc824673da62f1f69aefa05f) | 1,307,394 |  | yes |
 | 26 | `escrow.fund_from_box` #1014: **paid from a bank**. The client signed one transfer of 2.1609578 USDC while the account was empty ([invoice](https://stellar.expert/explorer/testnet/tx/e5ddd648417b065ef27db5815247dd6825dbc2ce25fcffeaf60f764207f4272e)). The SDF Test Anchor sent 2.18 USDC ([64009e493e22...](https://stellar.expert/explorer/testnet/tx/64009e493e22cc04965c372e0d96acafb76e919b4177d3252b0ddc049ebe7db6)), the signed transfer went out ([ad321a6def29...](https://stellar.expert/explorer/testnet/tx/ad321a6def293c9c2cfe92e07b3c5360ad6b9edf3649fb926caad3804c2cf828)) and locked the invoice, without another action by the client | [86dd17009efa...](https://stellar.expert/explorer/testnet/tx/86dd17009efa141e23a795d97f142430843ab93fa2f23c7dbbb2862b1159e9f0) |  |  | yes |
+| 27 | `passkey-account.rotate_passkey` on `CCIL...NANL`: **recovered with a key that only the owner has**. The server's helper was refused first (403 `GuardianNotManaged`), then the API was stopped. The 300 XLM in the account went to an address the owner chose, signed by the new key ([e8725a99fac6...](https://stellar.expert/explorer/testnet/tx/e8725a99fac6bd2b8690b48d2f93c20fdfbe5c78ed2a82265c0229c5339d3eca)) | [8c8bbe2fc6b1...](https://stellar.expert/explorer/testnet/tx/8c8bbe2fc6b1021717b928d57cfbb1e335faca289c721bb38d6fa931649d34bd) | 2,014,015 |  | no |
 
 In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,231,631,850 stroops with 0 dust. Before #1011 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs), #1006 (Funded from a deposit box), #1007 (Refunded after a dispute), #1009 (Refunded, cancelled by its passkey seller), #1010 (Completed, EURC), #1011 (Funded, USDC showcase), #1012 (Refunded by its own arbiter), #1014 (Funded from a bank deposit) and #1017 (Completed, with a share that waited).
 
@@ -262,7 +264,7 @@ contracts/   paidmark-types, paidmark-fx-guard, paidmark-passkey-account, paidma
 packages/    sdk (@paidmark/sdk), cli (@paidmark/cli)
 apps/        api (Express relayer, Telegram webhook, static host), web (React 19, Vite, Tailwind 4, Vitest + jsdom tests)
 examples/    create-invoice.mjs, webhook-receiver.mjs (run by the API tests)
-scripts/     deploy-testnet, prove-usdc-invoice, prove-passkey-seller, prove-anchor-sep45, prove-eurc-invoice, create-usdc-showcase, extend-ttl, smoke-test, run-live-heartbeat, check-hygiene, build-recovery
+scripts/     deploy-testnet, prove-usdc-invoice, prove-passkey-seller, prove-anchor-sep45, prove-eurc-invoice, prove-own-arbiter, prove-held-share, prove-bank-payment, prove-own-recovery, create-usdc-showcase, extend-ttl, smoke-test, run-live-heartbeat, check-hygiene, build-recovery
 recovery/    paidmark-refund-exit.html (generated, committed, works offline)
 tests/e2e/   paidmark.e2e.test.mjs (pnpm test:e2e)
 deployments/ testnet.json, live-runs.json (heartbeat log)

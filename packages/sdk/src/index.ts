@@ -11,6 +11,8 @@ export * from "./savings.js";
 export * from "./fingerprint.js";
 export * from "./heartbeat.js";
 export * from "./recovery.js";
+export * from "./recovery-file.js";
+export * from "./rescue.js";
 export * from "./errors.js";
 export * from "./cctp.js";
 export * from "./anchor.js";

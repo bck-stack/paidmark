@@ -1010,6 +1010,34 @@
           "txHash": "ad321a6def293c9c2cfe92e07b3c5360ad6b9edf3649fb926caad3804c2cf828"
         }
       ]
+    },
+    {
+      "step": 27,
+      "title": "paidmark-passkey-account.rotate_passkey on CCILQXQZ4NZJNU74EVNXJ6VNVFF4KKZYX5Q6HBUXWX6XLILMGMTJNANL: recovered with a key that only the owner has, with Paidmark's API stopped; the 300.0000000 XLM in the account then went to an address the owner chose",
+      "txHash": "8c8bbe2fc6b1021717b928d57cfbb1e335faca289c721bb38d6fa931649d34bd",
+      "ledger": 6422243,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8c8bbe2fc6b1021717b928d57cfbb1e335faca289c721bb38d6fa931649d34bd",
+      "cpuInstructions": 2014015,
+      "checkAuthCpuInstructions": 0,
+      "feeChargedStroops": 9846,
+      "feeBumped": false,
+      "feeSource": "GCLODH56IJS6SR44TZNMN6QA466SPEIP64KYLBC7Y2ZYWU3QRPV4J23E",
+      "innerSource": "GCLODH56IJS6SR44TZNMN6QA466SPEIP64KYLBC7Y2ZYWU3QRPV4J23E",
+      "passkeyAuthEntries": 0,
+      "contract": "paidmark-passkey-account",
+      "account": "CCILQXQZ4NZJNU74EVNXJ6VNVFF4KKZYX5Q6HBUXWX6XLILMGMTJNANL",
+      "guardian": "GCLODH56IJS6SR44TZNMN6QA466SPEIP64KYLBC7Y2ZYWU3QRPV4J23E",
+      "serverHelperRefused": "403 GuardianNotManaged",
+      "relatedTxs": [
+        {
+          "label": "deploy_passkey_account",
+          "txHash": "855393c2f0b4e9cda66f25efc3735d6b2281cab6988490708326bbf833ce3af6"
+        },
+        {
+          "label": "transfer of 300.0000000 XLM, signed with the new passkey",
+          "txHash": "e8725a99fac6bd2b8690b48d2f93c20fdfbe5c78ed2a82265c0229c5339d3eca"
+        }
+      ]
     }
   ],
   "setupTransactions": [

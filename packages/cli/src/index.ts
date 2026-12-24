@@ -14,12 +14,18 @@ import {
 } from "./commands.js";
 import { cmdVerifyDeployment } from "./deployment-check.js";
 import { cmdProofs } from "./proof-check.js";
+import { cmdRescue } from "./rescue.js";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const print = (l: string): void => console.log(l);
   if (args.command === "help" || args.flags.help) {
     print(HELP);
+    return;
+  }
+  if (args.command === "rescue") {
+    // Needs nothing of this repository: the file names the account and the network.
+    if (!(await cmdRescue(new PaidmarkStellar(), args.positional[0], args.flags.to, print))) process.exitCode = 1;
     return;
   }
   const deployment = loadDeployment(findDeployment(process.cwd(), args.flags.deployments as string | undefined));

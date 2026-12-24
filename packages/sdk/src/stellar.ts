@@ -40,8 +40,6 @@ import type { WebAuthnSigData } from "./webauthn.js";
 export const TESTNET = {
   network: "testnet",
   ...STELLAR_TESTNET,
-  friendbotUrl: "https://friendbot.stellar.org",
-  networkPassphrase: "Test SDF Network ; September 2015",
   nativeSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   usdcSac: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
   eurcSac: "CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ",

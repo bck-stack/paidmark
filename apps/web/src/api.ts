@@ -499,7 +499,7 @@ export const api = {
     ),
   selfTest: () => call<SelfTestResult>("POST", "/api/self-test"),
   invoice: (id: number | string) => call<InvoiceDetail>("GET", `/api/invoices/${id}`),
-  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; rpId?: string; enableGuardian?: boolean }) =>
+  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; rpId?: string; enableGuardian?: boolean; guardian?: string }) =>
     call<{
       accountAddress: string;
       alreadyExisted: boolean;

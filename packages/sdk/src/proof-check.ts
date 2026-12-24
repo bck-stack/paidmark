@@ -7,8 +7,13 @@ import { decodeContractId, encodeContractId } from "./muxed-core.js";
  * as on the command line and talks to Stellar's own servers only, without a key and without an SDK.
  */
 
-/** Stellar's public Testnet servers. The web app may connect to these two and to its own origin, nothing else. */
-export const STELLAR_TESTNET = { rpcUrl: "https://soroban-testnet.stellar.org", horizonUrl: "https://horizon-testnet.stellar.org" } as const;
+/** Stellar's public Testnet servers. The web app may connect to these three and to its own origin, nothing else. */
+export const STELLAR_TESTNET = {
+  rpcUrl: "https://soroban-testnet.stellar.org",
+  horizonUrl: "https://horizon-testnet.stellar.org",
+  friendbotUrl: "https://friendbot.stellar.org",
+  networkPassphrase: "Test SDF Network ; September 2015",
+} as const;
 
 export interface ContractCall {
   contract: string;

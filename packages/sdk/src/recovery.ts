@@ -510,6 +510,7 @@ export async function renderRecoveryHtml(cfg: RecoveryConfig): Promise<string> {
 <section>
 <h2>2. Run these commands with the stellar CLI</h2>
 <p>Any funded Testnet key can submit them. <span class="mono">refund_expired</span> is permissionless: it always pays the invoice's bound payer, never the caller.</p>
+<p>If the payer is a passkey account and its device is lost, its owner takes the money out of the account with the recovery file, from a copy of the source code: <span class="mono">pnpm paidmark rescue &lt;file&gt; --to &lt;address&gt;</span>.</p>
 <label for="source">Your stellar CLI identity (or G... account for read-only commands)</label>
 <input id="source" value="rescuer" spellcheck="false" autocomplete="off" data-testid="source">
 <p id="command-error" class="error" hidden></p>

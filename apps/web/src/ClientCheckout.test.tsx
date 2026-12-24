@@ -15,7 +15,7 @@ import { signChallenge, type WalletRecord } from "./wallet";
 const device = vi.hoisted(() => ({ biometric: false }));
 const onWallet = vi.fn();
 vi.mock("./wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()), isBrowserPasskeyAvailable: async () => device.biometric }));
-vi.mock("./passkeyAccount", () => ({ createPasskeyAccount: vi.fn(async () => makeWallet()) }));
+vi.mock("./passkeyAccount", () => ({ recoveryFileOf: () => null, createPasskeyAccount: vi.fn(async () => makeWallet()) }));
 const extension = vi.hoisted(() => ({ installed: false, address: "", network: "Test SDF Network ; September 2015", signed: [] as unknown[] }));
 vi.mock("@stellar/freighter-api", () => ({
   isConnected: async () => ({ isConnected: extension.installed }),
@@ -379,7 +379,7 @@ describe("ClientCheckout: first-time client", () => {
     });
     fireEvent.click(button);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", true, 1040);
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", "helper", 1040);
     expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress });
     expect(onWallet).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
@@ -394,7 +394,7 @@ describe("ClientCheckout: first-time client", () => {
     expect(button.textContent).toBe("Pay with a New Passkey in This Browser");
     fireEvent.click(button);
     expect(await screen.findByText(/SlippageExceeded/)).toBeTruthy();
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", true, 1040);
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", "helper", 1040);
     expect(onWallet).toHaveBeenCalledTimes(1);
   });
 
