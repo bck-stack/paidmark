@@ -694,7 +694,10 @@ describe("LiveService contractor review window", () => {
       prepared = { method: o.method, signer, args: o.args.map(scValToNative) };
       return { payload: new Uint8Array(32), validUntil: 9 };
     };
-    await h.svc.milestonePrepare(1011, 1, "resolve", undefined, false);
+    (h.svc.chain as unknown as Record<string, unknown>).completeInvoke = async () => ({ hash: "cd".repeat(32), ledger: 1, returnValue: null });
+    const { requestId } = await h.svc.milestonePrepare(1011, 1, "resolve", undefined, false);
+    const assertion = { authenticatorDataHex: "00".repeat(37), clientDataJsonBase64: "e30=", signatureHex64: "11".repeat(64) } as never;
+    expect(await h.svc.submitPrepared(requestId, assertion)).toMatchObject({ action: "resolve", signedBy: "passkey" });
     expect(prepared).toEqual({ method: "resolve_dispute", signer: ACCOUNT, args: [1011n, 1, false] });
     expect(h.relayed).toHaveLength(0);
   });

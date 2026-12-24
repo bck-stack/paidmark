@@ -145,7 +145,7 @@ describe("discovery lists the USDC showcase and the passkey seller routes", () =
 
   it("links the USDC showcase checkout and explains passkey vs relayer seller identity", async () => {
     const t = (await rawGet(port, "/llms.txt", RENDER)).body;
-    expect(t).toContain("> Bill in euros, get paid in USDC");
+    expect(t).toContain("> Bill in euros, get paid in EURC one to one, or in USDC");
     expect(t).toContain("- Client checkout (USDC showcase invoice): https://paidmark.onrender.com/?invoice=1008");
     expect(t).toContain("## Seller identity");
     expect(t).toContain("POST https://paidmark.onrender.com/api/invoices/prepare-create");

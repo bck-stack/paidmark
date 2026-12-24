@@ -134,6 +134,22 @@ describe("deposit boxes", () => {
     expect((await h.svc.getInvoice(7)).txs.funding).toBe("ab".repeat(32));
   });
 
+  it("a demo wallet asked to pay too much sends 0.50 more, and that much comes back", async () => {
+    const h = harness({ balance: 0n });
+    const sent: bigint[] = [];
+    const chain = h.svc.chain as unknown as Record<string, unknown>;
+    chain.transfer = async (_token: string, _from: unknown, _to: string, amount: bigint) => {
+      sent.push(amount);
+      h.inv.balance = amount;
+      return { hash: "cd".repeat(32), explorerUrl: "x" };
+    };
+    (h.svc as unknown as Record<string, unknown>).ensureExternalWallet = async () => Keypair.random();
+    const r = await h.svc.fundFromBox(7, { mode: "demo-wallet", tooMuch: true });
+    expect(sent.at(-1)).toBe(LIVE + 5_000_000n);
+    expect(h.submitted.map((s) => s.method)).toEqual(["fund_from_box", "refund_box"]);
+    expect(r).toMatchObject({ fundedStroops: LIVE.toString(), returned: { amountStroops: "5000000" } });
+  });
+
   it("the sweep locks the deposit of a payer who closed the page, and then forgets the box", async () => {
     const h = harness();
     const funded: FundFromBoxResult[] = [];

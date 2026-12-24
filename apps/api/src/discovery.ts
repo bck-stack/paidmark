@@ -79,6 +79,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/:id/reconcile", description: "Arbiter-signed reconcile of a plain SAC transfer to the shared W... address, after its transfer event is verified (tx hash passed as tx_ref, usable once)" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/deliver/prepare", description: "Body { fileHash }: challenge for the lead contractor passkey. mark_milestone_delivered puts the SHA-256 of the delivered file on the ledger and starts a 7-day review window; one milestone is under review at a time" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/dispute/prepare", description: "Challenge for the payer (passkey or classic wallet): dispute_milestone inside the review window" },
+  { method: "POST", path: "/api/invoices/:id/milestones/:idx/resolve/prepare", description: "Body { payStudio }: challenge for the arbiter that the invoice names. resolve_dispute pays the milestone out or returns everything still held to the client. Submit to /milestones/submit" },
   { method: "POST", path: "/api/invoices/:id/milestones/submit", description: "Submit a signed deliver or dispute" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/claim", description: "Permissionless claim_milestone_after_review once the review window passed without a dispute" },
   { method: "POST", path: "/api/invoices/:id/refund-unallocated", description: "Arbiter-signed refund_unallocated_deposit of a verified W... transfer that no invoice holds (unreconcilable or overpaid), back to its sender; single-use tx_ref, never touches a funded invoice" },
@@ -121,7 +122,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
   return {
     name: "Paidmark",
     description:
-      "Bill in euros, get paid in USDC or EURC: seed-free, gasless, memo-less stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
+      "Bill in euros, get paid in EURC one to one, or in USDC: seed-free, gasless, memo-less stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
     version: "paidmark-discovery-v1",
     origin,
     network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },

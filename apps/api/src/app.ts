@@ -127,7 +127,7 @@ export const schemas = {
   reconcile: z.object({ payer: address.optional() }),
   boxPayer: z.object({ payer: address }),
   fundFromBox: z.discriminatedUnion("mode", [
-    z.object({ mode: z.literal("demo-wallet") }),
+    z.object({ mode: z.literal("demo-wallet"), tooMuch: z.boolean().optional() }),
     z.object({ mode: z.literal("already-sent"), payer: address }),
   ]),
   webhookVerify: z.object({

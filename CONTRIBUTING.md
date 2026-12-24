@@ -16,10 +16,10 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | --- | --- | --- |
 | Rust format | `cargo fmt --all -- --check` | no diff |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| Rust tests | `cargo test --workspace` | 158 passed |
+| Rust tests | `cargo test --workspace` | 164 passed |
 | Wasm | `stellar contract build` | 5 files in `target/wasm32v1-none/release/`, hashes match `deployments/testnet.json` byte-for-byte |
 | TS typecheck | `pnpm typecheck` | 0 errors |
-| TS tests | `pnpm test` | 493 passed (sdk 149, cli 9, api 255, web 80; web runs in jsdom, no browser); 651 in total with the Rust tests |
+| TS tests | `pnpm test` | 576 passed (sdk 165, cli 11, api 294, web 106; web runs in jsdom, no browser); 740 in total with the Rust tests |
 | Build | `pnpm build` | SDK, CLI, API, web `dist/`, then `recovery/paidmark-refund-exit.html` |
 | E2E | `pnpm test:e2e` | 27/27 pass (built API on an ephemeral port vs live Testnet, read-only, 0 XLM) |
 | Run | `pnpm start` | API and web on `http://127.0.0.1:8788`, offline refund exit at `/recovery` |
@@ -65,7 +65,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - `POST /api/invoices/:id/cancel` and `POST /api/invoices/:id/refund` with `execute: true` must require the per-invoice `cancelCode` (`deriveCancelCode` / `verifyCancelCode` in `apps/api/src/guardian.ts`, `HMAC-SHA256(channel seed, "paidmark-invoice-cancel-v1|" || id)`, constant-time) and answer 403 `InvalidCancelCode` without it. Only `POST /api/invoices/create` may return the code; never add it to `GET /api/invoices`, `GET /api/invoices/:id`, webhooks or logs. The web app keeps codes in `localStorage` (`paidmark.cancelCodes`) and shows the cancel button only for invoices it holds a code for.
 - Contract error codes are mirrored in `packages/sdk/src/errors.ts` (1 to 35); add new codes at the end.
 - Passkey seller identity: `POST /api/invoices/prepare-create` only accepts a deployed `C...` passkey account as `creatorAccount`, and `submit-create` never returns a `cancelCode`. `prepare-cancel` answers 409 `CreatorNotPasskey` for relayer-created invoices. A prepare id only submits through its own action and invoice (409 `PrepareMismatch`); the generic `submitPrepared` refuses create and cancel ids.
-- USDC is the default settlement rail in the web app (`Bill in euros. Get paid in USDC.`). USDC splits to classic accounts need a USDC trustline; the default splits go to the demo studio's own contract accounts, which need none.
+- EURC is the default for EUR invoices in the web app (`Bill in euros. Get paid in digital euros.`), USDC for USD invoices. USDC splits to classic accounts need a USDC trustline; the default splits go to the demo studio's own contract accounts, which need none.
 - "0 stroops stranded" means the locked-escrow invariant (`funded = released + held + refunded`); always say that an overpaying direct `W...` transfer locks `unallocated.min(target)` and the excess stays unallocated until `refund_unallocated_deposit` returns it.
 - A deposit box address must commit to the invoice and the payer (`deposit_box_salt`), and `fund_from_box` / `refund_box` may only move its balance into that invoice or to that payer; both stay callable by anyone. The checkout must derive the address in the browser and refuse one the API disagrees with.
 - `refund_unallocated_deposit` stays arbiter-only, capped at `balance - tracked`, and shares the single-use `ReconciledTx` registry with reconcile. The API may only name the sender it verified from transfer events.

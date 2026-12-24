@@ -151,6 +151,8 @@ const DEMO_PAYER_USDC_STOCK_STROOPS = 120_000_000n;
 const DEMO_PAYER_USDC_LOW_STROOPS = 70_000_000n;
 /** Most milestones an invoice can have, as in the escrow contract. */
 const MAX_MILESTONES = 5;
+/** What the demo wallet sends on top when it is asked to pay too much (0.50). */
+const DEMO_EXCESS_STROOPS = 5_000_000n;
 /** Most EURC one demo payment gets. EURC has no market on the Testnet SDEX, so the stock comes from Circle's faucet. */
 const DEMO_EURC_CAP_STROOPS = 100_000_000n;
 /** Below 0.01 of the asset an excess payment is not worth a transaction; it stays refundable. */
@@ -187,11 +189,11 @@ interface Pending {
   expires: number;
 }
 
-/** Actions submitted through the generic `submitPrepared` (fund, release, deliver, dispute). */
 /** How long after it was last shown a deposit box is checked for money. */
 const BOX_WATCH_MS = 60 * 60_000;
 const BOX_WATCH_MAX = 100;
-const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute"]);
+/** Actions submitted through the generic `submitPrepared`. */
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
 class Mutex {
@@ -1559,7 +1561,8 @@ export class LiveService implements ApiService {
     this.pending.delete(requestId);
     const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
-    else if (p.action === "release") this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
+    // A decision for the studio pays the milestone out, so it returns a receipt like a release does.
+    else if (p.action === "release" || (p.action === "resolve" && r.returnValue)) this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
     this.stateCache = null;
     return { action: p.action, signedBy: wallet ? ("wallet" as const) : ("passkey" as const), txHash: r.hash, tx: txInfo(r), result: r.returnValue };
   }
@@ -1622,20 +1625,22 @@ export class LiveService implements ApiService {
     const key = `${id}|${payer}`;
     const running = this.boxFunding.get(key);
     if (running) return running;
-    const job = this.lockDepositBox(id, payer, input.mode === "demo-wallet").finally(() => this.boxFunding.delete(key));
+    const send = input.mode === "demo-wallet" ? (input.tooMuch ? DEMO_EXCESS_STROOPS : 0n) : null;
+    const job = this.lockDepositBox(id, payer, send).finally(() => this.boxFunding.delete(key));
     this.boxFunding.set(key, job);
     return job;
   }
 
-  private async lockDepositBox(id: number, payer: string, sendFirst: boolean): Promise<FundFromBoxResult> {
+  /** `extra` is what the demo wallet sends on top of the amount due; null when the payer has already sent the money. */
+  private async lockDepositBox(id: number, payer: string, extra: bigint | null): Promise<FundFromBoxResult> {
     const inv = await this.readInvoice(id);
     if (inv.status !== "Draft") throw new HttpError(409, `invoice ${id} is ${inv.status}, not Draft`, "InvalidInvoiceState");
     const box = await this.depositBox(id, payer);
     let transfer: FundFromBoxResult["transfer"] = null;
-    if (sendFirst) {
+    if (extra !== null) {
       assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet");
       const ext = await this.ensureExternalWallet();
-      const amount = BigInt(box.dueStroops ?? inv.quoted_pay_amount_stroops);
+      const amount = BigInt(box.dueStroops ?? inv.quoted_pay_amount_stroops) + extra;
       const held = await this.xlmBalance(payer);
       const needXlm = (inv.pay_symbol === "XLM" ? amount : 0n) + toE7("5");
       if (held < needXlm) await this.topUp(payer, needXlm + toE7("5") - held);
@@ -1661,7 +1666,7 @@ export class LiveService implements ApiService {
     this.noteTx(id, "funding", r.hash);
     this.watchedBoxes.delete(`${id}|${payer}`);
     this.stateCache = null;
-    if (sendFirst && inv.pay_symbol === "USDC") {
+    if (extra !== null && inv.pay_symbol === "USDC") {
       void this.ensureSettlementFunds(payer, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.log(`external wallet restock failed: ${errorMessage(e)}`));
     }
     return {

@@ -150,7 +150,7 @@ export function ReviewCard({
     <div className="space-y-3" data-testid="review-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[15px] font-bold">
-          {disputed ? `You disputed "${label}"` : delivered ? `"${label}" was delivered. Is it right?` : `Waiting for "${label}"`}
+          {disputed ? (ownKey ? `You disputed "${label}"` : `The client disputed "${label}"`) : delivered ? `"${label}" was delivered. Is it right?` : `Waiting for "${label}"`}
         </p>
         <span data-testid="review-state">
           <Badge tone={disputed ? "brick" : delivered ? "ochre" : "muted"}>{disputed ? "Disputed" : reviewOpen ? `${timeLeft(endsAt - now)} left` : delivered ? "Review time is over" : "Not delivered yet"}</Badge>

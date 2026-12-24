@@ -116,6 +116,8 @@ describe("the client's review", () => {
     cleanup();
     const calls = show(makeInvoice({ arbiter: MY_PASSKEY }), disputed);
     fireEvent.click(await screen.findByTestId("arbiter-client"));
+    expect(screen.getByText(/^The client disputed /)).toBeTruthy();
+    expect(screen.queryByText(/^You disputed /)).toBeNull();
     await waitFor(() => expect(calls.some((c) => c.path === "/api/invoices/1008/milestones/submit")).toBe(true));
     expect(calls.find((c) => c.path.endsWith("/resolve/prepare"))!.body).toEqual({ payStudio: false });
     expect(calls.some((c) => c.path.endsWith("/studio/arbitrate"))).toBe(false);
@@ -267,6 +269,11 @@ describe("ClientCheckout", () => {
     const banner = await screen.findByTestId("fresh-demo-banner");
     expect(banner.textContent).toContain(`Invoice #1009 was refunded.`);
     expect(banner.textContent).toContain("fresh 25 EUR invoice paid in XLM");
+    // Nothing is pending any more, and no split is announced for money that went back.
+    expect(screen.getByTestId("checkout-milestones").textContent).not.toContain("Pending");
+    expect(screen.getByTestId("checkout-milestones").textContent).toContain("Refunded");
+    expect(screen.queryByTestId("checkout-splits")).toBeNull();
+    expect((screen.getByTestId("checkout-more") as HTMLDetailsElement).open).toBe(false);
   });
 });
 

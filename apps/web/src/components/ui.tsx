@@ -185,9 +185,9 @@ export function RecoveryDownload({ withOpen = false }: { withOpen?: boolean }) {
 
 export function KV({ k, v }: { k: string; v: ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-4 py-1.5 text-[13px]">
-      <span className="shrink-0 text-ink-faint">{k}</span>
-      <span className="num min-w-0 text-right text-ink">{v}</span>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-4 py-1.5 text-[13px]">
+      <span className="text-ink-faint">{k}</span>
+      <span className="num ml-auto min-w-0 text-right text-ink">{v}</span>
     </div>
   );
 }

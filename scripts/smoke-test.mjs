@@ -411,7 +411,7 @@ async function main() {
     assert(html.includes('<div id="root">') && receiptHtml.includes('<div id="root">'), "SPA not served");
     const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
     const js = await (await fetch(base + asset)).text();
-    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Bill in euros. Get paid in USDC."]) {
+    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Bill in euros. Get paid in digital euros."]) {
       assert(js.includes(needle), `bundle is missing "${needle}"`);
     }
   });

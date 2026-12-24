@@ -176,7 +176,7 @@ export interface DepositBoxInfo {
   refundable: boolean;
 }
 
-export type FundFromBoxInput = { mode: "demo-wallet" } | { mode: "already-sent"; payer: string };
+export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean } | { mode: "already-sent"; payer: string };
 
 export interface ReceiptInfo {
   invoiceId: number;

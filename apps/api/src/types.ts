@@ -257,7 +257,8 @@ export interface DepositBoxInfo {
  * `demo-wallet`: the server-held external wallet first sends the live quote
  * to its deposit box. `already-sent`: locks what `payer` already sent.
  */
-export type FundFromBoxInput = { mode: "demo-wallet" } | { mode: "already-sent"; payer: string };
+/** `tooMuch` sends half a unit more than the invoice asks, to show that the excess comes back. */
+export type FundFromBoxInput = { mode: "demo-wallet"; tooMuch?: boolean } | { mode: "already-sent"; payer: string };
 
 export interface FundFromBoxResult {
   invoiceId: number;

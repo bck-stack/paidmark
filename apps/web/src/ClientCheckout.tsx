@@ -177,6 +177,7 @@ export function ClientCheckout({
   const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id))).tx);
   // Every milestone of this invoice is already paid out (or it was
   // refunded), so there is nothing left to approve: make a fresh one.
+  const refunded = inv.status === "Refunded";
   const exhausted = inv.status === "Completed" || inv.status === "Refunded";
   const openFresh = async () => {
     setBusy("fresh");
@@ -277,6 +278,84 @@ export function ClientCheckout({
   };
   const onOpenAccount = !wallet && !inv.payer ? () => void openAccount() : undefined;
 
+  const rateAndAddress = (
+    <>
+      <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{oneToOne ? "Exchange rate" : "Live Reflector FX"}</p>
+          {oneToOne ? (
+            <p className="text-[13px] text-ink-soft" data-testid="checkout-one-to-one">
+              None. The invoice is in euros and is paid in EURC, Circle's euro stablecoin: {fromE7(inv.invoice_amount_e7, 2)} EUR is {fromE7(inv.invoice_amount_e7, 2)} EURC, today and on the day you pay.
+            </p>
+          ) : market ? (
+            <div className="divide-y divide-line" data-testid="checkout-quote">
+              <KV k={`Market today`} v={`${fromE7(market.pay_amount_stroops, 4)} ${inv.pay_symbol}`} />
+              <KV k={`Rate (${inv.pay_symbol} per ${currency})`} v={fromE7(market.fx_rate_e7, 7)} />
+              <KV k={`${inv.pay_symbol} price`} v={usd(market.pay_usd_e7)} />
+              <KV k="Oracle" v={new Date(Number(market.oracle_timestamp) * 1000).toISOString().slice(11, 19) + " UTC"} />
+            </div>
+          ) : (
+            <p className="text-[13px] text-ink-faint">Fetching live quote...</p>
+          )}
+          {!oneToOne && <div className="mt-2 flex flex-wrap gap-1.5">
+            <Badge tone={withinGuard ? "forest" : "brick"}>
+              Slippage guard {inv.max_slippage_bps} bps{drift !== null ? `, drift ${drift} bps` : ""}
+            </Badge>
+            <Badge tone="muted">Staleness and depeg guarded</Badge>
+          </div>}
+          {!withinGuard && (
+            <p className="mt-2 text-[12px] text-brick">Live FX moved beyond this invoice's guard; the contract would reject funding right now.</p>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{isDraft ? "Another device" : "Payment"}</p>
+          <div className="flex items-center gap-3">
+            {isDraft && (
+              <div className="shrink-0 rounded-lg border border-line p-1.5 max-sm:hidden" data-testid="checkout-phone-qr">
+                <Qr value={payLink(inv.id)} size={112} label={`QR code of the payment page of invoice #${inv.id}`} />
+              </div>
+            )}
+            <div className="min-w-0 text-[12px] text-ink-soft">
+              <p className="text-[13px] font-semibold text-ink">
+                {isDraft ? `Scan to open invoice #${inv.id}` : active || settled ? "Already paid" : "Closed"}
+              </p>
+              <p className="mt-1">
+                {isDraft
+                  ? "Open this page on your phone with its camera, or share the link, and pay there with a face, a fingerprint or a Stellar wallet."
+                  : "This invoice no longer takes payments. Please do not send money to its address."}
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 rounded-lg border border-forest/30 bg-forest-wash px-3 py-2 text-forest" data-testid="no-memo-callout">
+            <p className="text-[13px] font-bold">No memo required (CAP-84)</p>
+            <p className="text-[12px]">The invoice has its own on-chain address with the invoice number inside, so a payment can never be misrouted by a missing memo.</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="border-b border-line px-6 py-4" data-testid="checkout-address-strip">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Invoice address on chain (CAP-84 W...)</p>
+          {!isDraft && <CopyButton text={inv.muxedAddress} label="Copy Address" testId="checkout-copy-address" />}
+        </div>
+        {/* Full width, one line on desktop; on narrow screens break-all plus
+            text-wrap: balance splits the 69 characters into even lines. */}
+        <p
+          className="mono w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-[13px] leading-relaxed break-all text-balance text-ink select-all"
+          data-testid="checkout-muxed"
+        >
+          {inv.muxedAddress}
+        </p>
+        {isDraft && (
+          <p className="mt-2 text-[12px] text-ink-faint" data-testid="checkout-address-note">
+            The payment buttons above pay this address with your signature. To send a plain transfer instead, choose Any Stellar Wallet: it gives you a deposit address of your own.
+          </p>
+        )}
+      </section>
+    </>
+  );
+
   return (
     <Shell>
       {exhausted && (
@@ -286,7 +365,7 @@ export function ClientCheckout({
           </p>
           <p className="mt-1 text-[13px] text-ink-soft">
             {mode === "plain"
-              ? `Someone already approved every milestone here. Open a fresh ${fresh.amount} EUR invoice paid in ${freshPay}, already paid into escrow, and approve its payouts yourself.`
+              ? `${inv.status === "Completed" ? "Every milestone here is approved." : "The money that was still locked went back to the client."} Open a fresh ${fresh.amount} EUR invoice paid in ${freshPay}, already paid into escrow, and approve its payouts yourself.`
               : `No milestone is left to release. Create a fresh ${fresh.amount} EUR -> ${freshPay} invoice funded by the demo payer passkey (deposit_for_invoice, fee-bumped${freshPay === "USDC" ? ", Testnet USDC bought on the SDEX" : ""}) and release it yourself.`}
           </p>
           <Button variant="cobalt" className="mt-3" onClick={openFresh} busy={busy === "fresh"} disabled={busy !== null} testId="open-fresh-demo">
@@ -312,7 +391,7 @@ export function ClientCheckout({
               <h1 className="mt-1 text-[20px] font-bold tracking-tight break-anywhere">{inv.reference}</h1>
               <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-faint" data-testid="checkout-seller">
                 <span>{mode === "plain" ? "Issued by" : "On-chain creator"}:</span>
-                <Badge tone={seller.kind === "relayer" ? "muted" : "cobalt"}>{seller.label}</Badge>
+                {state && <Badge tone={seller.kind === "relayer" ? "muted" : "cobalt"}>{seller.label}</Badge>}
                 <AddressLink address={inv.creator} head={5} tail={4} />
               </p>
             </div>
@@ -544,80 +623,6 @@ export function ClientCheckout({
 
         <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} fileHashes={detail.milestoneReview?.map((r) => r.file_hash)} />
 
-        <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <div className="min-w-0">
-            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{oneToOne ? "Exchange rate" : "Live Reflector FX"}</p>
-            {oneToOne ? (
-              <p className="text-[13px] text-ink-soft" data-testid="checkout-one-to-one">
-                None. The invoice is in euros and is paid in EURC, Circle's euro stablecoin: {fromE7(inv.invoice_amount_e7, 2)} EUR is {fromE7(inv.invoice_amount_e7, 2)} EURC, today and on the day you pay.
-              </p>
-            ) : market ? (
-              <div className="divide-y divide-line" data-testid="checkout-quote">
-                <KV k={`Market today`} v={`${fromE7(market.pay_amount_stroops, 4)} ${inv.pay_symbol}`} />
-                <KV k={`Rate (${inv.pay_symbol} per ${currency})`} v={fromE7(market.fx_rate_e7, 7)} />
-                <KV k={`${inv.pay_symbol} price`} v={usd(market.pay_usd_e7)} />
-                <KV k="Oracle" v={new Date(Number(market.oracle_timestamp) * 1000).toISOString().slice(11, 19) + " UTC"} />
-              </div>
-            ) : (
-              <p className="text-[13px] text-ink-faint">Fetching live quote...</p>
-            )}
-            {!oneToOne && <div className="mt-2 flex flex-wrap gap-1.5">
-              <Badge tone={withinGuard ? "forest" : "brick"}>
-                Slippage guard {inv.max_slippage_bps} bps{drift !== null ? `, drift ${drift} bps` : ""}
-              </Badge>
-              <Badge tone="muted">Staleness and depeg guarded</Badge>
-            </div>}
-            {!withinGuard && (
-              <p className="mt-2 text-[12px] text-brick">Live FX moved beyond this invoice's guard; the contract would reject funding right now.</p>
-            )}
-          </div>
-
-          <div className="min-w-0">
-            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{isDraft ? "Another device" : "Payment"}</p>
-            <div className="flex items-center gap-3">
-              {isDraft && (
-                <div className="shrink-0 rounded-lg border border-line p-1.5 max-sm:hidden" data-testid="checkout-phone-qr">
-                  <Qr value={payLink(inv.id)} size={112} label={`QR code of the payment page of invoice #${inv.id}`} />
-                </div>
-              )}
-              <div className="min-w-0 text-[12px] text-ink-soft">
-                <p className="text-[13px] font-semibold text-ink">
-                  {isDraft ? `Scan to open invoice #${inv.id}` : active || settled ? "Already paid" : "Closed"}
-                </p>
-                <p className="mt-1">
-                  {isDraft
-                    ? "Open this page on your phone with its camera, or share the link, and pay there with a face, a fingerprint or a Stellar wallet."
-                    : "This invoice no longer takes payments. Please do not send money to its address."}
-                </p>
-              </div>
-            </div>
-            <div className="mt-3 rounded-lg border border-forest/30 bg-forest-wash px-3 py-2 text-forest" data-testid="no-memo-callout">
-              <p className="text-[13px] font-bold">No memo required (CAP-84)</p>
-              <p className="text-[12px]">The invoice has its own on-chain address with the invoice number inside, so a payment can never be misrouted by a missing memo.</p>
-            </div>
-          </div>
-        </section>
-
-        <section className="border-b border-line px-6 py-4" data-testid="checkout-address-strip">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Invoice address on chain (CAP-84 W...)</p>
-            {!isDraft && <CopyButton text={inv.muxedAddress} label="Copy Address" testId="checkout-copy-address" />}
-          </div>
-          {/* Full width, one line on desktop; on narrow screens break-all plus
-              text-wrap: balance splits the 69 characters into even lines. */}
-          <p
-            className="mono w-full rounded-lg border border-line bg-paper px-3 py-2.5 text-[13px] leading-relaxed break-all text-balance text-ink select-all"
-            data-testid="checkout-muxed"
-          >
-            {inv.muxedAddress}
-          </p>
-          {isDraft && (
-            <p className="mt-2 text-[12px] text-ink-faint" data-testid="checkout-address-note">
-              The payment buttons above pay this address with your signature. To send a plain transfer instead, choose Any Stellar Wallet: it gives you a deposit address of your own.
-            </p>
-          )}
-        </section>
-
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Milestones</p>
@@ -635,12 +640,12 @@ export function ClientCheckout({
                       </span>
                     )}
                   </span>
-                  {inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">Pending</Badge>}
+                  {inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
                 </li>
               ))}
             </ol>
           </div>
-          <div className="min-w-0">
+          {!refunded && <div className="min-w-0">
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Where funds go on release</p>
             <ul className="space-y-1.5" data-testid="checkout-splits">
               {inv.splits.map((s, i) => (
@@ -661,8 +666,15 @@ export function ClientCheckout({
             <p className="mt-2 text-[11px] text-ink-faint">
               Split atomically by the escrow contract; the last recipient absorbs rounding, so no stroop of the locked escrow is stranded (funded = released + held + refunded).
             </p>
-          </div>
+          </div>}
         </section>
+
+        {isDraft || mode !== "plain" ? rateAndAddress : (
+          <details className="border-b border-line" data-testid="checkout-more">
+            <summary className="cursor-pointer px-6 py-4 text-[13px] font-semibold">Exchange rate and address on chain</summary>
+            {rateAndAddress}
+          </details>
+        )}
 
         <section className="space-y-3 px-6 py-5">
           <ReturnDeposit inv={inv} />

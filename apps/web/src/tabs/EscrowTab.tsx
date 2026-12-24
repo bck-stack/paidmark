@@ -194,7 +194,7 @@ export function EscrowTab({
   const openForCancel = isOpen && !passkeyCancellable && !!state?.apiCreator && inv.creator === state.apiCreator;
   const cancelCode = inv && openForCancel ? getCancelCode(inv.id) : null;
   const cancellable = passkeyCancellable || (openForCancel && !!cancelCode);
-  const seller = inv ? sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress }) : null;
+  const seller = inv && state ? sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress }) : null;
 
   // requote_invoice has the same creator rule as cancel_invoice, for unpaid and unexpired invoices only.
   const requotable = cancellable && inv?.status === "Draft" && nowSecs <= Number(inv.expiry_ts);

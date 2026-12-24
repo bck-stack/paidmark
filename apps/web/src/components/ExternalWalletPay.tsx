@@ -276,6 +276,11 @@ export function ExternalWalletPay({
         <Button variant="forest" onClick={() => onFund({ mode: "demo-wallet" })} busy={busy === "demo-wallet"} disabled={!canDemo || busy !== null || !withinGuard} testId="deposit-demo">
           No wallet? Let the demo wallet pay
         </Button>
+        {canDemo && (
+          <Button className="mt-2 sm:mt-0 sm:ml-2" variant="secondary" onClick={() => onFund({ mode: "demo-wallet", tooMuch: true })} disabled={busy !== null || !withinGuard} testId="deposit-demo-more">
+            Let it pay 0.50 {inv.pay_symbol} too much
+          </Button>
+        )}
         <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="deposit-demo-note">
           {!withinDemoCap
             ? "The demo wallet only pays invoices up to 50 EUR (55 USD); send this one from your own wallet."
