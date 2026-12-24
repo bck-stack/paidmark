@@ -284,6 +284,8 @@ export class LiveService implements ApiService {
   private readonly pending = new Map<string, Pending>();
   private stateCache: { at: number; value: Promise<StateInfo> } | null = null;
   private readonly log: Log;
+  /** Background work that failed. No answer carries it, so it goes to `console.warn`, which is reported. */
+  private readonly warn: Log;
   /** Funding and release tx hashes per invoice, seeded from recorded proofs. */
   private readonly txLog = new Map<number, InvoiceTxs>();
   private readonly liveRunsPath: string | null;
@@ -295,6 +297,7 @@ export class LiveService implements ApiService {
     this.d = opts.deployment;
     this.liveRunsPath = opts.liveRunsPath ?? null;
     this.log = opts.log ?? ((m) => console.log(`[api] ${m}`));
+    this.warn = opts.log ?? ((m) => console.warn(`[api] ${m}`));
     this.ephemeral = { sponsor: !opts.sponsorSecret, channel: !opts.channelSecret, arbiter: !opts.arbiterSecret, guardian: !opts.guardianSecret };
     this.sponsor = opts.sponsorSecret ? Keypair.fromSecret(opts.sponsorSecret) : Keypair.random();
     this.channel = opts.channelSecret ? Keypair.fromSecret(opts.channelSecret) : Keypair.random();
@@ -346,7 +349,7 @@ export class LiveService implements ApiService {
         this.log(`${name}: ${kp.publicKey()}`);
       }
     }
-    this.ensureStudio().catch((e: unknown) => this.log(`demo studio accounts not ready, the next invoice tries again: ${errorMessage(e)}`));
+    this.ensureStudio().catch((e: unknown) => this.warn(`demo studio accounts not ready, the next invoice tries again: ${errorMessage(e)}`));
     if (this.demoEnv.account && this.demoEnv.passkeyB64) {
       const exported = JSON.parse(Buffer.from(this.demoEnv.passkeyB64, "base64").toString("utf8"));
       this.demo = { account: this.demoEnv.account, passkey: await importSoftwarePasskey(exported) };
@@ -674,7 +677,7 @@ export class LiveService implements ApiService {
       const left = await this.creditLine(this.sponsor.publicKey(), "EURC");
       if (left !== null && left < DEMO_EURC_LOW_STROOPS) await this.returnStudioEurc();
     } catch (e) {
-      this.log(`the demo studio's EURC is not collected yet: ${errorMessage(e)}`);
+      this.warn(`the demo studio's EURC is not collected yet: ${errorMessage(e)}`);
     }
   }
 
@@ -1008,7 +1011,7 @@ export class LiveService implements ApiService {
           return { txHash: await this.ensureSettlementFunds(account, inv, (BigInt(quote.pay_amount_stroops) * 102n) / 100n), xlm: null };
         }
       } catch (e) {
-        this.log(`test money for invoice ${input.payInvoiceId} not sent with the new account: ${errorMessage(e)}`);
+        this.warn(`test money for invoice ${input.payInvoiceId} not sent with the new account: ${errorMessage(e)}`);
         return { txHash: null, xlm: null };
       }
     }
@@ -1382,7 +1385,7 @@ export class LiveService implements ApiService {
     this.stateCache = null;
     if (inv.pay_symbol === "USDC") {
       // Restock after the answer went out, so the next payment does not wait for a purchase.
-      void this.ensureSettlementFunds(demo.account, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.log(`demo payer restock failed: ${errorMessage(e)}`));
+      void this.ensureSettlementFunds(demo.account, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.warn(`demo payer restock failed: ${errorMessage(e)}`));
     }
     return {
       txHash: r.hash,
@@ -1723,7 +1726,7 @@ export class LiveService implements ApiService {
     this.watchedBoxes.delete(`${id}|${payer}`);
     this.stateCache = null;
     if (extra !== null && inv.pay_symbol === "USDC") {
-      void this.ensureSettlementFunds(payer, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.log(`external wallet restock failed: ${errorMessage(e)}`));
+      void this.ensureSettlementFunds(payer, inv, DEMO_PAYER_USDC_LOW_STROOPS).catch((e: unknown) => this.warn(`external wallet restock failed: ${errorMessage(e)}`));
     }
     return {
       invoiceId: id,
