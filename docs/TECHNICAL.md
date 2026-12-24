@@ -85,9 +85,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 167, cli 22, api 311, web 111 (611 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 167, cli 22, api 311, web 112 (612 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 27 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (166); 777 tests in total with Vitest
+cargo test --workspace             # Rust unit and integration tests (166); 778 tests in total with Vitest
 stellar contract build             # 5 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json
@@ -167,7 +167,7 @@ Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11,
 
 | # | What it proves | Tx | CPU instructions | `__check_auth` | Fee bump |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `fx-guard.quote_settlement`: 25 EUR to XLM from the Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone | [437a0d4da984...](https://stellar.expert/explorer/testnet/tx/437a0d4da984d97fd284a1430ff0c5b5da2dc5fbdf0f0da1e70c83a2f720524f) | 5,891,611 |  | no |
+| 1 | `fx-guard.quote_settlement`: 25 EUR to XLM from the Reflector fiat EUR/USD rate and the Reflector XLM price, cross-checked against Chainlink and RedStone | [437a0d4da984...](https://stellar.expert/explorer/testnet/tx/437a0d4da984d97fd284a1430ff0c5b5da2dc5fbdf0f0da1e70c83a2f720524f) | 5,891,612 |  | no |
 | 2 | `account-factory.deploy_passkey_account`: demo payer passkey account, pinned to RP ID `paidmark.local` | [b04436a217bb...](https://stellar.expert/explorer/testnet/tx/b04436a217bb825d84288f920a1378d487ff3350dbf9bdda22409d9a6fb80622) | 1,623,975 |  | yes |
 | 3 | `account-factory.deploy_passkey_account`: contractor passkey account, pinned to RP ID `paidmark.local` | [370aafd28e7a...](https://stellar.expert/explorer/testnet/tx/370aafd28e7ad47e0eab38a7194bc730ee7c949da825d4bafcd56a3ca7e71700) | 1,623,975 |  | yes |
 | 4 | `escrow.create_invoice` #1001: 25 EUR, milestones 50/50, split 80/15/5 | [f5322637671d...](https://stellar.expert/explorer/testnet/tx/f5322637671d35dba99ec10a82ccf408700854cbfb23cb8816667e5602256280) | 7,178,876 |  | no |
@@ -195,6 +195,25 @@ Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11,
 | 26 | `escrow.fund_from_box` #1014: **paid from a bank**. The client signed one transfer of 2.1609578 USDC while the account was empty ([invoice](https://stellar.expert/explorer/testnet/tx/e5ddd648417b065ef27db5815247dd6825dbc2ce25fcffeaf60f764207f4272e)). The SDF Test Anchor sent 2.18 USDC ([64009e493e22...](https://stellar.expert/explorer/testnet/tx/64009e493e22cc04965c372e0d96acafb76e919b4177d3252b0ddc049ebe7db6)), the signed transfer went out ([ad321a6def29...](https://stellar.expert/explorer/testnet/tx/ad321a6def293c9c2cfe92e07b3c5360ad6b9edf3649fb926caad3804c2cf828)) and locked the invoice, without another action by the client | [86dd17009efa...](https://stellar.expert/explorer/testnet/tx/86dd17009efa141e23a795d97f142430843ab93fa2f23c7dbbb2862b1159e9f0) |  |  | yes |
 
 In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,231,631,850 stroops with 0 dust. Before #1011 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs), #1006 (Funded from a deposit box), #1007 (Refunded after a dispute), #1009 (Refunded, cancelled by its passkey seller), #1010 (Completed, EURC), #1011 (Funded, USDC showcase), #1012 (Refunded by its own arbiter), #1014 (Funded from a bank deposit) and #1017 (Completed, with a share that waited).
+
+### What each step costs
+
+Fees that the network charged for the transactions above, read from Horizon. The sponsor pays them, so the client and the studio need no XLM.
+
+| Step | Fee in XLM | Signed by | Transaction |
+|---|---|---|---|
+| Open a passkey account | 0.00721 | nobody yet, the passkey is made on the device | [b04436a2...](https://stellar.expert/explorer/testnet/tx/b04436a217bb825d84288f920a1378d487ff3350dbf9bdda22409d9a6fb80622) |
+| Create an invoice with two milestones and three recipients | 0.01724 | the studio | [f5322637...](https://stellar.expert/explorer/testnet/tx/f5322637671d35dba99ec10a82ccf408700854cbfb23cb8816667e5602256280) |
+| Pay it in XLM | 0.01445 | the client's passkey | [9d193986...](https://stellar.expert/explorer/testnet/tx/9d193986731f707661d61846160a08d0f8bb52a35140b7b8528dd3a686938a0e) |
+| Pay it in USDC | 0.01453 | the client's passkey | [5d184123...](https://stellar.expert/explorer/testnet/tx/5d184123f06a74f962afcdea5146c721a98c554381d9d64a62f2a752c7cb07a4) |
+| Approve the first milestone, three payouts | 0.02101 | the client's passkey | [0d12e7f4...](https://stellar.expert/explorer/testnet/tx/0d12e7f4c52d04a5dec8ba8b0482c412866436e6ad40e9b62e2129278a857865) |
+| Approve the last milestone, three payouts | 0.01029 | the client's passkey | [50af9462...](https://stellar.expert/explorer/testnet/tx/50af9462cfc0a75d81594ef5e3ed6cd7a0eb62b1e1aee97593fb3cd639b39da4) |
+| Settle money sent by plain transfer | 0.00481 | the payer's earlier transfer | [f86bfd1f...](https://stellar.expert/explorer/testnet/tx/f86bfd1fabd111dd6f6416d3329c48fb9954f3ed5682dc4a2bbc6dde8c35c64c) |
+| Return a transfer that came too late | 0.00076 | nobody, anyone may send it | [6a32afc1...](https://stellar.expert/explorer/testnet/tx/6a32afc1dd25f28e0891f69271ff1b9325a9651e72ee325c76640f6b5c719cec) |
+| Decide a dispute | 0.00217 | the arbiter | [e5e2269f...](https://stellar.expert/explorer/testnet/tx/e5e2269f65de9e027835733a1af284ad179083e60ca1162c2d9f700c5dc6003f) |
+| Replace a lost passkey | 0.00099 | the guardian | [63d2a5dd...](https://stellar.expert/explorer/testnet/tx/63d2a5dd1e4e8bbcee0894ceea09fa9b85300f7790c471ab5f2a16caab6eb828) |
+
+Invoice #1001 from creation to the last payout cost 0.0630 XLM in four transactions. At 0.12 USD per XLM (the oracle price on 24 December 2026) that is less than one US cent, whatever the size of the invoice.
 
 ## API
 

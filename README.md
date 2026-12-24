@@ -67,9 +67,10 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 - **Your own arbiter.** The invoice can name who decides a dispute. That account signs the decision with its own passkey, and Paidmark's server is refused.
 - **Money in the bank?** For a USDC invoice the client signs the payment first and makes the bank transfer after that. The signature covers one amount to this invoice's address and nothing else. When the money arrives, the invoice is paid without the client coming back ([Proof 26](docs/TECHNICAL.md#proof-transactions), through the SDF Test Anchor).
 - **One recipient who cannot be paid does not stop the others.** If a contractor has no USDC trustline when the client approves, the other shares still go out. The contract keeps the missing share, and only that recipient can receive it later ([Proof 25](docs/TECHNICAL.md#proof-transactions)).
-- **Is this really the studio?** A seller can name its website. The checkout reads the accounts that site lists in its `stellar.toml` and says whether the invoice comes from one of them. If the site does not list it, the pay buttons stay closed.
+- **Is this really the studio?** A seller can name its website. The checkout reads the accounts that site lists in its `stellar.toml` and says whether the invoice comes from one of them. If the site does not list it, the pay buttons stay closed. The page also remembers, on the client's own device, which accounts it has paid, and says so when an invoice that looks familiar asks for money at another one.
 - **No second opinion, no large amount.** Without a fresh second price the contract refuses invoices above 1,000 USD, and the checkout says that only one source was available.
 - **Your server can be down.** Give an invoice your `https` address and every step of it arrives there as a signed message. The queue is Stellar itself: after an outage on either side the missed events are read again from the contract and delivered in order.
+- **What it costs.** The network charged 0.063 XLM, less than one US cent, for a whole invoice: created, paid, two milestones approved and split three ways. The sponsor pays it, not the client ([every step, measured](docs/TECHNICAL.md#what-each-step-costs)).
 - **The books can be checked.** `pnpm paidmark audit` recomputes every invoice from its receipts and compares the sum with the money the contract holds. **Check the books** in tab 4 does the same.
 
 ### Connect your own server
@@ -99,7 +100,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 **Check the claims yourself:** `pnpm paidmark proofs` reads all 48 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
 
-Tests: `pnpm test` (611 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (612 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 
