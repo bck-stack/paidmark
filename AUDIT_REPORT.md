@@ -50,6 +50,7 @@ Scope: `contracts/*` (soroban-sdk 30.1.0), `packages/sdk`, `apps/api`, `apps/web
 | 42 | Medium | Money above the amount due in a deposit address waited for someone to press **Return my deposit**. | After the payment is locked the API calls `refund_box` for the rest at once, and the checkout shows the transaction. API `deposit-box.test.ts`. |
 | 43 | Medium | EUR invoices could only settle through an exchange rate, although Circle issues a euro token on Stellar. | EUR invoices settle in EURC at face value: `paidmark-fx-guard` quotes one to one and reads no price. Contract tests in the guard and the escrow, and a live EURC invoice paid and split on Testnet (Proofs 22 and 23). |
 | 44 | Medium | An RPC gateway that answered 502, 503 or 504 was treated as a final error. | Those answers are repeated like a busy node. A signed transaction is only sent again after the ledger shows that the first try did not arrive. SDK `rpc-retry.test.ts`. |
+| 45 | Low | A client who approved a milestone while the demo studio was delivering it made that delivery fail: the contract answered `MilestoneAlreadyReleased` (#19) and the studio stopped there until the next event. | The studio reads the ledger again and delivers the milestone that comes after. API `hardening.test.ts`. |
 
 ## Accepted risks (documented in SECURITY.md)
 
