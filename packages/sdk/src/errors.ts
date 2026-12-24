@@ -35,6 +35,8 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   33: { name: "OracleDivergence", message: "Reflector and the second price source (RedStone, or Chainlink for EUR) are both fresh but further apart than the guard allows." },
   34: { name: "InsufficientUnallocated", message: "The escrow holds less unallocated balance than this refund; funded invoices are never touched." },
   35: { name: "MissingDeliveryHash", message: "A delivery needs the SHA-256 of the delivered file, so both sides can prove which file it was." },
+  36: { name: "NothingHeld", message: "The escrow holds no unpaid share for this recipient and token." },
+  37: { name: "SecondPriceMissing", message: "Only one price source answers right now, and one alone may price at most 1,000 USD. Try again in a few minutes, or pay in EURC." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

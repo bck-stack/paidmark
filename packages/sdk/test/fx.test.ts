@@ -143,8 +143,9 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 35 codes, from FuturePriceTimestamp (#27) to MissingDeliveryHash (#35)", () => {
-    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(35);
+  it("covers all 37 codes", () => {
+    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(37);
+    expect(PAIDMARK_ERRORS[37]?.name).toBe("SecondPriceMissing");
     expect(PAIDMARK_ERRORS[35]?.name).toBe("MissingDeliveryHash");
     expect(PAIDMARK_ERRORS[33]?.name).toBe("OracleDivergence");
     expect(PAIDMARK_ERRORS[34]?.name).toBe("InsufficientUnallocated");

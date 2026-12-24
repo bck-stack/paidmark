@@ -196,6 +196,7 @@ const stub: ApiService = {
     if (id === 1006) throw new HttpError(409, "invoice 1006 can still be paid", "DepositStillPayable");
     return { invoiceId: id, payer, depositBox: C, paySymbol: "XLM", refundedStroops: "10", txHash: tx.txHash, tx } as never;
   }),
+  claimHeldShare: rec("claimHeldShare", (id, recipient) => ({ invoiceId: id, recipient, paySymbol: "USDC", paidStroops: "10", txHash: tx.txHash, tx }) as never),
   milestonePrepare: rec("milestonePrepare", (id, idx, action) => {
     if (id === 1001) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
     return { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: `${action}(${id}, ${idx})`, expiresAtLedger: 1 };
@@ -583,6 +584,15 @@ describe("deposit box endpoints", () => {
     expect(calls.at(-1)).toEqual({ name: "refundBox", args: [1007, G] });
     expect((await (await post("/api/invoices/1006/refund-box", { payer: G })).json()).code).toBe("DepositStillPayable");
     expect((await post("/api/invoices/1007/refund-box", {})).status).toBe(400);
+  });
+});
+
+describe("a share that waits for its recipient", () => {
+  it("POST claim-held-share forwards the recipient", async () => {
+    const sent = await post("/api/invoices/1007/claim-held-share", { recipient: G });
+    expect([sent.status, (await sent.json()).paidStroops]).toEqual([200, "10"]);
+    expect(calls.at(-1)).toEqual({ name: "claimHeldShare", args: [1007, G] });
+    expect((await post("/api/invoices/1007/claim-held-share", { recipient: "nobody" })).status).toBe(400);
   });
 });
 

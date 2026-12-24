@@ -531,6 +531,19 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
     expect([sent.path, sent.body]).toEqual(["/api/invoices/1040/reconcile", { payer: PAYER }]);
   });
 
+  it("says when only one price source answers", async () => {
+    const inv = draft();
+    const state = makeState([inv]);
+    state.fx.secondary_eur_fresh = false;
+    mockFetch({ [`GET /api/invoices/${inv.id}`]: () => makeDetail(inv, { liveQuote: quote(inv.pay_symbol) }), "GET /api/quote\\?.*": () => quote(inv.pay_symbol) });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={state} wallet={null} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    expect((await screen.findByTestId("one-price-source")).textContent).toContain("above 1,000 USD");
+  });
+
   it("a USDC invoice's CLI command uses the USDC SAC", async () => {
     const inv = draft({ id: "1041", ...{ pay_symbol: "USDC", pay_token: makeInvoice().pay_token } });
     const address = await addressOf(inv);

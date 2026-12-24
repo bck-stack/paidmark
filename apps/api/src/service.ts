@@ -128,6 +128,8 @@ import {
   type StatsInfo,
   type StatsSnapshot,
   type SubmitCreateResult,
+  type ClaimHeldShareResult,
+  type HeldShareJson,
   type TxInfo,
   type WalletSigJson,
 } from "./types.js";
@@ -836,8 +838,33 @@ export class LiveService implements ApiService {
       }
     }
     const txs = this.txLog.get(id) ?? { funding: null, releases: {} };
-    const milestoneReview = await this.readReview(id);
-    return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } }, milestoneReview };
+    const [milestoneReview, heldShares] = await Promise.all([this.readReview(id), invoice.status === "Draft" || invoice.status === "Funded" ? [] : this.readHeldShares(id)]);
+    return { invoice, receipts, liveQuote, liveQuoteError, txs: { funding: txs.funding, releases: { ...txs.releases } }, milestoneReview, heldShares };
+  }
+
+  private async readHeldShares(id: number): Promise<HeldShareJson[]> {
+    return (await this.chain.read<HeldShareJson[]>(this.escrowId(), "get_held_shares", [scv.u64(id)])).value;
+  }
+
+  /** Pays a recipient the shares it could not receive before. Anyone may ask: `claim_held_share` pays only the recipient. */
+  async claimHeldShare(id: number, recipient: string): Promise<ClaimHeldShareResult> {
+    const inv = await this.readInvoice(id);
+    if (!inv.splits.some((s) => s.recipient === recipient)) throw new HttpError(404, `${recipient} is not a recipient of invoice ${id}`, "NothingHeld");
+    const args = [scv.address(recipient), scv.address(inv.pay_token)];
+    try {
+      await this.chain.read(this.escrowId(), "claim_held_share", args);
+    } catch (e) {
+      if (!(e instanceof PaidmarkContractError)) throw e;
+      const name = contractErrorName(e);
+      throw new HttpError(
+        422,
+        name === "NothingHeld" ? `nothing is waiting for ${recipient}` : `${recipient} still cannot receive ${inv.pay_symbol}. A G... account needs a ${inv.pay_symbol} trustline first.`,
+        name === "NothingHeld" ? name : "RecipientCannotReceive",
+      );
+    }
+    const r = await this.relay(this.escrowId(), "claim_held_share", args, {});
+    this.stateCache = null;
+    return { invoiceId: id, recipient, paySymbol: inv.pay_symbol, paidStroops: String(r.returnValue), txHash: r.hash, tx: txInfo(r) };
   }
 
   /** Contractor review state per milestone; null on an escrow without `get_milestone_review`. */
@@ -2212,12 +2239,13 @@ export class LiveService implements ApiService {
     const tokens = [...new Set([xlmSac, ...invoices.map((i) => i.pay_token)])];
     const escrowBalance = await Promise.all(
       tokens.map(async (token) => {
-        const [tracked, balance] = await Promise.all([
+        const [tracked, unpaid, balance] = await Promise.all([
           this.chain.read<string>(escrow, "tracked_balance", [scv.address(token)]).then((r) => BigInt(r.value ?? 0)),
+          this.chain.read<string>(escrow, "total_held_shares", [scv.address(token)]).then((r) => BigInt(r.value ?? 0)),
           this.chain.tokenBalance(token, escrow).catch(() => null),
         ]);
         const mine = invoices.filter((i) => i.pay_token === token);
-        const held = mine.reduce((a, i) => a + BigInt(i.funded_amount) - BigInt(i.released_amount) - BigInt(i.refunded_amount || "0"), 0n);
+        const held = mine.reduce((a, i) => a + BigInt(i.funded_amount) - BigInt(i.released_amount) - BigInt(i.refunded_amount || "0"), unpaid);
         const stranded = tracked >= held ? tracked - held : held - tracked;
         return {
           asset: token === xlmSac ? "XLM" : (mine[0]?.pay_symbol ?? "token"),

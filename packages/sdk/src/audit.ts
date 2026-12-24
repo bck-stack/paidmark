@@ -123,11 +123,14 @@ async function auditOnce(chain: Reader, escrow: string): Promise<AuditReport> {
   let checks = audited.reduce((n, a) => n + a.checks, 0);
   const tokens = await pool([...new Set(invoices.map((i) => i.token))], 4, async (token): Promise<AuditedToken> => {
     const mine = invoices.filter((i) => i.token === token);
-    const held = mine.reduce((sum, i) => sum + BigInt(i.held), 0n);
-    const [tracked, balance] = await Promise.all([
+    const locked = mine.reduce((sum, i) => sum + BigInt(i.held), 0n);
+    const [tracked, balance, unpaid] = await Promise.all([
       chain.read<string>(escrow, "tracked_balance", [scv.address(token)]),
       chain.read<string>(token, "balance", [scv.address(escrow)]),
+      // Shares kept for recipients that could not be paid.
+      chain.read<string>(escrow, "total_held_shares", [scv.address(token)]),
     ]);
+    const held = locked + BigInt(unpaid.value);
     const problems: string[] = [];
     if (BigInt(tracked.value) !== held) problems.push(`the invoices hold ${held}, the contract tracks ${tracked.value}`);
     if (BigInt(balance.value) < held) problems.push(`the contract owns ${balance.value}, less than the ${held} it owes`);

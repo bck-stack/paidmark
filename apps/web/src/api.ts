@@ -92,6 +92,13 @@ export interface InvoiceDetail {
   txs: { funding: string | null; releases: Record<string, string> };
   /** Contractor protection per milestone; null or missing on an escrow without a review window. */
   milestoneReview?: MilestoneReview[] | null;
+  /** Shares the escrow keeps because their recipients could not be paid. */
+  heldShares?: HeldShare[];
+}
+
+export interface HeldShare {
+  recipient: string;
+  amount: string;
 }
 
 /** `get_milestone_review` entry. Unix seconds; `delivered_at === "0"` means not delivered. */
@@ -566,6 +573,7 @@ export const api = {
   fundFromBox: (id: number, input: FundFromBoxInput) => call<LockedDeposit>("POST", `/api/invoices/${id}/fund-from-box`, input),
   refundBox: (id: number, payer: string) =>
     call<{ refundedStroops: string; paySymbol: string; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/refund-box`, { payer }),
+  claimHeldShare: (id: number, recipient: string) => call<{ paidStroops: string; txHash: string }>("POST", `/api/invoices/${id}/claim-held-share`, { recipient }),
   reconcile: (id: number, payer: string) => call<LockedDeposit>("POST", `/api/invoices/${id}/reconcile`, { payer }),
   /** Arbiter refund of a verified W... deposit that no invoice holds, back to its sender. */
   refundUnallocated: (id: number, payer: string) =>

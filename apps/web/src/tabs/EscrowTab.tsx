@@ -5,6 +5,7 @@ import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase, short } from "../components/ui";
 import { useMode } from "../mode";
+import { HeldShares } from "../components/HeldShares";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
 import { sha256Hex } from "../fileHash";
@@ -535,6 +536,9 @@ export function EscrowTab({
                   );
                 })}
               </ol>
+              <div className="mt-2">
+                <HeldShares inv={inv} held={detail?.heldShares} onPaid={() => void load(Number(inv.id))} />
+              </div>
               {(inv.status === "Funded" || inv.status === "PartiallyReleased") && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="contractor-protection">
                   {plain

@@ -67,12 +67,13 @@ describe("audit", () => {
     expect(auditInvoice(inv, receipts as MilestoneReceiptJson[]).result.problems.join("; ")).toContain(problem);
   });
 
-  const chain = (tracked: string[], balance = "700") => {
+  const chain = (tracked: string[], balance = "700", unpaid = "0") => {
     let n = 0;
     const read = async (id: string, method: string) => {
       if (method === "list_invoice_ids") return { value: ["1001"] };
       if (method === "get_invoice") return { value: invoice() };
       if (method === "get_receipts") return { value: [first] };
+      if (method === "total_held_shares") return { value: unpaid };
       if (method === "tracked_balance") return { value: tracked[Math.min(n++, tracked.length - 1)] };
       if (id === "CTOKEN" && method === "balance") return { value: balance };
       throw new Error(method);
@@ -91,5 +92,8 @@ describe("audit", () => {
     expect((await auditEscrow(wrap(chain(["1", "668"])), ESCROW)).ok).toBe(true);
     expect((await auditEscrow(wrap(chain(["667"])), ESCROW)).ok).toBe(false);
     expect((await auditEscrow(wrap(chain(["668"], "600")), ESCROW)).tokens[0]!.problems[0]).toContain("less than");
+    // A share kept for a recipient that could not be paid is still owed.
+    expect(await auditEscrow(wrap(chain(["690"], "700", "22")), ESCROW)).toMatchObject({ ok: true, tokens: [{ held: "690" }] });
+    expect((await auditEscrow(wrap(chain(["668"], "700", "22")), ESCROW)).ok).toBe(false);
   });
 });

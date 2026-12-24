@@ -2193,3 +2193,61 @@ fn the_wrong_token_in_a_box_goes_back_to_the_payer() {
     assert_eq!(t.escrow.refund_box(&id, &t.payer, &t.usdc), 1_000);
     assert_eq!(usdc.balance(&t.payer), start);
 }
+
+/// A recipient whose token account is frozen by the issuer cannot be paid. Before shares were held
+/// for later, its refusal reverted the whole release and nobody was paid.
+#[test]
+fn one_blocked_recipient_does_not_stop_the_others() {
+    let t = T::new();
+    let asset = t
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&t.env));
+    asset
+        .issuer()
+        .set_flag(soroban_sdk::testutils::IssuerFlags::RevocableFlag);
+    t.escrow
+        .set_pay_token(&symbol_short!("XLM"), &asset.address());
+    let t = T {
+        xlm: asset.address(),
+        ..t
+    };
+    let sac = StellarAssetClient::new(&t.env, &t.xlm);
+    sac.mint(&t.payer, &1_000_000_000_000);
+    let id = t.create(None);
+    t.fund(id);
+    sac.mint(&t.tax, &1);
+    sac.set_authorized(&t.tax, &false);
+
+    let first = t.escrow.release_milestone(&id, &0);
+    let share = first.payouts.get_unchecked(1).amount;
+    assert_eq!(t.bal(&t.contractor), first.payouts.get_unchecked(0).amount);
+    assert_eq!(t.bal(&t.ops), first.payouts.get_unchecked(2).amount);
+    assert_eq!(t.bal(&t.tax), 1);
+    assert_eq!(t.escrow.get_held_share(&t.tax, &t.xlm), share);
+    // The share is still accounted for: nobody can refund or reconcile it away.
+    assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
+    assert_eq!(t.escrow.total_held_shares(&t.xlm), share);
+    let waiting = t.escrow.get_held_shares(&id);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting.get_unchecked(0).recipient, t.tax);
+    assert_eq!(waiting.get_unchecked(0).amount, share);
+
+    // A second blocked share adds up, and a claim fails until the recipient can be paid.
+    let second = t.escrow.release_milestone(&id, &1);
+    let owed = share + second.payouts.get_unchecked(1).amount;
+    assert_eq!(t.escrow.get_held_share(&t.tax, &t.xlm), owed);
+    assert!(t.escrow.try_claim_held_share(&t.tax, &t.xlm).is_err());
+    assert_eq!(t.escrow.get_held_share(&t.tax, &t.xlm), owed);
+
+    sac.set_authorized(&t.tax, &true);
+    assert_eq!(t.escrow.claim_held_share(&t.tax, &t.xlm), owed);
+    assert_eq!(t.bal(&t.tax), 1 + owed);
+    assert_eq!(t.escrow.total_held_shares(&t.xlm), 0);
+    assert!(t.escrow.get_held_shares(&id).is_empty());
+    assert_eq!(t.escrow.tracked_balance(&t.xlm), 0);
+    assert_eq!(t.bal(&t.escrow.address), 0);
+    assert_eq!(
+        t.escrow.try_claim_held_share(&t.tax, &t.xlm),
+        Err(Ok(PaidmarkError::NothingHeld))
+    );
+}

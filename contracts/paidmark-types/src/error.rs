@@ -47,4 +47,8 @@ pub enum PaidmarkError {
     InsufficientUnallocated = 34,
     /// `mark_milestone_delivered` without the SHA-256 of the delivered work.
     MissingDeliveryHash = 35,
+    /// The escrow holds no unpaid share for this recipient and token.
+    NothingHeld = 36,
+    /// Only one price source answers, and the amount is above what one source may decide.
+    SecondPriceMissing = 37,
 }

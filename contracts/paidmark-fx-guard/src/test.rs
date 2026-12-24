@@ -622,3 +622,44 @@ fn update_config_without_auth_fails() {
         &oracle_id, &oracle_id, &oracle_id, &oracle_id, &600, &600, &600, &100, &100,
     );
 }
+
+/// One source alone may price up to 1,000 USD; above that a second one has to confirm it.
+#[test]
+fn a_large_quote_needs_two_price_sources() {
+    let t = setup();
+    let eur = symbol_short!("EUR");
+    let xlm = symbol_short!("XLM");
+    let usdc = symbol_short!("USDC");
+    let small = 900 * 10_000_000;
+    let large = 1_000 * 10_000_000;
+    assert!(t.guard.try_quote_settlement(&eur, &large, &xlm).is_ok());
+
+    t.redstone.remove_price(&s(&t.env, "XLM"));
+    assert!(t.guard.try_quote_settlement(&eur, &small, &xlm).is_ok());
+    assert_eq!(
+        t.guard.try_quote_settlement(&eur, &large, &xlm),
+        Err(Ok(PaidmarkError::SecondPriceMissing))
+    );
+    // The missing price is not part of this pair, and 1 EUR stays 1 EURC without any price.
+    assert!(t.guard.try_quote_settlement(&eur, &large, &usdc).is_ok());
+    assert!(t
+        .guard
+        .try_quote_settlement(&eur, &large, &symbol_short!("EURC"))
+        .is_ok());
+
+    // The dollar is the unit of every price, so it has no second source to miss.
+    let usd = symbol_short!("USD");
+    t.oracle.set_price(&usd, &price14(10_000), &NOW);
+    assert!(t
+        .guard
+        .try_quote_settlement(&usd, &(5_000 * 10_000_000), &usdc)
+        .is_ok());
+
+    // Without the second EUR price, the invoice side is unconfirmed as well.
+    t.chainlink
+        .set_eurc(&(price8(10_710) as i128), &(NOW - 86_401));
+    assert_eq!(
+        t.guard.try_quote_settlement(&eur, &large, &usdc),
+        Err(Ok(PaidmarkError::SecondPriceMissing))
+    );
+}

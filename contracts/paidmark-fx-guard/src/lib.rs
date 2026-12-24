@@ -9,7 +9,8 @@
 //!   `EUR` against the Chainlink EURC/USD feed: when both prices are fresh
 //!   and further apart than `max_deviation_bps`, the quote fails with
 //!   `OracleDivergence`. A missing or stale second price skips the
-//!   cross-check, so a second-source outage never blocks payments.
+//!   cross-check for quotes up to 1,000 USD, so an outage does not stop small
+//!   payments; a larger quote fails with `SecondPriceMissing`.
 //!
 //! - A `EUR` invoice paid in `EURC` needs no exchange rate: `EURC` is
 //!   redeemable one to one for euros, so the client pays the face amount and
@@ -35,6 +36,8 @@ use soroban_sdk::{
 #[cfg(test)]
 mod test;
 
+/// Above this value (1,000 USD) one price source alone is not enough for a quote.
+const SINGLE_SOURCE_MAX_USD_E7: i128 = 1_000 * E7;
 /// Largest staleness window the admin may configure (24 hours).
 pub const MAX_STALENESS_LIMIT: u64 = 86_400;
 /// Largest depeg tolerance the admin may configure (10%).
@@ -247,22 +250,33 @@ fn deviation_bps(primary: i128, secondary: i128) -> Result<u32, PaidmarkError> {
 }
 
 /// Fails with `OracleDivergence` when a fresh second price is further than
-/// `max_deviation_bps` from the (already fresh) Reflector price.
-fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<(), PaidmarkError> {
-    if let Some(secondary) = read_secondary(env, cfg, &primary.symbol) {
-        if secondary_is_fresh(env, cfg, &secondary)
-            && !within_slippage(primary.usd_e7, secondary.usd_e7, cfg.max_deviation_bps)?
-        {
-            return Err(PaidmarkError::OracleDivergence);
+/// `max_deviation_bps` from the (already fresh) Reflector price. Returns
+/// whether a fresh second price confirmed it.
+fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<bool, PaidmarkError> {
+    match read_secondary(env, cfg, &primary.symbol) {
+        Some(secondary) if secondary_is_fresh(env, cfg, &secondary) => {
+            if !within_slippage(primary.usd_e7, secondary.usd_e7, cfg.max_deviation_bps)? {
+                return Err(PaidmarkError::OracleDivergence);
+            }
+            Ok(true)
         }
+        _ => Ok(false),
     }
-    Ok(())
 }
 
 /// Reads one price and applies the timestamp window (stale or more than
 /// `MAX_FUTURE_SKEW_SECS` in the future), the depeg guard and the
 /// second-source cross-check.
 fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, PaidmarkError> {
+    confirmed_price(env, cfg, symbol).map(|(price, _)| price)
+}
+
+/// `guarded_price`, and whether a second source confirmed it.
+fn confirmed_price(
+    env: &Env,
+    cfg: &FxConfig,
+    symbol: &Symbol,
+) -> Result<(FxPrice, bool), PaidmarkError> {
     let price = read_price(env, cfg, symbol)?;
     check_price_timestamp(
         env.ledger().timestamp(),
@@ -272,8 +286,9 @@ fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, 
     if is_pegged_symbol(symbol) && !is_peg_healthy(price.usd_e7, cfg.depeg_tolerance_bps)? {
         return Err(PaidmarkError::StablecoinDepegged);
     }
-    cross_check(env, cfg, &price)?;
-    Ok(price)
+    // Every price is quoted in dollars, so the dollar itself needs no second source.
+    let confirmed = cross_check(env, cfg, &price)? || *symbol == symbol_short!("USD");
+    Ok((price, confirmed))
 }
 
 #[contractimpl]
@@ -407,19 +422,23 @@ impl FxGuard {
                 ledger_sequence: env.ledger().sequence(),
             });
         }
-        let invoice_price = guarded_price(&env, &cfg, &invoice_currency)?;
-        let pay_price = if pay_symbol == invoice_currency {
-            invoice_price.clone()
+        let (invoice_price, invoice_confirmed) = confirmed_price(&env, &cfg, &invoice_currency)?;
+        let (pay_price, pay_confirmed) = if pay_symbol == invoice_currency {
+            (invoice_price.clone(), invoice_confirmed)
         } else {
-            guarded_price(&env, &cfg, &pay_symbol)?
+            confirmed_price(&env, &cfg, &pay_symbol)?
         };
+        let invoice_usd_e7 = usd_value_e7(invoice_amount_e7, invoice_price.usd_e7)?;
+        if !(invoice_confirmed && pay_confirmed) && invoice_usd_e7 > SINGLE_SOURCE_MAX_USD_E7 {
+            return Err(PaidmarkError::SecondPriceMissing);
+        }
         let pay_amount_stroops =
             compute_pay_amount(invoice_amount_e7, invoice_price.usd_e7, pay_price.usd_e7)?;
         Ok(FxQuote {
             invoice_currency,
             pay_symbol,
             invoice_amount_e7,
-            invoice_usd_e7: usd_value_e7(invoice_amount_e7, invoice_price.usd_e7)?,
+            invoice_usd_e7,
             invoice_price_e7: invoice_price.usd_e7,
             pay_usd_e7: pay_price.usd_e7,
             fx_rate_e7: fx_rate_e7(invoice_price.usd_e7, pay_price.usd_e7)?,

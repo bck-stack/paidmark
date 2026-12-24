@@ -17,6 +17,7 @@ import { payInvoice } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
+import { HeldShares } from "./components/HeldShares";
 import { ReturnDeposit } from "./components/ReturnDeposit";
 import { StudioServer } from "./components/StudioServer";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
@@ -155,6 +156,8 @@ export function ClientCheckout({
   const freshPay: PayAsset = inv.pay_symbol === "USDC" || inv.pay_symbol === "EURC" ? inv.pay_symbol : "XLM";
   // EUR billed in EURC: face value, no exchange rate anywhere.
   const oneToOne = inv.pay_symbol === "EURC" && currency === "EUR";
+  // Whether a price behind this invoice has no fresh second source at the moment.
+  const onePrice = !oneToOne && !!state && ((currency === "EUR" && !state.fx.secondary_eur_fresh) || !state.fx.secondary_fresh);
   const fresh = freshDemoInvoice(freshPay);
   const receipt = toReceipt(detail, escrowId, txByMilestone);
 
@@ -519,6 +522,11 @@ export function ClientCheckout({
               )}
             </div>
           )}
+          {isDraft && onePrice && (
+            <p className="text-[12px] text-ochre" data-testid="one-price-source">
+              Only one price source answers right now, so nothing confirms this exchange rate. Until a second one does, invoices above 1,000 USD cannot be paid{currency === "EUR" ? " unless they are paid in EURC" : ""}.
+            </p>
+          )}
           {isDraft && (
             <p className="text-[12px] text-ink-faint" data-testid="who-decides">
               Your money stays in the escrow contract until you approve the work. If you object, {inv.arbiter ? <AddressLink address={inv.arbiter} head={5} tail={4} /> : "Paidmark's arbiter"} decides, and can only pay the studio or refund you.
@@ -695,6 +703,7 @@ export function ClientCheckout({
         )}
 
         <section className="space-y-3 px-6 py-5">
+          <HeldShares inv={inv} held={detail.heldShares} onPaid={() => void load()} />
           <ReturnDeposit inv={inv} />
         </section>
       </article>

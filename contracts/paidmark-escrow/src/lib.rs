@@ -191,6 +191,14 @@ pub struct EscrowConfig {
     pub deposit_box_wasm: BytesN<32>,
 }
 
+/// A share the escrow keeps because its recipient could not be paid.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldShare {
+    pub recipient: Address,
+    pub amount: i128,
+}
+
 /// The entry point of `paidmark-deposit-box` the escrow calls.
 #[contractclient(name = "DepositBoxClient")]
 pub trait DepositBoxInterface {
@@ -216,6 +224,11 @@ enum DataKey {
     MilestoneDisputedAt(u64, u32),
     /// `(invoice id, milestone index)` -> SHA-256 of the delivered work.
     MilestoneFile(u64, u32),
+    /// `(recipient, token)` -> shares the recipient could not receive when
+    /// they were paid out. They stay part of `Tracked(token)`.
+    HeldShare(Address, Address),
+    /// Token -> sum of every held share.
+    HeldTotal(Address),
 }
 
 #[contractevent]
@@ -252,6 +265,28 @@ pub struct InvoiceDirectDepositReconciled {
     pub amount: i128,
     pub locked_pay_usd_e7: i128,
     pub tx_ref: BytesN<32>,
+}
+
+/// A recipient could not receive its share, so the escrow keeps it for them.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShareHeld {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub recipient: Address,
+    pub token: Address,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldShareClaimed {
+    #[topic]
+    pub recipient: Address,
+    #[topic]
+    pub token: Address,
+    pub amount: i128,
 }
 
 #[contractevent]
@@ -432,6 +467,42 @@ fn sub_tracked(env: &Env, token: &Address, delta: i128) -> Result<(), PaidmarkEr
         return Err(PaidmarkError::MathOverflow);
     }
     set_tracked(env, token, v);
+    Ok(())
+}
+
+fn held_share(env: &Env, recipient: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::HeldShare(recipient.clone(), token.clone()))
+        .unwrap_or(0)
+}
+
+fn held_total(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::HeldTotal(token.clone()))
+        .unwrap_or(0)
+}
+
+/// Adds `delta` to what the escrow keeps for `recipient` and to the token's total.
+fn change_held_share(
+    env: &Env,
+    recipient: &Address,
+    token: &Address,
+    delta: i128,
+) -> Result<(), PaidmarkError> {
+    let share_key = DataKey::HeldShare(recipient.clone(), token.clone());
+    let share = checked_add(held_share(env, recipient, token), delta)?;
+    if share == 0 {
+        env.storage().persistent().remove(&share_key);
+    } else {
+        env.storage().persistent().set(&share_key, &share);
+        paidmark_types::ttl::bump_persistent(env, &share_key);
+    }
+    let total_key = DataKey::HeldTotal(token.clone());
+    let total = checked_add(held_total(env, token), delta)?;
+    env.storage().persistent().set(&total_key, &total);
+    paidmark_types::ttl::bump_persistent(env, &total_key);
     Ok(())
 }
 
@@ -700,6 +771,7 @@ fn release_inner(
     let contract = env.current_contract_address();
     let mut payouts = Vec::new(env);
     let mut distributed: i128 = 0;
+    let mut held: i128 = 0;
     let n = invoice.splits.len();
     for i in 0..n {
         let split = invoice.splits.get_unchecked(i);
@@ -710,7 +782,23 @@ fn release_inner(
         };
         distributed = checked_add(distributed, share)?;
         if share > 0 {
-            token_client.transfer(&contract, MuxedAddress::from(&split.recipient), &share);
+            // One recipient that cannot be paid (no trustline, or frozen by the
+            // issuer) must not stop the others: its share waits in the escrow.
+            let to = MuxedAddress::from(&split.recipient);
+            if !matches!(
+                token_client.try_transfer(&contract, &to, &share),
+                Ok(Ok(()))
+            ) {
+                held = checked_add(held, share)?;
+                change_held_share(env, &split.recipient, &invoice.pay_token, share)?;
+                ShareHeld {
+                    invoice_id,
+                    recipient: split.recipient.clone(),
+                    token: invoice.pay_token.clone(),
+                    amount: share,
+                }
+                .publish(env);
+            }
         }
         payouts.push_back(SplitPayout {
             recipient: split.recipient.clone(),
@@ -721,7 +809,7 @@ fn release_inner(
 
     invoice.released.set(milestone_index, true);
     invoice.released_amount = checked_add(invoice.released_amount, payout)?;
-    sub_tracked(env, &invoice.pay_token, payout)?;
+    sub_tracked(env, &invoice.pay_token, checked_sub(payout, held)?)?;
     let all_released = invoice.released.iter().all(|r| r);
     invoice.status = if all_released {
         InvoiceStatus::Completed
@@ -1514,7 +1602,62 @@ impl Escrow {
         load_stats(&env)
     }
 
-    /// Escrowed amount of `token` currently allocated to invoices.
+    /// Pays `recipient` the shares it could not receive before. Anyone may
+    /// call it: the money can only go to the recipient itself.
+    pub fn claim_held_share(
+        env: Env,
+        recipient: Address,
+        token: Address,
+    ) -> Result<i128, PaidmarkError> {
+        let amount = held_share(&env, &recipient, &token);
+        if amount <= 0 {
+            return Err(PaidmarkError::NothingHeld);
+        }
+        change_held_share(&env, &recipient, &token, -amount)?;
+        sub_tracked(&env, &token, amount)?;
+        token::Client::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            MuxedAddress::from(&recipient),
+            &amount,
+        );
+        bump_instance(&env);
+        HeldShareClaimed {
+            recipient,
+            token,
+            amount,
+        }
+        .publish(&env);
+        Ok(amount)
+    }
+
+    /// The recipients of this invoice the escrow still owes a held share.
+    /// The amount covers all their invoices in the same token.
+    pub fn get_held_shares(env: Env, invoice_id: u64) -> Result<Vec<HeldShare>, PaidmarkError> {
+        let invoice = load_invoice(&env, invoice_id)?;
+        let mut out: Vec<HeldShare> = Vec::new(&env);
+        for split in invoice.splits.iter() {
+            let amount = held_share(&env, &split.recipient, &invoice.pay_token);
+            if amount > 0 && !out.iter().any(|h| h.recipient == split.recipient) {
+                out.push_back(HeldShare {
+                    recipient: split.recipient,
+                    amount,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Sum of every held share in `token`.
+    pub fn total_held_shares(env: Env, token: Address) -> i128 {
+        held_total(&env, &token)
+    }
+
+    /// What the escrow keeps for `recipient` because it could not be paid.
+    pub fn get_held_share(env: Env, recipient: Address, token: Address) -> i128 {
+        held_share(&env, &recipient, &token)
+    }
+
+    /// Escrowed amount of `token` allocated to invoices, plus held shares.
     pub fn tracked_balance(env: Env, token: Address) -> i128 {
         tracked(&env, &token)
     }

@@ -126,6 +126,7 @@ export const schemas = {
   cancel: z.object({ cancelCode: z.string().max(128).optional() }),
   reconcile: z.object({ payer: address.optional() }),
   boxPayer: z.object({ payer: address }),
+  heldShare: z.object({ recipient: address }),
   fundFromBox: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("demo-wallet"), tooMuch: z.boolean().optional() }),
     z.object({ mode: z.literal("already-sent"), payer: address }),
@@ -703,6 +704,15 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
             data: { refundedAmount: fromE7(r.refundedStroops), payer: r.payer, depositBox: r.depositBox, txHash: r.txHash, method: "refund_box" },
           }),
       );
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/claim-held-share",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { recipient } = schemas.heldShare.parse(req.body ?? {});
+      return mutate(() => service.claimHeldShare(id, recipient));
     }),
   );
   app.post(

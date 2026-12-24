@@ -157,6 +157,23 @@ export interface InvoiceDetail {
    * delivered, in review, disputed. Null when the escrow does not expose it.
    */
   milestoneReview: MilestoneReviewJson[] | null;
+  /** Shares the escrow keeps because their recipients could not be paid (`get_held_shares`). */
+  heldShares: HeldShareJson[];
+}
+
+/** `paidmark-escrow.get_held_shares` entry: what the recipient is owed in this invoice's token, over all invoices. */
+export interface HeldShareJson {
+  recipient: string;
+  amount: string;
+}
+
+export interface ClaimHeldShareResult {
+  invoiceId: number;
+  recipient: string;
+  paySymbol: string;
+  paidStroops: string;
+  txHash: string;
+  tx: TxInfo;
 }
 
 /**
@@ -586,6 +603,8 @@ export interface ApiService {
   depositBox(id: number, payer: string): Promise<DepositBoxInfo>;
   fundFromBox(id: number, input: FundFromBoxInput): Promise<FundFromBoxResult>;
   refundBox(id: number, payer: string): Promise<RefundBoxResult>;
+  /** Permissionless `claim_held_share` for one split recipient of the invoice. */
+  claimHeldShare(id: number, recipient: string): Promise<ClaimHeldShareResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string, payStudio?: boolean): Promise<PrepareInfo>;

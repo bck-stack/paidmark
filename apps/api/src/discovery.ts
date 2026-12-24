@@ -83,6 +83,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/:id/milestones/submit", description: "Submit a signed deliver or dispute" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/claim", description: "Permissionless claim_milestone_after_review once the review window passed without a dispute" },
   { method: "POST", path: "/api/invoices/:id/refund-unallocated", description: "Arbiter-signed refund_unallocated_deposit of a verified W... transfer that no invoice holds (unreconcilable or overpaid), back to its sender; single-use tx_ref, never touches a funded invoice" },
+  { method: "POST", path: "/api/invoices/:id/claim-held-share", description: "Permissionless claim_held_share: pays a split recipient the share it could not receive at release (for example a missing trustline)" },
   { method: "GET", path: "/api/anchor/info", description: "SDF Test Anchor (testanchor.stellar.org): live stellar.toml SEP-45 endpoint and SEP-24 USDC limits" },
   { method: "POST", path: "/api/anchor/sep45/challenge", description: "SEP-45 challenge for a C... passkey account: validated entries and the 32-byte payload its passkey signs" },
   { method: "POST", path: "/api/anchor/sep45/token", description: "Attach the passkey assertion and exchange the SEP-45 entries for the anchor's JWT (returned to the caller only)" },
