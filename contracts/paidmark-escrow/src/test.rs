@@ -3349,3 +3349,153 @@ fn a_file_that_is_never_opened_does_not_lock_the_money_forever() {
     t.env.ledger().set_timestamp(last);
     assert_eq!(t.escrow.refund_expired(&id), invoice.funded_amount);
 }
+
+fn seal(t: &T, id: u64, by_payer: bool, bps: u32, salt: u8) -> (BytesN<32>, BytesN<32>) {
+    let salt = BytesN::from_array(&t.env, &[salt; 32]);
+    let mut b = Bytes::from_array(&t.env, &id.to_be_bytes());
+    b.extend_from_array(&0u32.to_be_bytes());
+    b.push_back(u8::from(by_payer));
+    b.extend_from_array(&bps.to_be_bytes());
+    b.extend_from_array(&salt.to_array());
+    (t.env.crypto().sha256(&b).to_bytes(), salt)
+}
+
+#[test]
+fn sealed_offers_that_overlap_settle_halfway() {
+    let t = T::new();
+    let id = t.create(None);
+    let start = t.bal(&t.payer);
+    let funded = t.fund(id);
+    let whole = funded / 2;
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
+    t.escrow.dispute_milestone(&id, &0);
+
+    let (client, client_salt) = seal(&t, id, true, 7_000, 1);
+    let (studio, studio_salt) = seal(&t, id, false, 5_000, 2);
+    t.escrow
+        .seal_offer(&id, &0, &t.payer, &Some(client.clone()));
+    // Nobody opens a number while the other side can still choose one.
+    assert_eq!(
+        t.escrow
+            .try_open_offer(&id, &0, &true, &7_000, &client_salt),
+        Err(Ok(PaidmarkError::SealedOfferMismatch))
+    );
+    t.escrow
+        .seal_offer(&id, &0, &t.contractor, &Some(studio.clone()));
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(
+        (review.payer_sealed, review.contractor_sealed),
+        (Some(client), Some(studio))
+    );
+    assert_eq!((review.payer_offer, review.contractor_offer), (None, None));
+
+    // No signature is needed any more, but the number must be the sealed one.
+    t.env.set_auths(&[]);
+    for (by_payer, bps, salt) in [
+        (true, 6_999, &client_salt),
+        (true, 7_000, &studio_salt),
+        (false, 7_000, &client_salt),
+    ] {
+        assert_eq!(
+            t.escrow.try_open_offer(&id, &0, &by_payer, &bps, salt),
+            Err(Ok(PaidmarkError::SealedOfferMismatch))
+        );
+    }
+    assert_eq!(
+        t.escrow.open_offer(&id, &0, &false, &5_000, &studio_salt),
+        None
+    );
+    let receipt = t
+        .escrow
+        .open_offer(&id, &0, &true, &7_000, &client_salt)
+        .unwrap();
+    assert_eq!(receipt.payout_amount, whole * 6 / 10);
+    assert_eq!(t.bal(&t.payer), start - funded + whole - whole * 6 / 10);
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(review.released && !review.disputed);
+    assert_eq!(
+        (review.payer_sealed, review.contractor_sealed),
+        (None, None)
+    );
+}
+
+#[test]
+fn sealed_offers_that_miss_become_open_offers() {
+    let t = T::new();
+    let id = t.create(None);
+    let funded = t.fund(id);
+    let (client, client_salt) = seal(&t, id, true, 3_000, 1);
+    let (studio, studio_salt) = seal(&t, id, false, 8_000, 2);
+    t.escrow.seal_offer(&id, &0, &t.payer, &Some(client));
+    t.escrow.seal_offer(&id, &0, &t.contractor, &Some(studio));
+    t.escrow.open_offer(&id, &0, &true, &3_000, &client_salt);
+    assert_eq!(
+        t.escrow.open_offer(&id, &0, &false, &8_000, &studio_salt),
+        None
+    );
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(
+        (review.payer_offer, review.contractor_offer),
+        (Some(3_000), Some(8_000))
+    );
+    assert_eq!(
+        (review.payer_sealed, review.contractor_sealed),
+        (None, None)
+    );
+    assert_eq!(t.bal(&t.escrow.address), funded);
+    // An opened number cannot be opened twice, and either side can still take the other's.
+    assert_eq!(
+        t.escrow
+            .try_open_offer(&id, &0, &true, &3_000, &client_salt),
+        Err(Ok(PaidmarkError::SealedOfferMismatch))
+    );
+    let receipt = t
+        .escrow
+        .offer_split(&id, &0, &t.contractor, &Some(3_000))
+        .unwrap();
+    assert_eq!(receipt.payout_amount, funded / 2 * 3 / 10);
+}
+
+#[test]
+fn a_number_chosen_after_seeing_the_other_one_never_meets_it() {
+    let t = T::new();
+    let id = t.create(None);
+    let funded = t.fund(id);
+    let (client, client_salt) = seal(&t, id, true, 9_000, 1);
+    let (first, _) = seal(&t, id, false, 5_000, 2);
+    let (greedy, greedy_salt) = seal(&t, id, false, 9_000, 3);
+    t.escrow.seal_offer(&id, &0, &t.payer, &Some(client));
+    t.escrow.seal_offer(&id, &0, &t.contractor, &Some(first));
+    t.escrow.open_offer(&id, &0, &true, &9_000, &client_salt);
+    // The number is readable now, but no offer: the contractor cannot take the
+    // 90% while its own seal is shut.
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(review.payer_offer, None);
+    assert_eq!(
+        t.escrow.offer_split(&id, &0, &t.contractor, &Some(9_000)),
+        None
+    );
+    t.escrow.offer_split(&id, &0, &t.contractor, &None);
+    // It replaces the seal instead. That round is over.
+    t.escrow
+        .seal_offer(&id, &0, &t.contractor, &Some(greedy.clone()));
+    for (by_payer, salt) in [(false, &greedy_salt), (true, &client_salt)] {
+        assert_eq!(
+            t.escrow.try_open_offer(&id, &0, &by_payer, &9_000, salt),
+            Err(Ok(PaidmarkError::SealedOfferMismatch))
+        );
+    }
+    assert_eq!(t.bal(&t.escrow.address), funded);
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(
+        (review.payer_sealed, review.contractor_sealed),
+        (None, Some(greedy))
+    );
+    assert_eq!((review.payer_offer, review.contractor_offer), (None, None));
+    assert_eq!(
+        t.escrow
+            .try_seal_offer(&id, &0, &Address::generate(&t.env), &None),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+}

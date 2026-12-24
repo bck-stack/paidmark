@@ -211,7 +211,9 @@ pub struct MilestoneReceipt {
 /// `disputed_at` and `dispute_timeout_at` are 0 unless the milestone is
 /// disputed; then `dispute_timeout_at == disputed_at + decision_secs`.
 /// `payer_offer` and `contractor_offer` are the splits each side would accept
-/// (the contractor's part in bps, see `offer_split`).
+/// (the contractor's part in bps, see `offer_split`). `payer_sealed` and
+/// `contractor_sealed` are the hashes of offers nobody can read yet, see
+/// `seal_offer`.
 /// `file_hash` is the SHA-256 the contractor committed to at delivery; it
 /// stays readable after the milestone is paid or refunded.
 /// `key_hash` is set when the delivered file is locked; `file_key` is the key
@@ -231,6 +233,8 @@ pub struct MilestoneReview {
     pub file_key: Option<BytesN<32>>,
     pub payer_offer: Option<u32>,
     pub contractor_offer: Option<u32>,
+    pub payer_sealed: Option<BytesN<32>>,
+    pub contractor_sealed: Option<BytesN<32>>,
 }
 
 #[contracttype]
@@ -300,6 +304,10 @@ enum DataKey {
     /// `(invoice id, milestone index, by the payer)` -> the contractor's part
     /// in bps this side would accept.
     SplitOffer(u64, u32, bool),
+    /// Same key -> hash of the split this side would accept, see `seal_offer`.
+    SealedOffer(u64, u32, bool),
+    /// Same key -> the split a sealed offer of this round turned out to be.
+    OpenedOffer(u64, u32, bool),
     /// `(recipient, token)` -> shares the recipient could not receive when
     /// they were paid out. They stay part of `Tracked(token)`.
     HeldShare(Address, Address),
@@ -445,6 +453,30 @@ pub struct MilestoneDisputeResolved {
     pub invoice_id: u64,
     pub milestone_index: u32,
     pub released_to_contractor: bool,
+}
+
+/// One side fixed a split it would accept without showing it, or withdrew it.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfferSealed {
+    #[topic]
+    pub invoice_id: u64,
+    #[topic]
+    pub from: Address,
+    pub milestone_index: u32,
+    pub seal: Option<BytesN<32>>,
+}
+
+/// A sealed offer was opened. It settles, or becomes an open offer, when the
+/// other one is open too.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfferOpened {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub by_payer: bool,
+    pub contractor_bps: u32,
 }
 
 /// One side said which split it would accept, or took its offer back.
@@ -818,13 +850,50 @@ fn clear_review(env: &Env, invoice_id: u64, index: u32) {
     store.remove(&DataKey::MilestoneDisputedAt(invoice_id, index));
     for by_payer in [true, false] {
         store.remove(&DataKey::SplitOffer(invoice_id, index, by_payer));
+        store.remove(&DataKey::SealedOffer(invoice_id, index, by_payer));
+        store.remove(&DataKey::OpenedOffer(invoice_id, index, by_payer));
     }
+}
+
+fn sealed_offer(env: &Env, invoice_id: u64, index: u32, by_payer: bool) -> Option<BytesN<32>> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::SealedOffer(invoice_id, index, by_payer))
+}
+
+/// SHA-256 over invoice id (8 bytes), milestone index (4), side (1 for the
+/// payer, 0 for the contractor), split in bps (4) and salt (32), big endian.
+fn seal_of(
+    env: &Env,
+    invoice_id: u64,
+    index: u32,
+    by_payer: bool,
+    contractor_bps: u32,
+    salt: &BytesN<32>,
+) -> BytesN<32> {
+    let mut b = Bytes::from_array(env, &invoice_id.to_be_bytes());
+    b.extend_from_array(&index.to_be_bytes());
+    b.push_back(u8::from(by_payer));
+    b.extend_from_array(&contractor_bps.to_be_bytes());
+    b.append(&salt.clone().into());
+    env.crypto().sha256(&b).to_bytes()
 }
 
 fn dispute_timeout_at(invoice: &Invoice, disputed: u64) -> Result<u64, PaidmarkError> {
     disputed
         .checked_add(invoice.decision_secs)
         .ok_or(PaidmarkError::MathOverflow)
+}
+
+/// `true` for the payer, `false` for the lead contractor.
+fn side_of(invoice: &Invoice, who: &Address) -> Result<bool, PaidmarkError> {
+    if invoice.payer.as_ref() == Some(who) {
+        return Ok(true);
+    }
+    match invoice.splits.get(0) {
+        Some(s) if s.recipient == *who => Ok(false),
+        _ => Err(PaidmarkError::Unauthorized),
+    }
 }
 
 fn split_offer(env: &Env, invoice_id: u64, index: u32, by_payer: bool) -> Option<u32> {
@@ -1988,10 +2057,7 @@ impl Escrow {
     ) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
         from.require_auth();
         let mut invoice = load_invoice(&env, invoice_id)?;
-        let by_payer = invoice.payer.as_ref() == Some(&from);
-        if !by_payer && invoice.splits.get(0).map(|s| s.recipient) != Some(from.clone()) {
-            return Err(PaidmarkError::Unauthorized);
-        }
+        let by_payer = side_of(&invoice, &from)?;
         check_open_milestone(&invoice, milestone_index)?;
         if contractor_bps.is_some_and(|b| b > TOTAL_BPS) {
             return Err(PaidmarkError::InvalidSplitBps);
@@ -2017,6 +2083,118 @@ impl Escrow {
             None => env.storage().persistent().remove(&key),
         }
         bump_instance(&env);
+        Ok(None)
+    }
+
+    /// The payer or the lead contractor fixes the furthest it would go,
+    /// without showing it: the payer the most the contractor may get, the
+    /// contractor the least it would take. `seal` is the hash described at
+    /// `seal_of`. `None` withdraws it. A new or withdrawn seal ends the round:
+    /// an opened number is void then and never meets one chosen after it.
+    pub fn seal_offer(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+        from: Address,
+        seal: Option<BytesN<32>>,
+    ) -> Result<(), PaidmarkError> {
+        from.require_auth();
+        let invoice = load_invoice(&env, invoice_id)?;
+        let by_payer = side_of(&invoice, &from)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        let store = env.storage().persistent();
+        for side in [true, false] {
+            // An opened number is public, so its seal would open again for anyone.
+            let opened = DataKey::OpenedOffer(invoice_id, milestone_index, side);
+            if store.has(&opened) {
+                store.remove(&opened);
+                store.remove(&DataKey::SealedOffer(invoice_id, milestone_index, side));
+            }
+        }
+        let key = DataKey::SealedOffer(invoice_id, milestone_index, by_payer);
+        match &seal {
+            Some(hash) => {
+                store.set(&key, hash);
+                paidmark_types::ttl::bump_persistent(&env, &key);
+            }
+            None => store.remove(&key),
+        }
+        OfferSealed {
+            invoice_id,
+            from,
+            milestone_index,
+            seal,
+        }
+        .publish(&env);
+        bump_instance(&env);
+        Ok(())
+    }
+
+    /// Opens a sealed offer once both sides have sealed one. Anyone who knows
+    /// the number and the salt may send it, the seal carries the signature.
+    /// With both open, a payer who would give at least what the contractor
+    /// would take settles the milestone halfway between the two, and the
+    /// receipt is returned. Otherwise both numbers become ordinary offers that
+    /// the other side can accept with `offer_split`. A number that is open
+    /// alone is no offer yet: the other side has to open its own first.
+    pub fn open_offer(
+        env: Env,
+        invoice_id: u64,
+        milestone_index: u32,
+        by_payer: bool,
+        contractor_bps: u32,
+        salt: BytesN<32>,
+    ) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
+        let mut invoice = load_invoice(&env, invoice_id)?;
+        check_open_milestone(&invoice, milestone_index)?;
+        let store = env.storage().persistent();
+        let opened = |side: bool| DataKey::OpenedOffer(invoice_id, milestone_index, side);
+        let sealed = |side: bool| sealed_offer(&env, invoice_id, milestone_index, side);
+        let seal = seal_of(
+            &env,
+            invoice_id,
+            milestone_index,
+            by_payer,
+            contractor_bps,
+            &salt,
+        );
+        if sealed(by_payer) != Some(seal)
+            || sealed(!by_payer).is_none()
+            || store.has(&opened(by_payer))
+            || contractor_bps > TOTAL_BPS
+        {
+            return Err(PaidmarkError::SealedOfferMismatch);
+        }
+        OfferOpened {
+            invoice_id,
+            milestone_index,
+            by_payer,
+            contractor_bps,
+        }
+        .publish(&env);
+        bump_instance(&env);
+        let theirs: Option<u32> = store.get(&opened(!by_payer));
+        let Some(theirs) = theirs else {
+            store.set(&opened(by_payer), &contractor_bps);
+            paidmark_types::ttl::bump_persistent(&env, &opened(by_payer));
+            return Ok(None);
+        };
+        let (gives, takes) = if by_payer {
+            (contractor_bps, theirs)
+        } else {
+            (theirs, contractor_bps)
+        };
+        if gives >= takes {
+            let half = takes + (gives - takes) / 2;
+            return settle_split(&env, &mut invoice, milestone_index, half, true).map(Some);
+        }
+        for (side, bps) in [(true, gives), (false, takes)] {
+            store.remove(&opened(side));
+            store.remove(&DataKey::SealedOffer(invoice_id, milestone_index, side));
+            let key = DataKey::SplitOffer(invoice_id, milestone_index, side);
+            store.set(&key, &bps);
+            paidmark_types::ttl::bump_persistent(&env, &key);
+        }
         Ok(None)
     }
 
@@ -2114,6 +2292,8 @@ impl Escrow {
                     .get(&DataKey::FileKey(invoice_id, i)),
                 payer_offer: split_offer(&env, invoice_id, i, true),
                 contractor_offer: split_offer(&env, invoice_id, i, false),
+                payer_sealed: sealed_offer(&env, invoice_id, i, true),
+                contractor_sealed: sealed_offer(&env, invoice_id, i, false),
             });
         }
         Ok(out)

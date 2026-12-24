@@ -59,4 +59,7 @@ pub enum PaidmarkError {
     InvalidDateTerms = 40,
     /// The contractor locked the delivered file: the milestone pays only together with the key that opens it.
     FileKeyNeeded = 41,
+    /// A sealed offer opens only after both sides have sealed one, and only
+    /// with the number and the salt it was made from.
+    SealedOfferMismatch = 42,
 }
