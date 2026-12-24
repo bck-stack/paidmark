@@ -1,27 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { accountNames, sellerIdentity, splitVaults } from "./accounts";
-import { freshDemoInvoice, getCancelCode, mapLimit, normalizeCancelCode, saveCancelCode } from "./api";
+import { accountNames, sellerIdentity } from "./accounts";
+import { freshDemoInvoice, payOptions, getCancelCode, mapLimit, normalizeCancelCode, saveCancelCode } from "./api";
 import { isAutomatedRun, orderInvoices } from "./tabs/EscrowTab";
-import { API_CREATOR, CONTRACTOR, MY_PASSKEY, STUDIO_OPS, TAX_VAULT, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice, makeState } from "./test/fixtures";
+import { API_CREATOR, CONTRACTOR, MY_PASSKEY, TAX_VAULT, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice, makeState } from "./test/fixtures";
 
-const accounts = makeState().deployment.accounts;
-
-describe("USDC-aware split recipients", () => {
-  it("uses the USDC trustline vaults for USDC and the original vaults for XLM", () => {
-    expect(splitVaults(accounts, "USDC")).toEqual({ taxVault: USDC_TAX_VAULT, studioOps: USDC_STUDIO_OPS });
-    expect(splitVaults(accounts, "XLM")).toEqual({ taxVault: TAX_VAULT, studioOps: STUDIO_OPS });
-  });
-
-  it("falls back to the original vaults on a deployment without USDC vaults", () => {
-    const { usdcTaxVault: _t, usdcStudioOps: _s, ...old } = accounts;
-    expect(splitVaults(old, "USDC")).toEqual({ taxVault: TAX_VAULT, studioOps: STUDIO_OPS });
+describe("names and choices", () => {
+  it("offers EURC for euro invoices only", () => {
+    expect(payOptions("EUR").map((o) => o.value)).toEqual(["USDC", "EURC", "XLM"]);
+    expect(payOptions("USD").map((o) => o.value)).toEqual(["USDC", "XLM"]);
   });
 
   it("names every well-known account, including the user's own passkey", () => {
-    const names = accountNames(accounts, MY_PASSKEY);
+    const names = accountNames(makeState(), MY_PASSKEY);
     expect(names[CONTRACTOR]).toBe("Contractor");
-    expect(names[USDC_TAX_VAULT]).toBe("Tax Vault (USDC)");
-    expect(names[USDC_STUDIO_OPS]).toBe("Studio Ops (USDC)");
+    expect(names[USDC_TAX_VAULT]).toBe("Tax Vault");
+    expect(names[USDC_STUDIO_OPS]).toBe("Studio Ops");
     expect(names[MY_PASSKEY]).toBe("My passkey");
     expect(accountNames(undefined)).toEqual({});
   });
@@ -37,9 +30,10 @@ describe("seller identity", () => {
 });
 
 describe("fresh demo invoices", () => {
-  it("keep the original rail: USDC bills 5 EUR (under the 25 USDC demo cap), XLM bills 25 EUR", () => {
+  it("keep the original asset: EURC bills 2 EUR, USDC bills 5 EUR (under the 25 USDC demo cap), XLM bills 25 EUR", () => {
     expect(freshDemoInvoice("USDC")).toMatchObject({ currency: "EUR", amount: "5", pay: "USDC" });
     expect(freshDemoInvoice("XLM")).toMatchObject({ currency: "EUR", amount: "25", pay: "XLM" });
+    expect(freshDemoInvoice("EURC")).toMatchObject({ currency: "EUR", amount: "2", pay: "EURC" });
     expect(freshDemoInvoice().pay).toBe("USDC");
     expect(freshDemoInvoice("USDC").milestones.reduce((a, m) => a + m.bps, 0)).toBe(10_000);
   });
@@ -69,6 +63,7 @@ describe("invoice list ordering", () => {
     expect(real.map((i) => i.id)).toEqual(["1003", "1008", "1001", "1011"]);
     expect(automated.map((i) => i.id)).toEqual(["1010"]);
     expect(isAutomatedRun("QA-12")).toBe(true);
+    expect(isAutomatedRun("Probe 3")).toBe(true);
     expect(isAutomatedRun("Quarterly retainer")).toBe(false);
   });
 });

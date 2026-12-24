@@ -9,7 +9,14 @@ export const BPS = 10_000n;
 export const DEFAULT_SLIPPAGE_BPS = 150;
 
 export type InvoiceCurrency = "EUR" | "USD";
-export type PaySymbol = "XLM" | "USDC";
+/** Settlement assets of an invoice. */
+export const PAY_SYMBOLS = ["USDC", "EURC", "XLM"] as const;
+export type PaySymbol = (typeof PAY_SYMBOLS)[number];
+
+/** EURC settles euro invoices one to one, without an exchange rate. The contract prices no other currency in it. */
+export function payProblem(currency: InvoiceCurrency, pay: PaySymbol): string | null {
+  return pay === "EURC" && currency !== "EUR" ? "EURC settles invoices in EUR; choose USDC or XLM for one in USD" : null;
+}
 
 /**
  * Oracle ticker used to price each invoice currency: `EUR` is the real

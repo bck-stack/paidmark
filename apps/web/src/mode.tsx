@@ -27,6 +27,10 @@ export const COPY = {
     heroTitle: "Bill in euros. Get paid in USDC.",
     heroSubtitle:
       "Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
+    heroPoints: [
+      ["An address made for one client and one invoice.", "It can be paid from any wallet, with no memo to forget. Whoever sends too much gets the rest back."],
+      ["Fair to both sides.", "The client sees the work before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
+    ],
     tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
     selfTestTitle: "Check that it all works live (5 seconds)",
     selfTestSubtitle: "Reads the live contracts without sending money. Costs nothing.",
@@ -39,7 +43,7 @@ export const COPY = {
     ],
     telemetry: { network: "Stellar test network", eurUsd: "EUR/USD", sponsorOn: "Fees covered (clients pay $0)", sponsorLow: "Fee sponsor low" },
     liveStats: "Live Stats",
-    invoiceBuilderSubtitle: "Bill in EUR or USD. Your client pays in USDC (digital dollars) by default, or in XLM, at today's live rate.",
+    invoiceBuilderSubtitle: "Bill in EUR or USD. Your client pays in USDC (digital dollars) by default, or in XLM, at today's live rate. An invoice in euros can also be paid in EURC, one to one.",
     quoteTitle: "Live exchange rate",
     quoteSubtitle: "Today's rate from the Reflector price feed, locked when your client pays",
     depositLabel: "This invoice's address on chain",
@@ -76,6 +80,10 @@ export const COPY = {
     heroTitle: "Bill in euros. Settle in USDC, without gas or seeds.",
     heroSubtitle:
       "Passkey smart accounts (CAP-51) as payer and seller, one CAP-84 W... address per invoice, a Reflector rate cross-checked by Chainlink and RedStone, sponsored fee bumps, and milestone escrow with atomic splits.",
+    heroPoints: [
+      ["deposit_box(invoice, payer):", "a contract address derived from both, so a plain transfer without a memo or a signature funds the invoice, and any excess can only go back to that payer."],
+      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim; an arbiter decides disputes."],
+    ],
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
     selfTestTitle: "5-second self-test",
     selfTestSubtitle: "Read-only simulations against the deployed Testnet contracts. Spends 0 XLM.",
@@ -88,7 +96,7 @@ export const COPY = {
     ],
     telemetry: { network: "Stellar Testnet Protocol", eurUsd: "Reflector EUR/USD", sponsorOn: "Gas Sponsor Active (0 XLM User Fee)", sponsorLow: "Gas Sponsor Low" },
     liveStats: "Live Stats",
-    invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in USDC (default) or XLM, priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
+    invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in USDC (default), EURC (EUR only, face value) or XLM, priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
     quoteTitle: "Live Reflector FX quote",
     quoteSubtitle: "paidmark-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
     depositLabel: "CAP-84 W... invoice address",

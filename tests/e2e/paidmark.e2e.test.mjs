@@ -189,7 +189,7 @@ describe("USDC settlement and passkey seller identity on the live escrow", () =>
     assert.equal(inv.muxedAddress, deriveInvoiceAddress(ESCROW, showcase.invoiceId));
     assert.ok(["Funded", "PartiallyReleased", "Completed"].includes(inv.status), inv.status);
     assert.deepEqual(inv.splits.map((s) => s.bps), [8000, 1500, 500]);
-    assert.deepEqual(inv.splits.slice(1).map((s) => s.recipient), [deployment.accounts.usdcTaxVault, deployment.accounts.usdcStudioOps]);
+    assert.deepEqual(inv.splits.slice(1).map((s) => s.recipient), deployment.usdcShowcase.splits.slice(1).map((s) => s.recipient));
     const page = await fetch(`${base}/?invoice=${showcase.invoiceId}`);
     assert.equal(page.status, 200);
     assert.ok((await page.text()).includes('<div id="root">'));

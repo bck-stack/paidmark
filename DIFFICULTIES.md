@@ -131,3 +131,11 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 **An empty page is not the end.** `getEvents` looks at 10,000 ledgers per request, about 14 hours, and answers with an empty page when nothing matched there. The search for plain transfers stopped at the first short page, so a transfer that arrived a day after the invoice was made was never found. The reader now follows the cursor until it reaches the newest ledger; the whole 7-day window takes about 2 seconds.
 
 **The same source, two hashes.** Built on Windows, two of the five contracts differ from the Linux build of the same commit with the same compiler. A hash that only one computer can reproduce proves little, so the deployed files come from the CI build, the compiler version is pinned, and CI compares its own build with the code on the ledger.
+
+## 14. Protecting the client from the protection
+
+**A window that opens too often.** The 7-day review protects a contractor from a client who never answers. Read from the other side, it was a way to get paid without working: mark every milestone delivered, wait a week, claim them all. Two small rules close it. A delivery has to name the file by its SHA-256, and only one milestone can be under review at a time (finding 40).
+
+**Winning and getting nothing.** A dispute decided for the client only cleared a flag, so the money stayed where it was until the invoice expired. The arbiter's decision now moves it: everything the invoice still holds goes back in the same transaction (finding 41).
+
+**A euro token without a price.** For EURC I first looked for a rate, found no usable market on Testnet, and wrote that EURC had to wait. The question was wrong. A euro invoice paid in a euro token needs no rate, so the guard returns the face value and reads no oracle for it (finding 43). It also makes the difference visible: in USDC the invoice is exposed to EUR/USD until it is paid, in EURC it is not.

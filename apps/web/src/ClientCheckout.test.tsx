@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { deriveDepositBoxAddress } from "@paidmark/sdk/browser";
 import type { InvoiceView } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
+import { invoicePayUri } from "./components/ExternalWalletPay";
+import { timeLeft } from "./components/ReviewCard";
 import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
 import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
@@ -51,6 +53,97 @@ function renderCheckout(inv: InvoiceView, wallet: WalletRecord | null = null, bo
   return calls;
 }
 
+describe("the client's review", () => {
+  const HASH = "cd".repeat(32);
+  const now = () => Math.floor(Date.now() / 1000);
+  const reviewOf = (over: object) => ({ milestone_index: 0, released: false, delivered_at: String(now() - 60), review_ends_at: String(now() - 60 + 7 * 86_400), disputed: false, disputed_at: "0", dispute_timeout_at: "0", file_hash: HASH, ...over });
+  const studio = { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, delivered: [0], files: [] };
+  function show(inv: InvoiceView, first: object, wallet: WalletRecord | null = makeWallet()) {
+    let review = first;
+    let current = inv;
+    const detail = () => {
+      const d = makeDetail(current);
+      return { ...d, milestoneReview: [review, d.milestoneReview![1]] };
+    };
+    const calls = mockFetch({
+      [`GET /api/invoices/${inv.id}`]: detail,
+      "GET /api/quote\\?.*": () => quote(),
+      [`GET /api/invoices/${inv.id}/notifications`]: () => ({ delivery: null, studio, follow: "https://t.me/a_bot?start=watch_1008" }),
+      [`POST /api/invoices/${inv.id}/milestones/0/dispute/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "dispute_milestone", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
+        review = reviewOf({ disputed: true, disputed_at: String(now()) });
+        return { action: "dispute", txHash: TX, tx, result: null };
+      },
+      [`POST /api/invoices/${inv.id}/studio/arbitrate`]: (b) => {
+        current = (b as { payStudio: boolean }).payStudio ? makeInvoice({ ...inv, status: "PartiallyReleased", released: [true, false] }) : makeInvoice({ ...inv, status: "Refunded", refunded_amount: inv.funded_amount });
+        return { txHash: TX, tx };
+      },
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={Number(inv.id)} state={makeState([inv])} wallet={wallet} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    return calls;
+  }
+  const mine = () => makeInvoice({ payer: MY_PASSKEY });
+
+  it("shows the delivered work and the time left, takes an objection, and refunds everything when the arbiter agrees", async () => {
+    const calls = show(mine(), reviewOf({}));
+    expect((await screen.findByTestId("review-preview")).getAttribute("src")).toBe("/api/invoices/1008/studio/previews/0");
+    expect(screen.getByTestId("review-state").textContent).toBe("6 days 23 hours left");
+    expect(screen.getByTestId("review-note").textContent).toContain("2.67 USDC goes out now");
+    expect(screen.getByTestId("follow-telegram").getAttribute("href")).toContain("start=watch_1008");
+    fireEvent.click(screen.getByTestId("checkout-dispute"));
+    const arbiter = await screen.findByTestId("arbiter-client");
+    expect(screen.getByTestId("review-state").textContent).toBe("Disputed");
+    expect(screen.queryByTestId("checkout-release")).toBeNull();
+    expect(arbiter.textContent).toContain("refund 5.34 USDC");
+    fireEvent.click(arbiter);
+    await waitFor(() => expect(screen.getByTestId("checkout-status").textContent).toBe("Refunded"));
+    expect(screen.getByTestId("checkout-tx").textContent).toContain("Refunded to the client");
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.at(-1)!.body).toEqual({ milestoneIndex: 0, payStudio: false });
+    expect(posts.at(-2)!.body).toMatchObject({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" });
+  });
+
+  it("offers no objection to someone who did not pay, and none after the time is over", async () => {
+    show(makeInvoice(), reviewOf({}), null);
+    expect(await screen.findByTestId("dispute-own-key")).toBeTruthy();
+    expect(screen.queryByTestId("checkout-dispute")).toBeNull();
+    cleanup();
+    show(mine(), reviewOf({ review_ends_at: String(now() - 1) }));
+    await screen.findByTestId("review-card");
+    expect(screen.getByTestId("review-state").textContent).toBe("Review time is over");
+    expect(screen.queryByTestId("checkout-dispute")).toBeNull();
+  });
+
+  it("waits for the studio while nothing has been delivered, and still lets the client approve", async () => {
+    show(mine(), reviewOf({ delivered_at: "0", review_ends_at: "0", file_hash: null }));
+    await waitFor(() => expect(screen.getByTestId("review-note").textContent).toContain("is handing in its work"));
+    expect(screen.queryByTestId("review-preview")).toBeNull();
+    expect((screen.getByTestId("checkout-release") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    [7 * 86_400 - 1, "6 days 23 hours"],
+    [86_400, "1 day"],
+    [7_300, "2 hours"],
+    [30, "1 minute"],
+  ])("puts %i seconds into words", (s, words) => expect(timeLeft(s)).toBe(words));
+});
+
+describe("an invoice in EURC", () => {
+  it("shows no exchange rate, asks for the EURC of Circle's issuer, and opens a fresh one in EURC", async () => {
+    renderCheckout(makeInvoice({ id: "1041", status: "Draft", pay_symbol: "EURC", payer: null, invoice_amount_e7: "20000000", quoted_pay_amount_stroops: "20000000", quoted_fx_rate_e7: "10000000", funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0" }));
+    expect((await screen.findByTestId("checkout-one-to-one")).textContent).toContain("2.00 EUR is 2.00 EURC");
+    expect(screen.queryByTestId("cctp-panel")).toBeNull();
+    const uri = invoicePayUri(makeInvoice({ pay_symbol: "EURC" }), DEMO_PAYER, "20000000");
+    expect(uri).toContain("asset_code=EURC");
+    expect(uri).toContain("GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO");
+  });
+});
+
 describe("ClientCheckout", () => {
   it("says what is still locked after a payout, not what was locked at first", async () => {
     renderCheckout(makeInvoice({ status: "PartiallyReleased", released: [true, false], released_amount: "26710524" }));
@@ -73,7 +166,7 @@ describe("ClientCheckout", () => {
     expect(screen.getByText("Already paid")).toBeTruthy();
     expect(screen.queryByText(/Scan to pay/)).toBeNull();
     expect(screen.getByText(/Locked in escrow/).textContent).toContain("5.3421 USDC");
-    expect(screen.getByTestId("checkout-splits").textContent).toContain("Tax Vault (USDC)");
+    expect(screen.getByTestId("checkout-splits").textContent).toContain("Tax Vault");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("USDC");
     expect(screen.getByTestId("checkout-seller").textContent).toContain("Demo relayer (quick demo)");
     expect(screen.getByTestId("checkout-release").textContent).toBe("Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)");

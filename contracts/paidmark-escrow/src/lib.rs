@@ -22,7 +22,7 @@
 //! into an invoice (`reconcile_direct_muxed_deposit`, after checking the
 //! transfer event off chain) and the only party that can settle a disputed milestone
 //! (`resolve_dispute`). It can never send escrow anywhere except to the
-//! invoice's own split recipients or leave it for the payer's refund.
+//! invoice's own split recipients or back to its payer.
 //! It can also return a deposit that never became part of any invoice
 //! (`refund_unallocated_deposit`), but only up to
 //! `balance - tracked_balance`, so it can never touch a stroop of a funded
@@ -147,6 +147,8 @@ pub struct MilestoneReceipt {
 /// has not marked it delivered; `review_ends_at` is then 0 too.
 /// `disputed_at` and `dispute_timeout_at` are 0 unless the milestone is
 /// disputed; then `dispute_timeout_at == disputed_at + DISPUTE_TIMEOUT_SECS`.
+/// `file_hash` is the SHA-256 the contractor committed to at delivery; it
+/// stays readable after the milestone is paid or refunded.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MilestoneReview {
@@ -157,6 +159,7 @@ pub struct MilestoneReview {
     pub disputed: bool,
     pub disputed_at: u64,
     pub dispute_timeout_at: u64,
+    pub file_hash: Option<BytesN<32>>,
 }
 
 #[contracttype]
@@ -207,6 +210,8 @@ enum DataKey {
     MilestoneDisputed(u64, u32),
     /// `(invoice id, milestone index)` -> ledger timestamp of the dispute.
     MilestoneDisputedAt(u64, u32),
+    /// `(invoice id, milestone index)` -> SHA-256 of the delivered work.
+    MilestoneFile(u64, u32),
 }
 
 #[contractevent]
@@ -285,6 +290,7 @@ pub struct MilestoneDelivered {
     pub milestone_index: u32,
     pub delivered_at: u64,
     pub review_ends_at: u64,
+    pub file_hash: BytesN<32>,
 }
 
 #[contractevent]
@@ -1251,10 +1257,16 @@ impl Escrow {
     /// `refund_expired` and `cancel_invoice` cannot take this milestone's
     /// funds. Only before expiry, so a contractor cannot block a refund that
     /// is already due.
+    ///
+    /// `file_hash` is the SHA-256 of the delivered work, so the contractor is
+    /// bound to one exact file before the payer decides. Only one milestone
+    /// can be under review at a time: a contractor cannot start the clock on
+    /// every milestone of a fresh invoice at once.
     pub fn mark_milestone_delivered(
         env: Env,
         invoice_id: u64,
         milestone_index: u32,
+        file_hash: BytesN<32>,
     ) -> Result<u64, PaidmarkError> {
         let invoice = load_invoice(&env, invoice_id)?;
         let lead = invoice
@@ -1270,18 +1282,25 @@ impl Escrow {
         if is_disputed(&env, invoice_id, milestone_index) {
             return Err(PaidmarkError::MilestoneDisputed);
         }
-        if delivered_at(&env, invoice_id, milestone_index).is_some() {
+        if (0..invoice.milestones.len()).any(|i| delivered_at(&env, invoice_id, i).is_some()) {
             return Err(PaidmarkError::MilestonePendingReview);
+        }
+        if file_hash == BytesN::from_array(&env, &[0; 32]) {
+            return Err(PaidmarkError::MissingDeliveryHash);
         }
         let key = DataKey::MilestoneDeliveredAt(invoice_id, milestone_index);
         env.storage().persistent().set(&key, &now);
         paidmark_types::ttl::bump_persistent(&env, &key);
+        let file_key = DataKey::MilestoneFile(invoice_id, milestone_index);
+        env.storage().persistent().set(&file_key, &file_hash);
+        paidmark_types::ttl::bump_persistent(&env, &file_key);
         let ends = review_ends_at(now)?;
         MilestoneDelivered {
             invoice_id,
             milestone_index,
             delivered_at: now,
             review_ends_at: ends,
+            file_hash,
         }
         .publish(&env);
         Ok(ends)
@@ -1349,8 +1368,9 @@ impl Escrow {
     }
 
     /// Arbiter-only, for a disputed milestone. `release_to_contractor`
-    /// releases it to the splits; otherwise the delivery and dispute flags
-    /// are cleared, so the payer can again cancel or wait for expiry.
+    /// releases it to the splits. Otherwise the payer wins: everything the
+    /// invoice still holds goes back to the payer in the same call and the
+    /// invoice ends as `Refunded`. Milestones paid before stay paid.
     pub fn resolve_dispute(
         env: Env,
         invoice_id: u64,
@@ -1368,6 +1388,7 @@ impl Escrow {
             Some(release_inner(&env, &mut invoice, milestone_index)?)
         } else {
             clear_review(&env, invoice_id, milestone_index);
+            refund_remaining(&env, &mut invoice)?;
             None
         };
         MilestoneDisputeResolved {
@@ -1407,6 +1428,10 @@ impl Escrow {
                 disputed,
                 disputed_at: disputed_ts,
                 dispute_timeout_at: timeout_ts,
+                file_hash: env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::MilestoneFile(invoice_id, i)),
             });
         }
         Ok(out)

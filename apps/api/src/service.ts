@@ -39,6 +39,9 @@ import {
   StrKey,
   TESTNET,
   TESTNET_USDC_ISSUER,
+  testnetIssuerOf,
+  payProblem,
+  type PaySymbol,
   TransactionBuilder,
   PaidmarkContractError,
   PaidmarkStellar,
@@ -103,6 +106,7 @@ import {
   type RoleKeys,
   type CreateInvoiceInput,
   type DeployPasskeyInput,
+  type DemoStudioAccounts,
   type DeployPasskeyResult,
   type HealthInfo,
   type InvoiceDetail,
@@ -145,6 +149,12 @@ const DEMO_PAYER_BUFFER_XLM = "50";
 const DEMO_PAYER_USDC_STOCK_STROOPS = 120_000_000n;
 /** Restocked in the background when it holds less than this (7 USDC, more than one 5 EUR demo invoice). */
 const DEMO_PAYER_USDC_LOW_STROOPS = 70_000_000n;
+/** Most EURC one demo payment gets. EURC has no market on the Testnet SDEX, so the stock comes from Circle's faucet. */
+const DEMO_EURC_CAP_STROOPS = 100_000_000n;
+/** Below 0.01 of the asset an excess payment is not worth a transaction; it stays refundable. */
+const MIN_EXCESS_STROOPS = 100_000n;
+/** Starting balance of a demo studio account: its reserve with two trustlines, and some room. */
+const STUDIO_ACCOUNT_XLM = "5";
 /** Top-ups bring the demo payer to the quote plus this amount. */
 const DEMO_PAYER_TARGET_XLM = "500";
 /** The sponsor is refilled with a Friendbot merge before a top-up would drop it below this. */
@@ -190,6 +200,9 @@ class Mutex {
     return next;
   }
 }
+
+/** Circle's Testnet USDC or EURC as a classic asset. */
+const classicAsset = (code: string): Asset => new Asset(code, testnetIssuerOf(code));
 
 function txInfo(r: InvokeResult): TxInfo {
   return {
@@ -244,12 +257,17 @@ export class LiveService implements ApiService {
   private demoInit: Promise<void> | null = null;
   private readonly demoEnv: { account?: string; passkeyB64?: string };
   private readonly external: Keypair;
+  /** The demo studio, recipient of invoices created without splits. Derived, so a restart finds the same accounts. */
+  private readonly studio: { contractor: Keypair; taxVault: Keypair; studioOps: Keypair };
+  private studioReady: Promise<void> | null = null;
   private readonly externalEphemeral: boolean;
   private externalReady: Promise<void> | null = null;
   /** Transactions with the relayer channel as their source. */
   private readonly lock = new Mutex();
   /** Transactions with the sponsor as their source (test money), so they can share a ledger with the relayer's. */
   private readonly sponsorLock = new Mutex();
+  /** Deliveries of the demo studio: its contractor is their source, so they never hold up a payment. */
+  private readonly studioLock = new Mutex();
   private readonly pending = new Map<string, Pending>();
   private stateCache: { at: number; value: Promise<StateInfo> } | null = null;
   private readonly log: Log;
@@ -268,6 +286,9 @@ export class LiveService implements ApiService {
     this.sponsor = opts.sponsorSecret ? Keypair.fromSecret(opts.sponsorSecret) : Keypair.random();
     this.channel = opts.channelSecret ? Keypair.fromSecret(opts.channelSecret) : Keypair.random();
     this.arbiter = opts.arbiterSecret ? Keypair.fromSecret(opts.arbiterSecret) : Keypair.random();
+    const studioKey = (role: string): Keypair =>
+      Keypair.fromRawEd25519Seed(createHash("sha256").update(`paidmark-demo-studio-v1|${role}|`).update(this.channel.rawSecretKey()).digest());
+    this.studio = { contractor: studioKey("contractor"), taxVault: studioKey("tax-vault"), studioOps: studioKey("studio-ops") };
     this.guardian = opts.guardianSecret ? Keypair.fromSecret(opts.guardianSecret) : Keypair.random();
     this.fetchImpl = opts.fetchImpl ?? (fetch as unknown as FetchLike);
     this.anchor = new TestAnchor(this.fetchImpl, undefined, this.d.networkPassphrase);
@@ -312,6 +333,7 @@ export class LiveService implements ApiService {
         this.log(`${name}: ${kp.publicKey()}`);
       }
     }
+    this.ensureStudio().catch((e: unknown) => this.log(`demo studio accounts not ready, the next invoice tries again: ${errorMessage(e)}`));
     if (this.demoEnv.account && this.demoEnv.passkeyB64) {
       const exported = JSON.parse(Buffer.from(this.demoEnv.passkeyB64, "base64").toString("utf8"));
       this.demo = { account: this.demoEnv.account, passkey: await importSoftwarePasskey(exported) };
@@ -319,6 +341,39 @@ export class LiveService implements ApiService {
     } else {
       this.log("no demo payer passkey configured; one is created on first demo payment");
     }
+  }
+
+  studioAccounts(): DemoStudioAccounts {
+    return { contractor: this.studio.contractor.publicKey(), taxVault: this.studio.taxVault.publicKey(), studioOps: this.studio.studioOps.publicKey() };
+  }
+
+  /** Opens the demo studio's accounts with their USDC and EURC trustlines, once, in one transaction. */
+  private ensureStudio(): Promise<void> {
+    if (!this.studioReady) {
+      const ready = (async () => {
+        const missing: Keypair[] = [];
+        for (const kp of Object.values(this.studio)) if (!(await this.accountExists(kp.publicKey()))) missing.push(kp);
+        if (missing.length === 0) return;
+        const hash = await this.submitClassic(
+          this.sponsor,
+          (b) => {
+            for (const kp of missing) {
+              const source = kp.publicKey();
+              b.addOperation(Operation.createAccount({ destination: source, startingBalance: STUDIO_ACCOUNT_XLM }));
+              for (const code of ["USDC", "EURC"]) b.addOperation(Operation.changeTrust({ source, asset: classicAsset(code) }));
+            }
+            return b;
+          },
+          missing,
+        );
+        this.log(`demo studio accounts opened (${hash})`);
+      })();
+      this.studioReady = ready;
+      ready.catch(() => {
+        if (this.studioReady === ready) this.studioReady = null;
+      });
+    }
+    return this.studioReady;
   }
 
   private async accountExists(pub: string): Promise<boolean> {
@@ -455,14 +510,15 @@ export class LiveService implements ApiService {
     return StrKey.isValidEd25519PublicKey(address) || this.isPasskeyAccount(address);
   }
 
-  private payTokenFor(pay: "XLM" | "USDC"): string {
-    return pay === "XLM" ? this.d.references.nativeXlmSac : this.d.references.usdcSac;
+  private payTokenFor(pay: PaySymbol): string {
+    return { XLM: this.d.references.nativeXlmSac, USDC: this.d.references.usdcSac, EURC: this.d.references.eurcSac ?? TESTNET.eurcSac }[pay];
   }
 
   /**
    * Makes sure `holder` can cover `amount` of the invoice's settlement
    * asset. XLM comes from the sponsor; USDC is bought by the sponsor on the
-   * Testnet SDEX (up to 25 USDC per funding) and sent with a SAC transfer.
+   * Testnet SDEX (up to 25 USDC per funding) and sent with a SAC transfer;
+   * EURC comes from the sponsor's stock (up to 10 EURC per funding).
    */
   /** One top-up at a time per holder and token: a second caller waits, then sees the new balance. */
   private async ensureSettlementFunds(holder: string, inv: InvoiceView, amount: bigint): Promise<string | null> {
@@ -484,8 +540,9 @@ export class LiveService implements ApiService {
       const stock = holder === this.demo?.account || holder === this.external.publicKey() ? DEMO_PAYER_USDC_STOCK_STROOPS : 0n;
       return this.sendDemoUsdc(holder, need + stock > DEMO_USDC_CAP_STROOPS ? need : need + stock);
     }
+    if (inv.pay_symbol === "EURC" && inv.pay_token === this.payTokenFor("EURC")) return this.sendDemoEurc(holder, amount - bal);
     if (inv.pay_symbol !== "XLM") {
-      throw new HttpError(409, `payer holds ${bal} ${inv.pay_symbol} stroops but needs ${amount}; the Testnet demo can only top up XLM and USDC`, "InsufficientFunds");
+      throw new HttpError(409, `payer holds ${bal} ${inv.pay_symbol} stroops but needs ${amount}; the Testnet demo can only top up XLM, USDC and EURC`, "InsufficientFunds");
     }
     const need = amount - bal + toE7("5");
     return this.topUp(holder, need);
@@ -495,21 +552,19 @@ export class LiveService implements ApiService {
     return new Horizon.Server(this.d.horizonUrl);
   }
 
-  /** An account's classic USDC trustline balance in stroops, or null without a trustline. */
-  private async usdcLine(account: string): Promise<bigint | null> {
+  /** An account's classic USDC or EURC trustline balance in stroops, or null without a trustline. */
+  private async creditLine(account: string, code: string): Promise<bigint | null> {
     const acct = await this.horizon().loadAccount(account);
-    const line = acct.balances.find(
-      (b) => "asset_code" in b && b.asset_code === "USDC" && "asset_issuer" in b && b.asset_issuer === TESTNET_USDC_ISSUER,
-    );
+    const line = acct.balances.find((b) => "asset_code" in b && b.asset_code === code && "asset_issuer" in b && b.asset_issuer === testnetIssuerOf(code));
     return line ? amountToStroops(line.balance) : null;
   }
 
   /** Signs and submits a classic transaction of `source`, in line with that account's other transactions. */
-  private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder): Promise<string> {
+  private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder, coSigners: Keypair[] = []): Promise<string> {
     return (source === this.sponsor ? this.sponsorLock : this.lock).run(async () => {
       const acct = await this.horizon().loadAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
-      tx.sign(source);
+      tx.sign(source, ...coSigners);
       const res = await this.horizon().submitTransaction(tx);
       return res.hash;
     });
@@ -524,7 +579,7 @@ export class LiveService implements ApiService {
    */
   private async sendDemoUsdc(holder: string, need: bigint): Promise<string> {
     const usdc = new Asset("USDC", TESTNET_USDC_ISSUER);
-    let held = await this.usdcLine(this.sponsor.publicKey());
+    let held = await this.creditLine(this.sponsor.publicKey(), "USDC");
     // Validates the 25 USDC cap before any transaction is sent.
     planUsdcPurchase(need, held ?? 0n);
     if (held === null) {
@@ -567,6 +622,58 @@ export class LiveService implements ApiService {
     const r = await this.sponsorLock.run(() => this.chain.transfer(this.d.references.usdcSac, this.sponsor, holder, need));
     this.log(`sent ${stroopsToAmount(need)} Testnet USDC to ${holder} (${r.hash})`);
     return r.hash;
+  }
+
+  /**
+   * Testnet EURC for a payer, from the sponsor's stock. When the stock is too
+   * low, what the demo studio has earned in EURC goes back to it first.
+   */
+  private async sendDemoEurc(holder: string, need: bigint): Promise<string> {
+    if (need > DEMO_EURC_CAP_STROOPS) {
+      throw new HttpError(409, `the demo pays at most ${stroopsToAmount(DEMO_EURC_CAP_STROOPS)} EURC for a visitor; use a smaller invoice or a wallet with Testnet EURC`, "EurcDemoCapExceeded");
+    }
+    const stock = async (): Promise<bigint> => (await this.creditLine(this.sponsor.publicKey(), "EURC")) ?? 0n;
+    if ((await stock()) < need) {
+      await this.returnStudioEurc();
+      if ((await stock()) < need) {
+        throw new HttpError(
+          409,
+          "the demo has no test EURC left right now. Pay from a Stellar wallet that holds some (https://faucet.circle.com gives 20 Testnet EURC), or use an invoice in USDC",
+          "TestEurcOut",
+        );
+      }
+    }
+    const r = await this.sponsorLock.run(() => this.chain.transfer(this.payTokenFor("EURC"), this.sponsor, holder, need));
+    this.log(`sent ${stroopsToAmount(need)} Testnet EURC to ${holder} (${r.hash})`);
+    return r.hash;
+  }
+
+  /** What {@link sendDemoEurc} can still pay out: the sponsor's EURC and what the demo studio would return to it. */
+  private async demoEurcStock(): Promise<bigint> {
+    const accounts = [this.sponsor, ...Object.values(this.studio)];
+    const held = await Promise.all(accounts.map((kp) => this.creditLine(kp.publicKey(), "EURC").catch(() => null)));
+    return held[0] === null ? 0n : held.reduce<bigint>((sum, b) => sum + (b ?? 0n), 0n);
+  }
+
+  private async returnStudioEurc(): Promise<void> {
+    if ((await this.creditLine(this.sponsor.publicKey(), "EURC")) === null) return;
+    const held: { kp: Keypair; amount: bigint }[] = [];
+    for (const kp of Object.values(this.studio)) {
+      const amount = await this.creditLine(kp.publicKey(), "EURC").catch(() => null);
+      if (amount) held.push({ kp, amount });
+    }
+    if (held.length === 0) return;
+    const hash = await this.submitClassic(
+      this.sponsor,
+      (b) => {
+        for (const { kp, amount } of held) {
+          b.addOperation(Operation.payment({ source: kp.publicKey(), destination: this.sponsor.publicKey(), asset: classicAsset("EURC"), amount: stroopsToAmount(amount) }));
+        }
+        return b;
+      },
+      held.map((h) => h.kp),
+    );
+    this.log(`demo studio returned its Testnet EURC to the sponsor (${hash})`);
   }
 
   private purgePending(): void {
@@ -614,6 +721,7 @@ export class LiveService implements ApiService {
         chainlinkProxy: this.d.references.chainlinkProxy,
         nativeXlmSac: this.d.references.nativeXlmSac,
         usdcSac: this.d.references.usdcSac,
+        eurcSac: this.payTokenFor("EURC"),
         cctpTokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
         cctpMessageTransmitter: CCTP_STELLAR_TESTNET.messageTransmitter,
         cctpForwarder: CCTP_STELLAR_TESTNET.cctpForwarder,
@@ -648,12 +756,13 @@ export class LiveService implements ApiService {
     const invoices = (await Promise.all(ids.map((id) => this.readInvoice(id).catch(() => null)))).filter(
       (x): x is InvoiceView => x !== null,
     );
-    const [sponsorBal, demoBal] = await Promise.all([
+    const [sponsorBal, demoBal, demoEurc] = await Promise.all([
       fetch(`${this.d.horizonUrl}/accounts/${this.sponsor.publicKey()}`)
         .then(async (r) => (r.ok ? ((await r.json()) as { balances: { asset_type: string; balance: string }[] }) : null))
         .then((j) => j?.balances.find((b) => b.asset_type === "native")?.balance ?? null)
         .catch(() => null),
       this.demo ? this.xlmBalance(this.demo.account).then(String).catch(() => null) : Promise.resolve(null),
+      this.demoEurcStock(),
     ]);
     const { deployedAt, deployer, contracts, references, accounts, proofs, setupTransactions, config, passkeyPreview, rpIdPinning, ttl } = this.d;
     const { roleSeparation, usdcShowcase, guardianRecovery, unallocatedRefund, requote, anchor, cctp } = this.d;
@@ -668,9 +777,11 @@ export class LiveService implements ApiService {
         xlmBalance: sponsorBal,
         active: sponsorBal !== null && Number(sponsorBal) > MIN_SPONSOR_XLM,
       },
+      demoEurcStroops: demoEurc.toString(),
       roles: this.roles(),
       demoPayer: { account: this.demo?.account ?? null, xlmBalanceStroops: demoBal },
       externalWallet: { account: this.external.publicKey() },
+      demoStudio: this.studioAccounts(),
       apiCreator: this.channel.publicKey(),
       deployment: {
         deployedAt,
@@ -697,7 +808,9 @@ export class LiveService implements ApiService {
     };
   }
 
-  async quote(currency: "EUR" | "USD", amount: string, pay: "XLM" | "USDC") {
+  async quote(currency: "EUR" | "USD", amount: string, pay: PaySymbol) {
+    const problem = payProblem(currency, pay);
+    if (problem) throw new HttpError(400, problem, "UnsupportedPair");
     const r = await this.chain.read<FxQuoteJson>(this.d.contracts.fxGuard.contractId, "quote_settlement", [
       scv.symbol(CURRENCY_SYMBOL[currency]),
       scv.i128(toE7(amount)),
@@ -736,6 +849,7 @@ export class LiveService implements ApiService {
             disputed: Boolean(r.disputed),
             disputed_at: String(r.disputed_at ?? "0"),
             dispute_timeout_at: String(r.dispute_timeout_at ?? "0"),
+            file_hash: r.file_hash ?? null,
           }))
         : null;
     } catch (e) {
@@ -962,48 +1076,45 @@ export class LiveService implements ApiService {
     };
   }
 
-  /**
-   * Default split when the caller sends none: 80% contractor passkey
-   * account, 15% tax vault, 5% studio ops. USDC invoices use the
-   * USDC-capable vaults (classic accounts need a USDC trustline to receive
-   * a USDC SAC transfer; the contractor `C...` account needs none).
-   */
-  defaultSplits(pay: "XLM" | "USDC"): { recipient: string; bps: number }[] {
-    const a = this.d.accounts;
-    const usdc = pay === "USDC";
+  /** Default split when the caller sends none, to the demo studio: 80% contractor, 15% tax vault, 5% studio ops. */
+  defaultSplits(): { recipient: string; bps: number }[] {
+    const a = this.studioAccounts();
     return [
-      { recipient: a.contractorPasskeyAccount, bps: 8000 },
-      { recipient: (usdc && a.usdcTaxVault) || a.taxVault, bps: 1500 },
-      { recipient: (usdc && a.usdcStudioOps) || a.studioOps, bps: 500 },
+      { recipient: a.contractor, bps: 8000 },
+      { recipient: a.taxVault, bps: 1500 },
+      { recipient: a.studioOps, bps: 500 },
     ];
   }
 
   /**
-   * True when `recipient` can receive a USDC SAC transfer: any `C...`
-   * contract, or a `G...` account holding a Circle Testnet USDC trustline.
+   * True when `recipient` can receive USDC or EURC: any `C...` contract, or a
+   * `G...` account holding a trustline to Circle's Testnet asset.
    */
-  async canReceiveUsdc(recipient: string): Promise<boolean> {
+  async canReceive(recipient: string, code: string): Promise<boolean> {
     if (StrKey.isValidContract(recipient)) return true;
     const res = await fetch(`${this.d.horizonUrl}/accounts/${recipient}`);
     if (!res.ok) return false;
     const j = (await res.json()) as { balances?: { asset_code?: string; asset_issuer?: string }[] };
-    return (j.balances ?? []).some((b) => b.asset_code === "USDC" && b.asset_issuer === TESTNET_USDC_ISSUER);
+    return (j.balances ?? []).some((b) => b.asset_code === code && b.asset_issuer === testnetIssuerOf(code));
   }
 
   /** Validated `create_invoice` arguments with `creator` as the invoice's on-chain creator. */
   private async invoiceArgs(creator: string, input: CreateInvoiceInput): Promise<xdr.ScVal[]> {
     const msErr = validateBps(input.milestones.map((m) => m.bps));
     if (msErr) throw new HttpError(400, `milestones: ${msErr}`);
-    const splits = input.splits ?? this.defaultSplits(input.pay);
+    const problem = payProblem(input.currency, input.pay);
+    if (problem) throw new HttpError(400, problem, "UnsupportedPair");
+    if (!input.splits) await this.ensureStudio();
+    const splits = input.splits ?? this.defaultSplits();
     const spErr = validateBps(splits.map((s) => s.bps));
     if (spErr) throw new HttpError(400, `splits: ${spErr}`);
     if (new Set(splits.map((s) => s.recipient)).size !== splits.length) throw new HttpError(400, "splits: duplicate recipient");
-    if (input.pay === "USDC") {
+    if (input.pay !== "XLM") {
       // A release pays every recipient in one atomic call, so one recipient
       // without a trustline would block every milestone of the invoice.
       for (const s of splits) {
-        if (!(await this.canReceiveUsdc(s.recipient))) {
-          throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet USDC trustline, so a USDC release could not pay it; use a C... account or a G... account with a USDC trustline`, "RecipientNoUsdcTrustline");
+        if (!(await this.canReceive(s.recipient, input.pay))) {
+          throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet ${input.pay} trustline, so a ${input.pay} release could not pay it; use a C... account or a G... account with a ${input.pay} trustline`, "RecipientNoTrustline");
         }
       }
     }
@@ -1273,7 +1384,8 @@ export class LiveService implements ApiService {
    * `deliver` is `mark_milestone_delivered` by the lead contractor (first
    * split recipient), `dispute` is `dispute_milestone` by the payer.
    */
-  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo> {
+  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string): Promise<PrepareInfo> {
+    if (action === "deliver" && !fileHash) throw new HttpError(400, "a delivery needs the SHA-256 of the delivered file", "MissingDeliveryHash");
     const inv = await this.readInvoice(id);
     if (inv.status !== "Funded" && inv.status !== "PartiallyReleased") {
       throw new HttpError(409, `invoice ${id} is ${inv.status}; only funded invoices have milestones under review`, "InvalidInvoiceState");
@@ -1286,7 +1398,51 @@ export class LiveService implements ApiService {
       throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone"} with its own wallet`, "Unauthorized");
     }
     const method = action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone";
-    return this.prepare(action, id, signer, method, [scv.u64(id), scv.u32(milestoneIndex)]);
+    const args = [scv.u64(id), scv.u32(milestoneIndex)];
+    if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)));
+    return this.prepare(action, id, signer, method, args);
+  }
+
+  /** 409 unless the demo studio is the lead contractor of the invoice, so its keys may act on it. */
+  private requireDemoStudio(inv: InvoiceView): void {
+    if (inv.splits[0]?.recipient !== this.studio.contractor.publicKey()) {
+      throw new HttpError(409, `invoice ${inv.id} does not pay the demo studio; its own contractor and arbiter sign for it`, "NotDemoStudio");
+    }
+  }
+
+  async studioDeliver(id: number, fileHash: (milestoneIndex: number) => string) {
+    return this.studioLock.run(async () => {
+      const [inv, reviews] = await Promise.all([this.readInvoice(id), this.readReview(id)]);
+      this.requireDemoStudio(inv);
+      const milestoneIndex = inv.released.findIndex((r) => !r);
+      const open = inv.status === "Funded" || inv.status === "PartiallyReleased";
+      if (!open || milestoneIndex < 0 || reviews?.some((r) => !r.released && r.delivered_at !== "0")) return null;
+      const r = await this.chain.invoke({
+        source: this.studio.contractor,
+        feeBump: this.sponsor,
+        contractId: this.escrowId(),
+        method: "mark_milestone_delivered",
+        args: [scv.u64(id), scv.u32(milestoneIndex), scv.bytes(hexToBytes(fileHash(milestoneIndex)))],
+      });
+      this.stateCache = null;
+      return { milestoneIndex, txHash: r.hash, tx: txInfo(r) };
+    });
+  }
+
+  async studioArbitrate(id: number, milestoneIndex: number, payStudio: boolean): Promise<{ txHash: string; tx: TxInfo }> {
+    this.requireDemoStudio(await this.readInvoice(id));
+    await this.requireManagedArbiter("decide a dispute", "resolve_dispute");
+    const args = [scv.u64(id), scv.u32(milestoneIndex), scv.bool(payStudio)];
+    try {
+      await this.chain.read(this.escrowId(), "resolve_dispute", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(422, `resolve_dispute rejected in simulation: ${name}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "resolve_dispute", args, { [this.arbiter.publicKey()]: this.arbiter });
+    if (payStudio) this.noteTx(id, "release", r.hash, milestoneIndex);
+    this.stateCache = null;
+    return { txHash: r.hash, tx: txInfo(r) };
   }
 
   /**
@@ -1446,10 +1602,10 @@ export class LiveService implements ApiService {
       const held = await this.xlmBalance(payer);
       const needXlm = (inv.pay_symbol === "XLM" ? amount : 0n) + toE7("5");
       if (held < needXlm) await this.topUp(payer, needXlm + toE7("5") - held);
-      if (inv.pay_symbol === "USDC") {
-        if ((await this.usdcLine(payer)) === null) {
-          const hash = await this.submitClassic(ext, (b) => b.addOperation(Operation.changeTrust({ asset: new Asset("USDC", TESTNET_USDC_ISSUER) })));
-          this.log(`external wallet opened a Testnet USDC trustline (${hash})`);
+      if (inv.pay_symbol !== "XLM") {
+        if ((await this.creditLine(payer, inv.pay_symbol)) === null) {
+          const hash = await this.submitClassic(ext, (b) => b.addOperation(Operation.changeTrust({ asset: classicAsset(inv.pay_symbol) })));
+          this.log(`external wallet opened a Testnet ${inv.pay_symbol} trustline (${hash})`);
         }
         await this.ensureSettlementFunds(payer, inv, amount);
       }
@@ -1481,7 +1637,20 @@ export class LiveService implements ApiService {
       fundedStroops: after.funded_amount,
       fundingMethod: after.funding_method,
       lockedRate: after.locked_fx_rate_e7,
+      returned: await this.returnExcess(id, payer, BigInt(box.balanceStroops) + BigInt(transfer?.amountStroops ?? 0) - BigInt(after.funded_amount)),
     };
+  }
+
+  /** Sends back what a payer paid too much. Without a trustline for it the money stays in the box and can be returned later. */
+  private async returnExcess(id: number, payer: string, excess: bigint): Promise<FundFromBoxResult["returned"]> {
+    if (excess < MIN_EXCESS_STROOPS) return null;
+    try {
+      const r = await this.refundBox(id, payer);
+      return { txHash: r.txHash, amountStroops: r.refundedStroops };
+    } catch (e) {
+      console.warn(`[api] the excess payment of invoice #${id} could not be returned yet: ${errorMessage(e)}`);
+      return null;
+    }
   }
 
   /**

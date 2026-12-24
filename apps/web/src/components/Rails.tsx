@@ -12,7 +12,7 @@ import {
   SEP24_FINAL_STATUSES,
   type Sep24Transaction,
 } from "@paidmark/sdk/browser";
-import { api, openClientInvoice, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView } from "../api";
+import { api, demoPaysEurc, openClientInvoice, type AnchorInfo, type AppState, type CctpAttestation, type CctpConfig, type InvoiceView, type PayAsset } from "../api";
 import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
 import { CrossChainPay } from "./CrossChainPay";
@@ -39,21 +39,21 @@ const DEFAULT_SPLIT_BPS = [8_000, 1_500, 500];
  */
 export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: AppState | null; wallet: WalletRecord | null; onOpenEscrow: (id: number) => void }) {
   const { mode } = useMode();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<PayAsset | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inv = showcaseInvoice(state);
   const rate = state ? Number(state.fx.eur_usd_e7) / Number(state.fx.usdc_usd_e7) : NaN;
   const bps = inv?.splits.map((s) => Number(s.bps)) ?? DEFAULT_SPLIT_BPS;
 
-  const pay = async () => {
-    setBusy(true);
+  const pay = async (asset: PayAsset) => {
+    setBusy(asset);
     setError(null);
     try {
-      const id = await openClientInvoice(wallet?.meta.accountAddress ?? null);
+      const id = await openClientInvoice(wallet?.meta.accountAddress ?? null, asset);
       window.location.assign(withMode(`/?invoice=${id}`, mode));
     } catch (e) {
       setError(errText(e));
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -67,9 +67,20 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
       <p className="num mt-2 h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
         {Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
       </p>
-      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay()} busy={busy} testId="hero-pay">
-        {busy ? "Writing the invoice to Stellar..." : "Pay it as your client"}
+      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay("USDC")} busy={busy === "USDC"} disabled={busy !== null} testId="hero-pay">
+        {busy === "USDC" ? "Writing the invoice to Stellar..." : "Pay it as your client"}
       </Button>
+      {demoPaysEurc(state) && (
+        <button
+          type="button"
+          onClick={() => void pay("EURC")}
+          disabled={busy !== null}
+          className="mt-2.5 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline"
+          data-testid="hero-pay-eurc"
+        >
+          {busy === "EURC" ? "Writing the invoice to Stellar..." : "or pay 2.00 EURC, without an exchange rate"}
+        </button>
+      )}
       <p className="mt-2 text-center text-[13px] text-ink-faint">Test money. No app, no wallet, no sign-up.</p>
       <ErrorNote error={error} />
       <div className="mt-5 border-t border-line pt-4" data-testid="banner-split">
@@ -118,11 +129,23 @@ export function EmbedSnippet({ invoiceId }: { invoiceId: number }) {
 }
 
 /**
- * SDF Test Anchor rail: SEP-45 sign-in with the passkey account in this
+ * SDF Test Anchor rail, on its own or for one invoice ("I only have euros"): SEP-45 sign-in with the passkey account in this
  * browser, then a SEP-24 interactive USDC deposit or withdrawal.
  */
-export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
+export function AnchorCard({
+  wallet,
+  payStroops,
+  onArrived,
+  onOpenAccount,
+}: {
+  wallet: WalletRecord | null;
+  /** On an invoice's checkout: the USDC to buy for it. */
+  payStroops?: string;
+  onArrived?: () => void;
+  onOpenAccount?: () => void;
+}) {
   const { mode } = useMode();
+  const paying = payStroops !== undefined;
   const [info, setInfo] = useState<AnchorInfo | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -156,7 +179,7 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
     setBusy(kind);
     setError(null);
     try {
-      const r = await api.anchorInteractive({ kind, token, account });
+      const r = await api.anchorInteractive({ kind, token, account, amount: buy ?? undefined });
       if (!r.url || !r.id) throw new Error(`anchor answered HTTP ${r.status}: ${r.anchorError ?? "no URL"}`);
       setLink({ kind, url: r.url, id: r.id });
     } catch (e) {
@@ -166,13 +189,18 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
     }
   };
   const limits = info?.sep24?.deposit;
+  // Whole cents, rounded up, and never below what the anchor sells.
+  const buy = paying ? Math.max(Number(limits?.min_amount ?? 1), Math.ceil(Number(payStroops) / 1e5) / 100).toFixed(2) : null;
+  const tooMuch = buy !== null && Number(buy) > Number(limits?.max_amount ?? 10);
   const claims = token ? decodeJwtClaims(token) : null;
   return (
     <Card>
       <CardHeader
-        title="Fund / Cash Out USDC (SDF Test Anchor SEP-45/24)"
+        title={paying ? "I only have euros in my bank" : "Fund / Cash Out USDC (SDF Test Anchor SEP-45/24)"}
         subtitle={
-          mode === "plain"
+          paying
+            ? "A licensed exchange on Stellar (an anchor) takes your bank transfer and sends USDC to your account; then one tap pays the invoice. On Testnet, Stellar's own Test Anchor plays that part with test money."
+            : mode === "plain"
             ? "Move test dollars in and out through Stellar's reference anchor. You sign in with the same FaceID passkey."
             : "SEP-45 web auth for the C... passkey account (web_auth_verify runs its __check_auth), then SEP-24 interactive USDC deposit and withdraw on testanchor.stellar.org."
         }
@@ -185,7 +213,15 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
           </p>
         )}
         {!account ? (
-          <p className="text-ink-faint">Create a passkey account above first; the anchor signs it in by its C... address.</p>
+          onOpenAccount ? (
+            <Button variant="secondary" onClick={onOpenAccount} testId="anchor-open-account">
+              First open my account on this device
+            </Button>
+          ) : (
+            <p className="text-ink-faint">Create a passkey account first; the anchor signs it in by its C... address.</p>
+          )
+        ) : tooMuch ? (
+          <p className="text-ink-soft">The Test Anchor sells at most {limits?.max_amount} USDC at a time, less than this invoice needs.</p>
         ) : !token ? (
           <Button onClick={() => void signIn()} busy={busy === "auth"} testId="anchor-signin">
             Sign in to the Test Anchor with my Passkey (SEP-45)
@@ -197,11 +233,13 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
             </p>
             <div className="flex flex-wrap gap-2">
               <Button variant="forest" onClick={() => void start("deposit")} busy={busy === "deposit"} testId="anchor-deposit">
-                Deposit USDC
+                {buy ? `Buy ${buy} USDC by bank transfer` : "Deposit USDC"}
               </Button>
-              <Button variant="secondary" onClick={() => void start("withdraw")} busy={busy === "withdraw"} testId="anchor-withdraw">
-                Cash out USDC
-              </Button>
+              {!paying && (
+                <Button variant="secondary" onClick={() => void start("withdraw")} busy={busy === "withdraw"} testId="anchor-withdraw">
+                  Cash out USDC
+                </Button>
+              )}
             </div>
           </>
         )}
@@ -212,7 +250,7 @@ export function AnchorCard({ wallet }: { wallet: WalletRecord | null }) {
             </a>
           </p>
         )}
-        {link && token && wallet && <AnchorTransfer key={link.id} id={link.id} kind={link.kind} token={token} wallet={wallet} />}
+        {link && token && wallet && <AnchorTransfer key={link.id} id={link.id} kind={link.kind} token={token} wallet={wallet} onArrived={onArrived} />}
         <ErrorNote error={error} />
       </div>
     </Card>
@@ -230,7 +268,7 @@ const ANCHOR_STATUS: Record<string, string> = {
 };
 
 /** Follows one SEP-24 transfer to its end; a withdrawal's USDC leaves with one passkey tap. */
-function AnchorTransfer({ id, kind, token, wallet }: { id: string; kind: "deposit" | "withdraw"; token: string; wallet: WalletRecord }) {
+function AnchorTransfer({ id, kind, token, wallet, onArrived }: { id: string; kind: "deposit" | "withdraw"; token: string; wallet: WalletRecord; onArrived?: () => void }) {
   const [tx, setTx] = useState<Sep24Transaction | null>(null);
   const [sent, setSent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -248,6 +286,11 @@ function AnchorTransfer({ id, kind, token, wallet }: { id: string; kind: "deposi
       clearInterval(t);
     };
   }, [token, id, final]);
+
+  const arrived = kind === "deposit" && tx?.status === "completed";
+  useEffect(() => {
+    if (arrived) onArrived?.();
+  }, [arrived, onArrived]);
 
   const send = async () => {
     setBusy(true);
@@ -294,7 +337,7 @@ function AnchorTransfer({ id, kind, token, wallet }: { id: string; kind: "deposi
  * testnet, then Circle's attestation lets the CctpForwarder mint it on
  * Stellar to the `C...` account; one passkey tap then pays the invoice.
  */
-export function CctpPanel({ account, dueStroops, onArrived }: { account: string | null; dueStroops?: string; onArrived?: () => void }) {
+export function CctpPanel({ account, dueStroops, onArrived, onOpenAccount }: { account: string | null; dueStroops?: string; onArrived?: () => void; onOpenAccount?: () => void }) {
   const { mode } = useMode();
   const [cfg, setCfg] = useState<CctpConfig | null>(null);
   const [domain, setDomain] = useState(6);
@@ -348,7 +391,12 @@ export function CctpPanel({ account, dueStroops, onArrived }: { account: string 
       />
       <div className="space-y-3 p-5 text-[13px]" data-testid="cctp-panel">
         {account && <CrossChainPay account={account} dueStroops={dueStroops} config={cfg} onArrived={onArrived} />}
-        <details open={!account}>
+        {!account && onOpenAccount && (
+          <Button variant="secondary" onClick={onOpenAccount} testId="cctp-open-account">
+            First open my account on this device
+          </Button>
+        )}
+        <details open={!account && !onOpenAccount}>
           <summary className="cursor-pointer text-[12px] font-semibold text-ink-faint">Manual steps and burn parameters</summary>
           <div className="mt-3 space-y-3">
         <p className="text-ink-soft">

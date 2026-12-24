@@ -7,6 +7,7 @@ import { Button, ErrorNote, short } from "./ui";
 export const BE_THE_CLIENT_TITLE = "Try with your own Passkey (Be the Client)";
 export const OWN_INVOICE_LABEL: Record<PayAsset, string> = {
   USDC: "Create & Open 2 EUR -> USDC Invoice for My Passkey",
+  EURC: "2 EUR -> EURC, one to one",
   XLM: "Create & Open 2 EUR -> XLM Invoice for My Passkey",
 };
 
@@ -20,6 +21,7 @@ export function BeTheClient({
   wallet,
   onCreatePasskey,
   createPasskeyHref,
+  eurc = false,
   className = "",
 }: {
   wallet: WalletRecord | null;
@@ -27,6 +29,8 @@ export function BeTheClient({
   onCreatePasskey?: () => void;
   /** Outside the studio (client checkout): link to tab 1. */
   createPasskeyHref?: string;
+  /** Offer EURC as well: only while the demo has Testnet EURC to hand out. */
+  eurc?: boolean;
   className?: string;
 }) {
   const { mode } = useMode();
@@ -67,6 +71,11 @@ export function BeTheClient({
             <Button variant="cobalt" onClick={() => open("USDC")} busy={busy === "USDC"} disabled={busy !== null} testId="be-client-usdc">
               {OWN_INVOICE_LABEL.USDC}
             </Button>
+            {eurc && (
+              <Button variant="secondary" onClick={() => open("EURC")} busy={busy === "EURC"} disabled={busy !== null} testId="be-client-eurc">
+                {OWN_INVOICE_LABEL.EURC}
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => open("XLM")} busy={busy === "XLM"} disabled={busy !== null} testId="be-client-xlm">
               {OWN_INVOICE_LABEL.XLM}
             </Button>

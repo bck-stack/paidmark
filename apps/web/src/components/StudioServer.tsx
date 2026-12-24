@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Notifications, type NotifiedEvent } from "../api";
 import { useMode } from "../mode";
+import { sha256Hex } from "../fileHash";
 import { Badge, Button, ErrorNote, TxLink } from "./ui";
 
 const LABEL: Record<string, string> = {
@@ -28,12 +29,47 @@ export function tryNote(e: NotifiedEvent, now: number): string {
   return `${times}, ${answer}, next in ${inWords}`;
 }
 
+/** Compares the file the studio handed over with the SHA-256 it put on the ledger before the client paid it out. */
+function FileCheck({ url, hash }: { url: string; hash: string }) {
+  const [same, setSame] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetch(url)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(sha256Hex)
+      .then(
+        (h) => live && setSame(h === hash),
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  }, [url, hash]);
+  if (same === null) return null;
+  return (
+    <span className={`mt-0.5 block ${same ? "text-ink-soft" : "font-semibold text-brick"}`} title={hash} data-testid="file-check">
+      {same ? "The file the studio signed for" : "Not the file the studio signed for"}
+    </span>
+  );
+}
+
 /**
  * What the ledger holds next to what the studio's server has been told. On a
  * demo invoice the server has a switch: a payment made while it is off still
  * opens the files once it is back, because events are read from the ledger.
  */
-export function StudioServer({ invoiceId, milestones, refreshKey }: { invoiceId: number; milestones: { label: string }[]; refreshKey?: string }) {
+export function StudioServer({
+  invoiceId,
+  milestones,
+  refreshKey,
+  fileHashes = [],
+}: {
+  invoiceId: number;
+  milestones: { label: string }[];
+  refreshKey?: string;
+  /** SHA-256 per milestone from the escrow, null before a delivery. */
+  fileHashes?: (string | null | undefined)[];
+}) {
   const { mode } = useMode();
   const [info, setInfo] = useState<Notifications | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,6 +177,7 @@ export function StudioServer({ invoiceId, milestones, refreshKey }: { invoiceId:
               >
                 <img src={`/api/invoices/${invoiceId}/studio/files/${i}`} alt={`File of milestone ${i + 1}`} className="h-28 w-full rounded object-contain" />
                 <span className="mt-1 block truncate font-semibold text-forest">{m.label}: open file</span>
+                {fileHashes[i] && <FileCheck url={`/api/invoices/${invoiceId}/studio/files/${i}`} hash={fileHashes[i]} />}
               </a>
             ) : (
               <div key={i} className="min-w-0 rounded-lg border border-dashed border-line bg-paper p-2 text-[12px] text-ink-faint" data-testid={`studio-file-${i}`}>

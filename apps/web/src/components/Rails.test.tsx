@@ -43,6 +43,18 @@ describe("landing flow", () => {
     expect(onOpen).toHaveBeenCalledWith(1008);
   });
 
+  it("offers EURC only while the demo has enough test EURC to pay the invoice", () => {
+    const { rerender } = wrap(<LiveCheckoutBanner state={makeState()} wallet={null} onOpenEscrow={vi.fn()} />);
+    expect(screen.getByTestId("hero-pay-eurc").textContent).toContain("2.00 EURC");
+    rerender(
+      <ModeProvider>
+        <LiveCheckoutBanner state={{ ...makeState(), demoEurcStroops: "19999999" }} wallet={null} onOpenEscrow={vi.fn()} />
+      </ModeProvider>,
+    );
+    expect(screen.queryByTestId("hero-pay-eurc")).toBeNull();
+    expect(screen.getByTestId("hero-pay")).toBeTruthy();
+  });
+
   it("offers to pay before the live state has loaded, on an invoice any payer can settle", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ error: "relayer busy" }), { status: 503 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -111,6 +123,36 @@ describe("SDF Test Anchor card", () => {
     const token = calls.find((c) => c.path === "/api/anchor/sep45/token")!.body as Record<string, unknown>;
     expect(token).toMatchObject({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32) });
     expect(typeof token.signatureHex64).toBe("string");
+  });
+
+  it("on a checkout it buys the invoice's USDC, rounded up to a cent, and tells the page when it is there", async () => {
+    const onArrived = vi.fn();
+    const calls = mockFetch({
+      "GET /api/anchor/info": () => ({ domain: "testanchor.stellar.org", toml: {}, sep24: { assetCode: "USDC", deposit: { enabled: true, min_amount: 1, max_amount: 10 }, withdraw: null }, sep24Error: null }),
+      "POST /api/anchor/sep45/challenge": () => ({ account: MY_PASSKEY, authorizationEntries: "AAAA", validUntilLedger: 9, challengeHex32: "11".repeat(32), serverSignatureValid: true }),
+      "POST /api/anchor/sep45/token": () => ({ account: MY_PASSKEY, status: 200, accepted: true, token: "x.e30.y", anchorError: null }),
+      "POST /api/anchor/sep24/interactive": () => ({ kind: "deposit", status: 200, url: "https://testanchor.stellar.org/form", id: "9", anchorError: null }),
+      "POST /api/anchor/sep24/transaction": () => ({ id: "9", kind: "deposit", status: "completed", amount_in: "2.17", amount_out: "2.17" }),
+    });
+    wrap(<AnchorCard wallet={makeWallet()} payStroops="21612345" onArrived={onArrived} />);
+    fireEvent.click(await screen.findByTestId("anchor-signin"));
+    const buy = await screen.findByTestId("anchor-deposit");
+    expect(buy.textContent).toBe("Buy 2.17 USDC by bank transfer");
+    expect(screen.queryByTestId("anchor-withdraw")).toBeNull();
+    fireEvent.click(buy);
+    await waitFor(() => expect(onArrived).toHaveBeenCalled());
+    expect(calls.find((c) => c.path === "/api/anchor/sep24/interactive")!.body).toMatchObject({ kind: "deposit", amount: "2.17", account: MY_PASSKEY });
+  });
+
+  it("without an account it offers to open one, and an invoice above the anchor's limit gets no button", async () => {
+    mockFetch({ "GET /api/anchor/info": () => ({ domain: "testanchor.stellar.org", toml: {}, sep24: { assetCode: "USDC", deposit: { enabled: true, min_amount: 1, max_amount: 10 }, withdraw: null }, sep24Error: null }) });
+    const open = vi.fn();
+    const { rerender } = render(<AnchorCard wallet={null} payStroops="21612345" onOpenAccount={open} />);
+    fireEvent.click(await screen.findByTestId("anchor-open-account"));
+    expect(open).toHaveBeenCalledOnce();
+    rerender(<AnchorCard wallet={makeWallet()} payStroops="210000000" />);
+    await waitFor(() => expect(screen.getByTestId("anchor-card").textContent).toContain("at most 10 USDC"));
+    expect(screen.queryByTestId("anchor-signin")).toBeNull();
   });
 
   it("sends the USDC the anchor waits for with one passkey tap and follows it to the end", async () => {

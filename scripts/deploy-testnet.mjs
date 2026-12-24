@@ -6,8 +6,11 @@
  * through `delegate_auth`, fee-bumped), Proof #17 (`refund_unallocated_deposit`
  * of an underpaid direct W... transfer, single-use tx_ref), Proof #18
  * (`requote_invoice`) and Proofs #19 and #20 (a plain transfer to a deposit
- * box locked by an unrelated account, and a late one returned to its payer). Proofs 12 and 13 (live USDC settlement) are added
- * afterwards by scripts/prove-usdc-invoice.mjs.
+ * box locked by an unrelated account, and a late one returned to its payer) and
+ * Proof #21 (a delivery with the file's SHA-256, disputed by the client and
+ * refunded in full by the arbiter). Added afterwards: 12 and 13 (USDC) by
+ * scripts/prove-usdc-invoice.mjs, 15 by prove-passkey-seller.mjs, 16 by
+ * create-usdc-showcase.mjs, 22 and 23 (EURC) by prove-eurc-invoice.mjs.
  *
  * Three separate demo keys (role separation):
  * - PAIDMARK_SPONSOR_SECRET: fee source of every FeeBumpTransaction (and the
@@ -33,6 +36,7 @@
  * gitignored .env file so the API can operate the demo.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -338,6 +342,15 @@ async function main() {
       args: [scv.symbol("USDC"), scv.address(TESTNET.usdcSac)],
     }),
   );
+  setup(
+    "Register Testnet EURC SAC as escrow settlement token",
+    await chain.invoke({
+      source: deployer,
+      contractId: escrow.contractId,
+      method: "set_pay_token",
+      args: [scv.symbol("EURC"), scv.address(TESTNET.eurcSac)],
+    }),
+  );
 
   /* -------- Tx 1: live Reflector quote -------- */
   const amountE7 = toE7(INVOICE_EUR);
@@ -431,8 +444,8 @@ async function main() {
 
   // Settlement funds for the demo payer smart account (it still pays 0 fees).
   setup(
-    "Fund demo payer passkey account with 700 Testnet XLM (settlement funds, not fees)",
-    await chain.transfer(TESTNET.nativeSac, deployer, payerAccount, toE7("700")),
+    "Fund demo payer passkey account with 1,000 Testnet XLM (settlement funds, not fees)",
+    await chain.transfer(TESTNET.nativeSac, deployer, payerAccount, toE7("1000")),
   );
 
   const payerSigner = { kind: "passkey", sign: (payload) => signWithSoftwarePasskey(payerKey, payload) };
@@ -828,6 +841,40 @@ async function main() {
     refundedStroops: late.toString(),
   });
 
+  /* -------- Tx 21: delivery, dispute, refund -------- */
+  // The contractor signs for the file it delivers, the client objects within
+  // the review window, and the arbiter agrees: the refund leaves in the same
+  // transaction, without waiting for the invoice to expire.
+  const c7 = await createInvoice("Disputed delivery (refund proof)", null);
+  const id7 = Number(c7.returnValue);
+  setup(`paidmark-escrow.create_invoice #${id7}`, c7, { invoiceId: id7 });
+  const d7 = await depositWithPasskey(id7);
+  setup(`paidmark-escrow.deposit_for_invoice #${id7}`, d7.r, { invoiceId: id7, amountStroops: d7.amount.toString() });
+  const fileHash = createHash("sha256").update("Paidmark demo delivery").digest("hex");
+  const step7 = (method, args, signers) => chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method, args, signers });
+  const contractorSigner = { kind: "passkey", sign: (payload) => signWithSoftwarePasskey(contractorKey, payload) };
+  const delivered7 = await step7("mark_milestone_delivered", [scv.u64(id7), scv.u32(0), scv.bytes(hexToBytes(fileHash))], { [contractorAccount]: contractorSigner });
+  const review7 = (await chain.read(escrow.contractId, "get_milestone_review", [scv.u64(id7)])).value[0];
+  if (review7.file_hash !== fileHash) throw new Error(`the review names file ${review7.file_hash}, expected ${fileHash}`);
+  const disputed7 = await step7("dispute_milestone", [scv.u64(id7), scv.u32(0)], { [payerAccount]: payerSigner });
+  const payer7 = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
+  const resolved7 = await step7("resolve_dispute", [scv.u64(id7), scv.u32(0), scv.bool(false)], { [arbiter.publicKey()]: arbiter });
+  const back7 = (await chain.tokenBalance(TESTNET.nativeSac, payerAccount)) - payer7;
+  const inv7 = (await chain.read(escrow.contractId, "get_invoice", [scv.u64(id7)])).value;
+  if (back7 !== d7.amount || inv7.status !== "Refunded") throw new Error(`the client got ${back7} of ${d7.amount} back, invoice is ${inv7.status}`);
+  record(21, `paidmark-escrow.resolve_dispute #${id7}: the contractor delivered a file by its SHA-256, the client disputed it with its passkey, and the arbiter's decision returned all ${fromE7(back7, 7)} XLM to the client in one transaction`, resolved7, {
+    contract: "paidmark-escrow",
+    invoiceId: id7,
+    arbiter: arbiter.publicKey(),
+    fileHash,
+    refundedStroops: back7.toString(),
+    relatedTxs: [
+      { label: "deposit_for_invoice", txHash: d7.r.hash },
+      { label: "mark_milestone_delivered", txHash: delivered7.hash },
+      { label: "dispute_milestone", txHash: disputed7.hash },
+    ],
+  });
+
   /* -------- live CCTP reachability (read-only) -------- */
   const cctpLive = {};
   for (const [k, id, m] of [
@@ -871,6 +918,7 @@ async function main() {
       chainlinkProxy: CHAINLINK_PROXY,
       nativeXlmSac: TESTNET.nativeSac,
       usdcSac: TESTNET.usdcSac,
+      eurcSac: TESTNET.eurcSac,
       cctp: CCTP,
       testAnchor: TEST_ANCHOR,
     },
@@ -902,6 +950,7 @@ async function main() {
       { invoiceId: id4, reference: "Underpaid direct transfer (refund proof)", muxedAddress: w4, expectedStatus: "Draft" },
       { invoiceId: id5, reference: "Long-lived retainer (requote proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id5), expectedStatus: "Draft" },
       { invoiceId: id6, reference: "Any-wallet payment (deposit box proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id6), expectedStatus: "Funded" },
+      { invoiceId: id7, reference: "Disputed delivery (refund proof)", muxedAddress: deriveInvoiceAddress(escrow.contractId, id7), expectedStatus: "Refunded" },
     ],
     roleSeparation: {
       roleSeparation: true,

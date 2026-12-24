@@ -19,7 +19,7 @@
  * full button spec is still returned in the webhook JSON.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { PaidmarkContractError, errorMessage, explorerTx, fromE7, symbolToCurrency } from "@paidmark/sdk";
+import { PAY_SYMBOLS, PaidmarkContractError, errorMessage, explorerTx, fromE7, payProblem, symbolToCurrency, type PaySymbol } from "@paidmark/sdk";
 import { z } from "zod";
 import { TELEGRAM_BOT_HANDLE } from "./discovery.js";
 import { HttpError, type ApiService } from "./types.js";
@@ -36,7 +36,6 @@ const SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
 const AMOUNT_RE = /^\d{1,9}(\.\d{1,7})?$/;
 const ORIGIN_RE = /^https?:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::\d{1,5})?$/;
 const CURRENCIES = ["EUR", "USD"] as const;
-const PAY_SYMBOLS = ["XLM", "USDC"] as const;
 
 export interface TelegramOptions {
   /** Bot API token. Replies are only sent when it is set. */
@@ -55,7 +54,20 @@ export interface TelegramOptions {
   /** Send timeout in milliseconds. */
   sendTimeoutMs?: number;
   log?: (line: string) => void;
+  /** Lets a chat follow an invoice. Without it, `/watch` says that this server sends no news. */
+  follow?: {
+    start: (invoiceId: number, chatId: number) => Promise<boolean>;
+    stop: (chatId: number, invoiceId?: number) => Promise<number>;
+  };
 }
+
+/** What a chat reads when something happens to an invoice it follows. */
+const NEWS: Partial<Record<string, string>> = {
+  "milestone.delivered": "New work is ready for your review. Approve it or dispute it within 7 days; after that the contractor can collect the payment.",
+  "milestone.dispute_resolved": "The dispute has been decided.",
+  "milestone.released": "A milestone was paid out.",
+  "invoice.refunded": "The money that was still in escrow went back to the payer.",
+};
 
 export interface TelegramConfig {
   botToken?: string;
@@ -216,7 +228,7 @@ export function callbackToCommand(data: string | undefined): string | null {
   if (data === "cb:proofs") return "/proofs";
   if (data === "cb:help") return "/help";
   if (data === "cb:start") return "/start";
-  const q = /^cb:quote:(\d{1,9}(?:\.\d{1,7})?):(EUR|USD):(XLM|USDC)$/.exec(data);
+  const q = /^cb:quote:(\d{1,9}(?:\.\d{1,7})?):(EUR|USD):(XLM|USDC|EURC)$/.exec(data);
   if (q) return `/quote ${q[1]} ${q[2]} ${q[3]}`;
   const i = /^cb:invoice:(\d{1,10})$/.exec(data);
   if (i) return `/invoice ${i[1]}`;
@@ -229,8 +241,10 @@ export function callbackToCommand(data: string | undefined): string | null {
 
 const COMMAND_LINES = [
   "<b>Commands</b>",
-  "/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC] - live Reflector FX quote",
+  "/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC|EURC] - live Reflector FX quote",
   "/invoice &lt;id&gt; - invoice status, milestones and pay-to address",
+  "/watch &lt;id&gt; - a message here when work arrives or money moves",
+  "/stop [id] - no more messages about it",
   "/stats - on-chain totals and the SHA-256 heartbeat",
   "/proofs - recorded Testnet proof transactions",
   "/help - this list",
@@ -256,7 +270,7 @@ export const START_TEXT = [
   "Or ask here: /quote 250 EUR USDC, /invoice 1003, /stats, /proofs, /help",
 ].join("\n");
 
-const QUOTE_USAGE = "Usage: /quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC]\nExample: /quote 250 EUR XLM";
+const QUOTE_USAGE = "Usage: /quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC|EURC]\nExample: /quote 250 EUR XLM";
 const INVOICE_USAGE = "Usage: /invoice &lt;id&gt;\nExample: /invoice 1003";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -311,8 +325,10 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
     return card(`Amount must be a number above 0 and at most 1,000,000 with up to 7 decimals.\n${QUOTE_USAGE}`);
   }
   if (!(CURRENCIES as readonly string[]).includes(currency)) return card(`Invoice currency must be EUR or USD.\n${QUOTE_USAGE}`);
-  if (!(PAY_SYMBOLS as readonly string[]).includes(pay)) return card(`Settlement asset must be XLM or USDC.\n${QUOTE_USAGE}`);
-  const q = await service.quote(currency as "EUR" | "USD", amount, pay as "XLM" | "USDC");
+  if (!(PAY_SYMBOLS as readonly string[]).includes(pay)) return card(`Settlement asset must be USDC, EURC or XLM.\n${QUOTE_USAGE}`);
+  const problem = payProblem(currency as "EUR" | "USD", pay as PaySymbol);
+  if (problem) return card(`${problem}.\n${QUOTE_USAGE}`);
+  const q = await service.quote(currency as "EUR" | "USD", amount, pay as PaySymbol);
   const paySymbol = escapeHtml(q.pay_symbol);
   const other = pay === "XLM" ? "USDC" : "XLM";
   return card(
@@ -520,10 +536,13 @@ export class TelegramBot {
   private readonly timeoutMs: number;
   private readonly log: (line: string) => void;
 
+  private readonly options: TelegramOptions;
+
   constructor(
     private readonly service: ApiService,
     opts: TelegramOptions = {},
   ) {
+    this.options = opts;
     this.token = opts.botToken || undefined;
     this.secret = opts.webhookSecret || undefined;
     this.publicOrigin = opts.publicOrigin?.replace(/\/+$/, "") || undefined;
@@ -559,8 +578,8 @@ export class TelegramBot {
       callbackQueriesSupported: true,
       menuButtonUrl: `${origin}/?tg=1`,
       miniAppButtons: isMiniAppOrigin(origin),
-      commands: ["/start", "/help", "/quote", "/invoice", "/stats", "/proofs"],
-      callbacks: ["cb:quote:<amount>:<EUR|USD>:<XLM|USDC>", "cb:invoice:<id>", "cb:stats", "cb:proofs", "cb:help"],
+      commands: ["/start", "/help", "/quote", "/invoice", "/watch", "/stop", "/stats", "/proofs"],
+      callbacks: ["cb:quote:<amount>:<EUR|USD>:<XLM|USDC|EURC>", "cb:invoice:<id>", "cb:stats", "cb:proofs", "cb:help"],
       deepLinks: {
         app: `${origin}/?tg=1`,
         checkout: `${origin}/?invoice=1003&tg=1`,
@@ -586,8 +605,52 @@ export class TelegramBot {
     if (update.callback_query) return this.handleCallback(update.callback_query, origin);
     const msg = update.message ?? update.edited_message;
     if (!msg || msg.text === undefined) return unhandled();
-    const result = await replyForText(this.service, msg.text, this.log);
+    const result = (await this.followCard(msg.text, msg.chat.id)) ?? (await replyForText(this.service, msg.text, this.log));
     return this.deliver("message", result, origin, msg.chat.id, msg.message_id, false);
+  }
+
+  /** `/start watch_<id>` (the link on the payment page), `/watch <id>` and `/stop [id]`; null for any other text. */
+  private async followCard(text: string, chatId: number): Promise<BotCard | null> {
+    const p = parseCommand(text);
+    if (!p) return null;
+    const fromLink = p.command === "start" ? /^watch_(\d{1,10})$/.exec(p.args[0] ?? "")?.[1] : undefined;
+    if (!fromLink && p.command !== "watch" && p.command !== "stop") return null;
+    const command = fromLink ? "watch" : p.command;
+    const answer = (reply: string, buttons: ButtonSpec[][] = []): BotCard => ({ command, reply, buttons });
+    const follow = this.options.follow;
+    if (!follow || !this.token) return answer("This server sends no messages.");
+    const raw = (fromLink ?? p.args[0] ?? "").replace(/^#/, "");
+    const id = /^\d{1,10}$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
+    try {
+      if (command === "stop") {
+        if (raw && !id) return answer("Usage: /stop &lt;id&gt;, or /stop for every invoice.");
+        const n = await follow.stop(chatId, id ?? undefined);
+        return answer(n === 0 ? "You were not following any invoice here." : `Done. No more messages about ${id ? `invoice #${id}` : n === 1 ? "that invoice" : `those ${n} invoices`}.`);
+      }
+      if (!id) return answer("Usage: /watch &lt;id&gt;\nExample: /watch 1003");
+      if (!(await follow.start(id, chatId))) return answer(`Invoice #${id} already has as many followers as it can take.`);
+      return answer(`You will hear from me here when work on <b>invoice #${id}</b> is delivered and when its money moves. Stop with /stop ${id}.`, [[webApp(`Open Invoice #${id}`, `/?invoice=${id}&tg=1`)]]);
+    } catch (e) {
+      return answer(failure(e, `/${command}`, this.log));
+    }
+  }
+
+  /** News for a chat that follows an invoice. Throws when Telegram refuses it. */
+  async notify(chatId: number, news: { invoiceId: number; type: string; txHash: string }): Promise<void> {
+    const line = NEWS[news.type];
+    if (!this.token || !line) return;
+    const replyMarkup = inlineKeyboard([[webApp(`Open Invoice #${news.invoiceId}`, `/?invoice=${news.invoiceId}&tg=1`)]], this.publicOrigin);
+    try {
+      await this.call("sendMessage", {
+        chat_id: chatId,
+        text: `<b>Invoice #${news.invoiceId}</b>\n${line}\n${link(explorerTx(news.txHash), "See it on Stellar")}`,
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      });
+    } catch (e) {
+      throw new Error(this.redact(errorMessage(e)));
+    }
   }
 
   private async handleCallback(cb: z.infer<typeof callbackQuery>, origin: string): Promise<TelegramWebhookResult> {

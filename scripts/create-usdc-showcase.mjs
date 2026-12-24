@@ -3,89 +3,31 @@
  * Live USDC showcase invoice on the deployed escrow ("Bill in euros. Get
  * paid in USDC."), left Funded with 2 unreleased milestones for live testing:
  *
- *   1. Makes sure 2 receive-only classic accounts exist with a Circle Testnet
- *      USDC trustline (tax vault and studio ops for USDC splits; a USDC SAC
- *      transfer to a G... account needs a trustline, a C... account does not).
- *      They are Friendbot-funded, open the trustline and their keys are not
- *      kept, like the original tax vault and studio ops accounts.
- *   2. Starts the built API (sponsor and relayer from .env) and creates a
- *      5.00 EUR invoice settled in USDC: milestones 50/50, split 80/15/5 to the
- *      contractor passkey account and the 2 USDC vaults.
- *   3. Funds it with POST /api/invoices/:id/fund-demo: the sponsor buys the
+ *   1. Creates a 5.00 EUR invoice settled in USDC: milestones 50/50, split
+ *      80/15/5 to the demo studio, whose server hears about it and delivers.
+ *   2. Funds it with POST /api/invoices/:id/fund-demo: the sponsor buys the
  *      demo payer's missing USDC on the SDEX (XLM -> USDC, bounded sendMax),
  *      sends it by SAC transfer, and the demo payer passkey signs
  *      deposit_for_invoice to the invoice's W... address (fee-bumped).
- *   4. Simulates release_milestone for both milestones (0 XLM) to show every
+ *   3. Simulates release_milestone for both milestones (0 XLM) to show every
  *      recipient can be paid and the split leaves 0 dust.
- *   5. Records the vault accounts, the invoice (payAsset USDC) and Proof #16
- *      in deployments/testnet.json.
+ *   4. Records the invoice (payAsset USDC) and Proof #16 in
+ *      deployments/testnet.json.
  *
- * Usage: node scripts/create-usdc-showcase.mjs   (needs pnpm build and the deployer .env)
+ * Usage: node scripts/create-usdc-showcase.mjs [--base https://...]
+ * Without --base it starts the built API with the deployer's .env. A hosted
+ * API keeps the webhook subscription, so the studio's server knows the invoice.
  */
-import {
-  Asset,
-  Horizon,
-  Keypair,
-  Operation,
-  TESTNET,
-  TESTNET_USDC_ISSUER,
-  TransactionBuilder,
-  PaidmarkStellar,
-  explorerTx,
-  friendbotFund,
-  fromE7,
-  scv,
-} from "../packages/sdk/dist/index.js";
+import { PaidmarkStellar, TESTNET, explorerTx, fromE7, scv } from "../packages/sdk/dist/index.js";
 import { call, readDeployment, startApi, writeDeployment } from "./live-api.mjs";
 
 const REFERENCE = "EU Brand Retainer (USDC)";
 const log = (m) => console.log(`[usdc-showcase] ${m}`);
 
-async function hasUsdcTrustline(horizon, pub) {
-  try {
-    const acc = await horizon.loadAccount(pub);
-    return acc.balances.some((b) => b.asset_code === "USDC" && b.asset_issuer === TESTNET_USDC_ISSUER);
-  } catch {
-    return false;
-  }
-}
-
-/** A fresh Friendbot-funded G... account with a USDC trustline; the key is discarded. */
-async function newUsdcVault(horizon, label) {
-  const kp = Keypair.random();
-  await friendbotFund(kp.publicKey());
-  const acc = await horizon.loadAccount(kp.publicKey());
-  const tx = new TransactionBuilder(acc, { fee: "10000", networkPassphrase: TESTNET.networkPassphrase })
-    .addOperation(Operation.changeTrust({ asset: new Asset("USDC", TESTNET_USDC_ISSUER) }))
-    .setTimeout(60)
-    .build();
-  tx.sign(kp);
-  const res = await horizon.submitTransaction(tx);
-  log(`${label} ${kp.publicKey()} opened a USDC trustline (${res.hash})`);
-  return { publicKey: kp.publicKey(), trustlineTx: res.hash };
-}
-
 async function main() {
-  const horizon = new Horizon.Server(TESTNET.horizonUrl);
   const dep = readDeployment();
-  const setup = [];
-  for (const [key, label] of [
-    ["usdcTaxVault", "USDC tax vault"],
-    ["usdcStudioOps", "USDC studio ops"],
-  ]) {
-    const existing = dep.accounts[key];
-    if (existing && (await hasUsdcTrustline(horizon, existing))) {
-      log(`${label} ${existing} already holds a USDC trustline`);
-      continue;
-    }
-    const v = await newUsdcVault(horizon, label);
-    dep.accounts[key] = v.publicKey;
-    setup.push({ title: `Open a Circle Testnet USDC trustline on the ${label} (receive-only split recipient)`, txHash: v.trustlineTx, explorerUrl: explorerTx(v.trustlineTx) });
-  }
-  // The API reads the vaults from deployments/testnet.json for its default USDC split.
-  writeDeployment(dep);
-
-  const api = await startApi();
+  const at = process.argv.indexOf("--base");
+  const api = at > 0 ? { base: process.argv[at + 1], stop: () => undefined } : await startApi();
   try {
     const health = await call(api.base, "GET", "/api/health");
     log(`API on ${api.base}, sponsor ${health.sponsorPublicKey}`);
@@ -100,11 +42,7 @@ async function main() {
         { label: "Brand kit", bps: 5000 },
         { label: "Launch assets", bps: 5000 },
       ],
-      splits: [
-        { recipient: dep.accounts.contractorPasskeyAccount, bps: 8000 },
-        { recipient: dep.accounts.usdcTaxVault, bps: 1500 },
-        { recipient: dep.accounts.usdcStudioOps, bps: 500 },
-      ],
+      webhookUrl: "demo-studio",
     });
     const id = created.invoiceId;
     log(`created #${id} at ${created.muxedAddress} (tx ${created.txHash}); live quote ${fromE7(created.quote.pay_amount_stroops)} USDC`);
@@ -135,12 +73,10 @@ async function main() {
     if (remainder < 0n || remainder >= BigInt(inv.milestones.length)) throw new Error(`simulated payouts ${simulatedPaid} differ from funded ${inv.funded_amount}`);
 
     const after = readDeployment();
-    after.accounts = { ...after.accounts, usdcTaxVault: dep.accounts.usdcTaxVault, usdcStudioOps: dep.accounts.usdcStudioOps };
     after.invoices = [
       ...after.invoices.filter((i) => i.payAsset !== "USDC" || i.invoiceId === id),
       ...(after.invoices.some((i) => i.invoiceId === id) ? [] : [{ invoiceId: id, reference: REFERENCE, muxedAddress: inv.muxedAddress, expectedStatus: "Funded", payAsset: "USDC" }]),
     ];
-    after.setupTransactions = [...after.setupTransactions, ...setup];
     after.usdcShowcase = {
       invoiceId: id,
       reference: REFERENCE,

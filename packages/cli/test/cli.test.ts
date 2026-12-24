@@ -132,7 +132,7 @@ describe("commands", () => {
 
   it("quote validates its flags", async () => {
     await expect(cmdQuote(stubChain(), deployment, { currency: "GBP" }, () => {})).rejects.toThrow(/EUR or USD/);
-    await expect(cmdQuote(stubChain(), deployment, { pay: "BTC" }, () => {})).rejects.toThrow(/XLM or USDC/);
+    await expect(cmdQuote(stubChain(), deployment, { pay: "BTC" }, () => {})).rejects.toThrow(/USDC, EURC or XLM/);
     await expect(cmdQuote(stubChain(), deployment, { amount: "0" }, () => {})).rejects.toThrow(/positive/);
   });
 

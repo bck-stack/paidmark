@@ -12,9 +12,6 @@ const ESCROW = "CAESAZO2UZZLI77LXGFRPQKU53BKDAP5DL4VNCNORJWOL2XRBTVMERA2";
 const STUDIO = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const CONTRACTOR = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
 const TAX_XLM = Keypair.random().publicKey();
-const OPS_XLM = Keypair.random().publicKey();
-const TAX_USDC = Keypair.random().publicKey();
-const OPS_USDC = Keypair.random().publicKey();
 const SIG = {
   signatureHex64: "ab".repeat(64),
   authenticatorDataHex: "cd".repeat(37),
@@ -32,7 +29,7 @@ const deployment = {
     passkeyAccount: { wasmHash: "00" },
   },
   references: { nativeXlmSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", usdcSac: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA" },
-  accounts: { contractorPasskeyAccount: CONTRACTOR, taxVault: TAX_XLM, studioOps: OPS_XLM, usdcTaxVault: TAX_USDC, usdcStudioOps: OPS_USDC },
+  accounts: {},
   invoices: [],
   proofs: [],
 } as unknown as Deployment;
@@ -95,8 +92,12 @@ function harness(invoice: { creator: string; status?: string; payer?: string | n
     const returnValue = p.opts.method === "create_invoice" ? "1030" : p.opts.method === "cancel_invoice" ? "53500000" : p.opts.method === "requote_invoice" ? { pay_amount_stroops: "54000000", fx_rate_e7: "108000000" } : null;
     return { hash: "ef".repeat(32), ledger: 9, returnValue, cpuInstructions: 9, checkAuthCpuInstructions: 4, feeBumped: true, feeSource: sponsor.publicKey(), feeChargedStroops: 100, explorerUrl: "x" };
   };
-  // Horizon is not reachable from unit tests: only the USDC vaults hold a trustline.
-  (svc as unknown as Record<string, unknown>).canReceiveUsdc = async (r: string) => r.startsWith("C") || r === TAX_USDC || r === OPS_USDC;
+  // Horizon is not reachable from unit tests: only the demo studio's accounts hold trustlines.
+  const studio: string[] = Object.values(svc.studioAccounts());
+  Object.assign(svc as unknown as Record<string, unknown>, {
+    canReceive: async (r: string) => r.startsWith("C") || studio.includes(r),
+    ensureStudio: async () => undefined,
+  });
   return { svc, sponsor, channel, prepared, completed };
 }
 
@@ -196,15 +197,27 @@ describe("LiveService passkey seller identity", () => {
   });
 });
 
-describe("USDC default settlement splits", () => {
-  it("defaultSplits routes USDC to the USDC-capable vaults and XLM to the original ones", () => {
+describe("settlement assets and default splits", () => {
+  it("the demo studio's accounts come from the relayer key, so a restart finds them again", () => {
     const h = harness();
-    expect(h.svc.defaultSplits("USDC")).toEqual([
-      { recipient: CONTRACTOR, bps: 8000 },
-      { recipient: TAX_USDC, bps: 1500 },
-      { recipient: OPS_USDC, bps: 500 },
+    const { contractor, taxVault, studioOps } = h.svc.studioAccounts();
+    expect(h.svc.defaultSplits()).toEqual([
+      { recipient: contractor, bps: 8000 },
+      { recipient: taxVault, bps: 1500 },
+      { recipient: studioOps, bps: 500 },
     ]);
-    expect(h.svc.defaultSplits("XLM").map((s) => s.recipient)).toEqual([CONTRACTOR, TAX_XLM, OPS_XLM]);
+    const again = new LiveService({ deployment, channelSecret: h.channel.secret(), log: () => undefined });
+    expect(again.studioAccounts()).toEqual(h.svc.studioAccounts());
+    expect(harness().svc.studioAccounts().contractor).not.toBe(contractor);
+  });
+
+  it("EURC settles euro invoices only, through Circle's EURC contract", async () => {
+    const h = harness();
+    await h.svc.prepareCreate({ ...invoiceInput({ pay: "EURC" }), creatorAccount: STUDIO });
+    expect(scValToNative(h.prepared[0]!.args[5]!)).toBe("CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ");
+    expect(scValToNative(h.prepared[0]!.args[6]!)).toBe("EURC");
+    expect(await codeOf(h.svc.prepareCreate({ ...invoiceInput({ pay: "EURC", currency: "USD" }), creatorAccount: STUDIO }))).toBe("UnsupportedPair");
+    expect(await codeOf(h.svc.quote("USD", "5", "EURC"))).toBe("UnsupportedPair");
   });
 
   it("a USDC invoice with a G... recipient lacking a USDC trustline is refused before anything is signed", async () => {
@@ -213,7 +226,7 @@ describe("USDC default settlement splits", () => {
       { recipient: CONTRACTOR, bps: 8000 },
       { recipient: TAX_XLM, bps: 2000 },
     ];
-    expect(await codeOf(h.svc.prepareCreate({ ...invoiceInput({ splits }), creatorAccount: STUDIO }))).toBe("RecipientNoUsdcTrustline");
+    expect(await codeOf(h.svc.prepareCreate({ ...invoiceInput({ splits }), creatorAccount: STUDIO }))).toBe("RecipientNoTrustline");
     expect(h.prepared).toHaveLength(0);
     // The same split is fine for XLM, which needs no trustline.
     await h.svc.prepareCreate({ ...invoiceInput({ splits, pay: "XLM" }), creatorAccount: STUDIO });

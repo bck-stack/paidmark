@@ -673,8 +673,9 @@ describe("LiveService contractor review window", () => {
     // The harness knows one passkey account; any other contract cannot answer a signature request.
     h.s.readInvoice = async () => funded([{ recipient: ESCROW, bps: 10_000 }]);
     h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT;
-    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver"))).toBe("Unauthorized");
-    expect(await codeOf(h.svc.milestonePrepare(1011, 0, "deliver"))).toBe("MilestoneAlreadyReleased");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver"))).toBe("MissingDeliveryHash");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "deliver", "ab".repeat(32)))).toBe("Unauthorized");
+    expect(await codeOf(h.svc.milestonePrepare(1011, 0, "deliver", "ab".repeat(32)))).toBe("MilestoneAlreadyReleased");
     expect(await codeOf(h.svc.milestonePrepare(1011, 4, "dispute"))).toBe("InvalidMilestoneIndex");
     h.s.readInvoice = async () => ({ ...funded([]), status: "Draft" });
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "dispute"))).toBe("InvalidInvoiceState");
@@ -683,14 +684,40 @@ describe("LiveService contractor review window", () => {
   it("prepares mark_milestone_delivered for the lead contractor passkey account", async () => {
     const h = harness({ guardian: null });
     h.s.readInvoice = async () => funded([{ recipient: ACCOUNT, bps: 10_000 }]);
-    let prepared: { method?: string; signer?: string } = {};
-    (h.svc.chain as unknown as Record<string, unknown>).prepareInvoke = async (o: { method: string }, signer: string) => {
-      prepared = { method: o.method, signer };
+    let prepared: { method?: string; signer?: string; hash?: string } = {};
+    (h.svc.chain as unknown as Record<string, unknown>).prepareInvoke = async (o: { method: string; args: xdr.ScVal[] }, signer: string) => {
+      prepared = { method: o.method, signer, hash: Buffer.from(scValToNative(o.args[2]!)).toString("hex") };
       return { payload: new Uint8Array(32), validUntil: 9 };
     };
-    const r = await h.svc.milestonePrepare(1011, 1, "deliver");
-    expect(prepared).toEqual({ method: "mark_milestone_delivered", signer: ACCOUNT });
+    const r = await h.svc.milestonePrepare(1011, 1, "deliver", "ab".repeat(32));
+    expect(prepared).toEqual({ method: "mark_milestone_delivered", signer: ACCOUNT, hash: "ab".repeat(32) });
     expect(r).toMatchObject({ signer: ACCOUNT, action: "mark_milestone_delivered(1011)" });
+  });
+
+  it("the demo studio delivers the next open milestone once, with its own key, and only on its own invoices", async () => {
+    const h = harness({ guardian: null });
+    const own = [{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }];
+    const review = (delivered_at: string) => ({ value: [{ milestone_index: 0, released: true, delivered_at: "0" }, { milestone_index: 1, released: false, delivered_at }] });
+    const sent: { method: string; source: string; args: unknown[] }[] = [];
+    let delivered = "0";
+    h.s.readInvoice = async () => funded(own);
+    Object.assign(h.svc.chain as unknown as Record<string, unknown>, {
+      read: async () => review(delivered),
+      invoke: async (o: { method: string; source: Keypair; args: xdr.ScVal[] }) => {
+        sent.push({ method: o.method, source: o.source.publicKey(), args: o.args.slice(0, 2).map(scValToNative) });
+        delivered = "1000";
+        return { hash: "cd".repeat(32), ledger: 1 };
+      },
+    });
+    const [first, second] = await Promise.all([h.svc.studioDeliver(1011, () => "ab".repeat(32)), h.svc.studioDeliver(1011, () => "ab".repeat(32))]);
+    expect(first).toMatchObject({ milestoneIndex: 1, txHash: "cd".repeat(32) });
+    expect(second).toBeNull();
+    expect(sent).toEqual([{ method: "mark_milestone_delivered", source: own[0]!.recipient, args: [1011n, 1] }]);
+
+    h.s.readInvoice = async () => funded([{ recipient: ACCOUNT, bps: 10_000 }]);
+    expect(await codeOf(h.svc.studioDeliver(1011, () => "ab".repeat(32)))).toBe("NotDemoStudio");
+    expect(await codeOf(h.svc.studioArbitrate(1011, 1, true))).toBe("NotDemoStudio");
+    expect(sent).toHaveLength(1);
   });
 
   it("claim simulates first and maps a contract rejection to 422 with its error name", async () => {

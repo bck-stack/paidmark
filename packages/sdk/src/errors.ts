@@ -34,6 +34,7 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   32: { name: "ReviewWindowClosed", message: "The review window for this delivered milestone has closed." },
   33: { name: "OracleDivergence", message: "Reflector and the second price source (RedStone, or Chainlink for EUR) are both fresh but further apart than the guard allows." },
   34: { name: "InsufficientUnallocated", message: "The escrow holds less unallocated balance than this refund; funded invoices are never touched." },
+  35: { name: "MissingDeliveryHash", message: "A delivery needs the SHA-256 of the delivered file, so both sides can prove which file it was." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
-import { api, type AppState } from "../api";
-import { splitVaults } from "../accounts";
+import { api, payOptions, type AppState, type PayAsset } from "../api";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
 import { usd } from "../format";
 import { download, payLink } from "../receipts";
@@ -34,7 +33,7 @@ function rowError(r: PayrollRow, taxVault: string): string | null {
 export function PayrollBatch({ state, onCreated }: { state: AppState | null; onCreated: () => void }) {
   const [rows, setRows] = useState<PayrollRow[]>([]);
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
-  const [pay, setPay] = useState<"XLM" | "USDC">("XLM");
+  const [pay, setPay] = useState<PayAsset>("XLM");
   const [quote, setQuote] = useState<(FxQuoteJson & { cpuInstructions: number }) | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<BatchInvoiceRow[]>([]);
@@ -42,19 +41,18 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
   const [busy, setBusy] = useState(false);
 
   const accounts = state?.deployment.accounts;
-  // USDC payouts to classic accounts need a USDC trustline: use the USDC-capable tax vault.
-  const taxVault = accounts ? splitVaults(accounts, pay).taxVault : "";
+  const taxVault = state?.demoStudio.taxVault ?? "";
 
   const loadPreset = () => {
-    if (!accounts) return;
+    if (!state || !accounts) return;
     // Testnet preset: payout addresses are existing demo accounts so releases
     // succeed; replace them with each contractor's own address.
     setCurrency("EUR");
     setPay("XLM");
     setRows([
-      { name: "Elena K. - Berlin", recipient: accounts.contractorPasskeyAccount, amount: "10" },
+      { name: "Elena K. - Berlin", recipient: state.demoStudio.contractor, amount: "10" },
       { name: "Kenji T. - Tokyo", recipient: accounts.externalPayer, amount: "8" },
-      { name: "Maya R. - Toronto", recipient: accounts.studioOps, amount: "6" },
+      { name: "Maya R. - Toronto", recipient: state.demoStudio.studioOps, amount: "6" },
     ]);
     setResults([]);
     setProgress(null);
@@ -145,7 +143,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
               Load 3-Contractor Payroll Preset
             </Button>
             <Segmented value={currency} onChange={setCurrency} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
-            <Segmented value={pay} onChange={setPay} options={[{ value: "XLM", label: "XLM" }, { value: "USDC", label: "USDC" }]} />
+            <Segmented value={pay} onChange={setPay} options={payOptions(currency)} />
           </div>
 
           {rows.length === 0 ? (

@@ -116,6 +116,13 @@ export function App() {
             >
               Bill a client of your own
             </button>
+            <dl className="mt-8 max-w-[540px] space-y-3 border-t border-line pt-5 text-[15px] leading-relaxed text-ink-soft" data-testid="hero-points">
+              {copy.heroPoints.map(([title, text]) => (
+                <div key={title}>
+                  <dt className="inline font-semibold text-ink">{title}</dt> <dd className="inline">{text}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
           <LiveCheckoutBanner state={state} wallet={wallet} onOpenEscrow={openInvoice} />
         </section>

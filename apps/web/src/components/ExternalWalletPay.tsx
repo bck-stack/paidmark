@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { TESTNET_USDC_ISSUER, buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount } from "@paidmark/sdk/browser";
+import { buildSep0007PayUri, deriveDepositBoxAddress, fromE7, stroopsToSep7Amount, testnetIssuerOf } from "@paidmark/sdk/browser";
 import { api, type DepositBoxInfo, type FundFromBoxInput, type InvoiceView } from "../api";
 import { useMode } from "../mode";
 import { hasStellarWallet } from "../stellarWallet";
@@ -15,12 +15,12 @@ const POLL_MS = 5_000;
 
 /** SEP-0007 `web+stellar:pay` URI for an invoice's live amount, paid to `destination` without a memo. */
 export function invoicePayUri(inv: InvoiceView, destination: string, dueStroops: string): string {
-  const usdc = inv.pay_symbol !== "XLM";
+  const issuer = testnetIssuerOf(inv.pay_symbol);
   return buildSep0007PayUri({
     destination,
     amount: stroopsToSep7Amount(dueStroops),
-    assetCode: usdc ? inv.pay_symbol : undefined,
-    assetIssuer: usdc ? TESTNET_USDC_ISSUER : undefined,
+    assetCode: issuer ? inv.pay_symbol : undefined,
+    assetIssuer: issuer,
     networkPassphrase: TESTNET_PASSPHRASE,
     msg: `Paidmark invoice #${inv.id}: ${inv.reference}`.slice(0, 300),
   });
@@ -191,7 +191,7 @@ export function ExternalWalletPay({
                 <p className="num text-[24px] leading-tight font-bold" data-testid="sep7-amount">
                   {amount} {inv.pay_symbol}
                 </p>
-                <p className="num text-[11px] text-ink-faint">{plain ? "At today's live rate" : `${dueStroops} stroops, live Reflector quote`}</p>
+                <p className="num text-[11px] text-ink-faint">{inv.pay_symbol === "EURC" ? "1 EUR is 1 EURC" : plain ? "At today's live rate" : `${dueStroops} stroops, live Reflector quote`}</p>
               </div>
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">To your address for this invoice</p>
@@ -252,8 +252,8 @@ export function ExternalWalletPay({
 
           <p className="text-[12px] text-ink-faint">
             {plain
-              ? `This address belongs to invoice #${inv.id} and your account only. Money sent to it can pay this invoice or come back to you, nothing else.`
-              : `deposit_box(${inv.id}, payer): derived in this browser from the escrow, the invoice id and the payer. fund_from_box and refund_box need no signature and can only move the balance into this invoice or back to this payer.`}
+              ? `This address belongs to invoice #${inv.id} and your account only. There is no memo to forget. If you send too much, the rest comes back to you by itself; money sent here can go nowhere else.`
+              : `deposit_box(${inv.id}, payer): derived in this browser from the escrow, the invoice id and the payer. fund_from_box and refund_box need no signature and can only move the balance into this invoice or back to this payer; an excess is refunded right after the lock.`}
           </p>
 
           <details className="rounded-lg border border-line px-3 py-2" data-testid="cli-panel">

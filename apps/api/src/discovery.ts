@@ -1,3 +1,4 @@
+import { TESTNET } from "@paidmark/sdk";
 import type { Request } from "express";
 import type { HealthInfo } from "./types.js";
 import type { WebhookHub } from "./webhooks.js";
@@ -72,12 +73,12 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "POST", path: "/api/invoices/:id/release", description: "Demo milestone release" },
   { method: "POST", path: "/api/invoices/:id/refund", description: "Simulate or execute refund_expired" },
   { method: "POST", path: "/api/invoices/:id/cancel", description: "Creator-authorized cancel_invoice: refunds unreleased escrow to the payer; needs the invoice's cancelCode from /api/invoices/create (403 InvalidCancelCode otherwise)" },
-  { method: "GET", path: "/api/invoices/:id/deposit-box?payer=G...", description: "Deposit address of this invoice for one payer (deposit_box): any wallet can pay it with a plain transfer, no memo; returns the balance, the live amount due and whether it can fund the invoice" },
-  { method: "POST", path: "/api/invoices/:id/fund-from-box", description: "Locks a deposit box into its invoice (fund_from_box, no signature needed); { mode: already-sent, payer } or { mode: demo-wallet }, which first sends the live quote from the Testnet demo wallet (up to 50 EUR / 55 USD)" },
+  { method: "GET", path: "/api/invoices/:id/deposit-box?payer=G...", description: "Deposit address of this invoice for one payer (deposit_box): any wallet can pay it with a plain transfer, no memo; returns the balance, the live amount due and whether it can fund the invoice; the checkout page watches this address and locks the payment by itself" },
+  { method: "POST", path: "/api/invoices/:id/fund-from-box", description: "Locks a deposit box into its invoice (fund_from_box, no signature needed); { mode: already-sent, payer } or { mode: demo-wallet }, which first sends the live quote from the Testnet demo wallet (up to 50 EUR / 55 USD). Anything above the amount due goes back to the payer right away and is reported as returned" },
   { method: "POST", path: "/api/invoices/:id/refund-box", description: "Returns a deposit box to its payer once the invoice cannot be paid any more (refund_box, no signature needed)" },
   { method: "POST", path: "/api/invoices/:id/reconcile", description: "Arbiter-signed reconcile of a plain SAC transfer to the shared W... address, after its transfer event is verified (tx hash passed as tx_ref, usable once)" },
-  { method: "POST", path: "/api/invoices/:id/milestones/:idx/deliver/prepare", description: "Challenge for the lead contractor passkey: mark_milestone_delivered starts a 7-day review window" },
-  { method: "POST", path: "/api/invoices/:id/milestones/:idx/dispute/prepare", description: "Challenge for the payer passkey: dispute_milestone inside the review window" },
+  { method: "POST", path: "/api/invoices/:id/milestones/:idx/deliver/prepare", description: "Body { fileHash }: challenge for the lead contractor passkey. mark_milestone_delivered puts the SHA-256 of the delivered file on the ledger and starts a 7-day review window; one milestone is under review at a time" },
+  { method: "POST", path: "/api/invoices/:id/milestones/:idx/dispute/prepare", description: "Challenge for the payer (passkey or classic wallet): dispute_milestone inside the review window" },
   { method: "POST", path: "/api/invoices/:id/milestones/submit", description: "Submit a signed deliver or dispute" },
   { method: "POST", path: "/api/invoices/:id/milestones/:idx/claim", description: "Permissionless claim_milestone_after_review once the review window passed without a dispute" },
   { method: "POST", path: "/api/invoices/:id/refund-unallocated", description: "Arbiter-signed refund_unallocated_deposit of a verified W... transfer that no invoice holds (unreconcilable or overpaid), back to its sender; single-use tx_ref, never touches a funded invoice" },
@@ -92,6 +93,9 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "GET", path: "/api/invoices/:id/notifications", description: "What the studio's server has been told about the invoice: events, tries, last answer, next try" },
   { method: "POST", path: "/api/invoices/:id/notifications/retry", description: "Send the waiting events again now" },
   { method: "POST", path: "/api/invoices/:id/studio", description: "Body { online }: switch the demo studio's server of a demo invoice off or on" },
+  { method: "POST", path: "/api/invoices/:id/studio/deliver", description: "Demo studio only: deliver the next milestone now, signed by the demo contractor's passkey" },
+  { method: "POST", path: "/api/invoices/:id/studio/arbitrate", description: "Demo studio only: body { milestoneIndex, payStudio }, the escrow arbiter decides a dispute. payStudio false returns everything still held to the client" },
+  { method: "GET", path: "/api/invoices/:id/studio/previews/:idx", description: "Demo studio only: watermarked preview of a delivered milestone; the file itself opens after payment at /api/invoices/:id/studio/files/:idx" },
   { method: "GET", path: "/api/audit", description: "Every invoice recomputed from its receipts, and their sum compared with the escrow's balance" },
   { method: "GET", path: "/api/webhooks/events", description: "Latest 50 signed webhook events, key fingerprint and header name" },
   { method: "POST", path: "/api/webhooks/verify", description: "Body { payloadJson, signatureHeader } returns { valid }" },
@@ -117,7 +121,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
   return {
     name: "Paidmark",
     description:
-      "Bill in euros, get paid in USDC: seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
+      "Bill in euros, get paid in USDC or EURC: seed-free, gasless, memo-less stablecoin invoicing and milestone escrow on Stellar Protocol 30, with passkey smart accounts as seller and buyer identity, fee-bump sponsorship, CAP-84 W... invoice addresses and Reflector FX-locked milestone escrow.",
     version: "paidmark-discovery-v1",
     origin,
     network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },
@@ -140,6 +144,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
       reflectorOracle: c.reflectorOracle,
       nativeXlmSac: c.nativeXlmSac,
       usdcSac: c.usdcSac,
+      eurcSac: TESTNET.eurcSac,
     },
     api: {
       base: `${origin}/api`,
@@ -158,7 +163,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
       handle: TELEGRAM_BOT_HANDLE,
       url: TELEGRAM_BOT_URL,
       commands: ["/start", "/help", "/quote", "/invoice", "/stats", "/proofs"],
-      callbacks: ["cb:quote:<amount>:<EUR|USD>:<XLM|USDC>", "cb:invoice:<id>", "cb:stats", "cb:proofs", "cb:help"],
+      callbacks: ["cb:quote:<amount>:<EUR|USD>:<XLM|USDC|EURC>", "cb:invoice:<id>", "cb:stats", "cb:proofs", "cb:help"],
       parseMode: "HTML",
       spendsXlm: 0,
       status: `${origin}/api/telegram/status`,
@@ -218,6 +223,7 @@ export function llmsTxt(doc: DiscoveryDocument): string {
     `- Reflector oracle: ${c.reflectorOracle}`,
     `- Native XLM SAC: ${c.nativeXlmSac}`,
     `- USDC SAC: ${c.usdcSac}`,
+    `- EURC SAC: ${c.eurcSac} (EUR invoices, at face value)`,
     "",
     "## API",
     "",

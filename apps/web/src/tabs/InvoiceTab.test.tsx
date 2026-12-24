@@ -51,11 +51,14 @@ describe("InvoiceTab defaults", () => {
     await waitFor(() => expect(screen.getByTestId("quote-box").textContent).toContain("XLM"));
   });
 
-  it("routes USDC splits to the USDC trustline vaults and switches them back for XLM", async () => {
+  it("splits to the demo studio's accounts and offers EURC for euro invoices only", async () => {
     renderTab(false);
     await waitFor(() => expect(splitRecipients()).toEqual([USDC_TAX_VAULT, USDC_STUDIO_OPS]));
-    fireEvent.click(screen.getByTestId("pay-XLM"));
-    await waitFor(() => expect(splitRecipients()[0]).toBe(TAX_VAULT));
+    fireEvent.click(screen.getByTestId("pay-EURC"));
+    expect(screen.getByText(/no exchange rate, no slippage/)).toBeTruthy();
+    fireEvent.click(screen.getAllByText("USD", { selector: "button" })[0]!);
+    expect(screen.queryByTestId("pay-EURC")).toBeNull();
+    expect(screen.getByTestId("pay-USDC").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("states the savings calculator's FX scope", () => {

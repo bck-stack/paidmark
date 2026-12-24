@@ -33,7 +33,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { bytesEqual, bytesToHex } from "./bytes.js";
 import { PaidmarkContractError, toError } from "./errors.js";
-import { withRpcRetry } from "./rpc-retry.js";
+import { sendSigned, withRpcRetry } from "./rpc-retry.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
 export const TESTNET = {
@@ -44,6 +44,7 @@ export const TESTNET = {
   networkPassphrase: "Test SDF Network ; September 2015",
   nativeSac: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   usdcSac: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  eurcSac: "CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ",
   reflectorOracle: "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
   reflectorOracleMainnet: "CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN",
   explorer: "https://stellar.expert/explorer/testnet",
@@ -106,6 +107,7 @@ export const scv = {
   i128: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "i128" }),
   symbol: (v: string): xdr.ScVal => nativeToScVal(v, { type: "symbol" }),
   string: (v: string): xdr.ScVal => nativeToScVal(v, { type: "string" }),
+  bool: (v: boolean): xdr.ScVal => xdr.ScVal.scvBool(v),
   bytes: (v: Uint8Array): xdr.ScVal => nativeToScVal(v, { type: "bytes" }),
   address: (v: string): xdr.ScVal => new Address(v).toScVal(),
   /** `M...` form of a classic account: the id reaches the receiver as `to_muxed_id` in the transfer event. */
@@ -384,10 +386,7 @@ export class PaidmarkStellar {
       fb.sign(opts.feeBump);
       envelope = fb;
     }
-    const sent = await this.server.sendTransaction(envelope);
-    if (sent.status === "ERROR") {
-      throw new Error(`transaction rejected: ${JSON.stringify(toJsonSafe(sent.errorResult ?? sent))}`);
-    }
+    const sent = await sendSigned(this.server, envelope);
     const final = await this.server.pollTransaction(sent.hash, { attempts: 80, sleepStrategy: () => POLL_INTERVAL_MS });
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       const code = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractErrorCode(final.diagnosticEventsXdr ?? []) : null;
@@ -581,10 +580,7 @@ export async function friendbotMergeInto(chain: PaidmarkStellar, destination: st
     .setTimeout(120)
     .build();
   tx.sign(tmp);
-  const sent = await guard(() => chain.server.sendTransaction(tx));
-  if (sent.status === "ERROR") {
-    throw new Error(`account merge rejected: ${JSON.stringify(toJsonSafe(sent.errorResult ?? sent))}`);
-  }
+  const sent = await guard(() => sendSigned(chain.server, tx));
   const final = await guard(() => chain.server.pollTransaction(sent.hash, { attempts: 40, sleepStrategy: rpc.BasicSleepStrategy }));
   if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
     throw new Error(`account merge ${sent.hash} failed with status ${final.status}`);

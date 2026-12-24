@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Keypair, deriveDepositBoxAddress, type Deployment } from "@paidmark/sdk";
 import { LiveService } from "../src/service.js";
 import { HttpError, type FundFromBoxResult } from "../src/types.js";
@@ -57,8 +57,9 @@ function harness(state: { status?: string; payer?: string | null; expiry?: numbe
   };
   (svc as unknown as Record<string, unknown>).relay = async (_c: string, method: string, _args: unknown, signers: object) => {
     submitted.push({ method, signers: Object.keys(signers) });
-    const held = inv.balance;
-    inv.balance = 0n;
+    // Like the contract: at most the amount due is locked, `refund_box` empties the box.
+    const held = method === "fund_from_box" && inv.balance > LIVE ? LIVE : inv.balance;
+    inv.balance -= held;
     if (method === "fund_from_box") inv.status = "Funded";
     return {
       hash: "ab".repeat(32),
@@ -105,6 +106,22 @@ describe("deposit boxes", () => {
     expect(a).toMatchObject({ payer: PAYER, fundedStroops: LIVE.toString(), fundingMethod: "DepositBox", transfer: null });
     expect(h.submitted).toEqual([{ method: "fund_from_box", signers: [] }]);
     expect(await codeOf(h.svc.fundFromBox(7, input))).toBe("InvalidInvoiceState");
+  });
+
+  it("sends back what came in too much, and keeps the payment when that fails", async () => {
+    const h = harness({ balance: LIVE + 5_000_000n });
+    const r = await h.svc.fundFromBox(7, { mode: "already-sent", payer: PAYER });
+    expect(r).toMatchObject({ fundedStroops: LIVE.toString(), returned: { amountStroops: "5000000" } });
+    expect(h.submitted.map((s) => s.method)).toEqual(["fund_from_box", "refund_box"]);
+    // Less than 0.01 stays where it is.
+    const dust = harness({ balance: LIVE + 99_999n });
+    expect((await dust.svc.fundFromBox(7, { mode: "already-sent", payer: PAYER })).returned).toBeNull();
+    expect(dust.submitted).toHaveLength(1);
+    const stuck = harness({ balance: LIVE + 5_000_000n });
+    stuck.svc.refundBox = async () => Promise.reject(new Error("no trustline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await stuck.svc.fundFromBox(7, { mode: "already-sent", payer: PAYER })).toMatchObject({ fundedStroops: LIVE.toString(), returned: null });
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it("records the transaction that locked the invoice as its funding, not the transfer before it", async () => {

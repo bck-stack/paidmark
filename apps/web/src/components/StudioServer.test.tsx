@@ -12,7 +12,8 @@ const ev = (over: Partial<NotifiedEvent> = {}): NotifiedEvent => ({ id: "evt_1",
 const down = ev({ attempts: 2, lastStatus: 503, deliveredAt: null, nextAttemptAt: "2026-12-24T10:00:05Z" });
 const info = (over: Partial<Notifications> = {}): Notifications => ({
   delivery: { invoiceId: 1050, endpoint: "demo-studio", demo: true, closed: false, events: [ev({ id: "e0", type: "invoice.funded" })] },
-  studio: { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, files: [] },
+  studio: { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, delivered: [], files: [] },
+  follow: null,
   ...over,
 });
 const milestones = [{ label: "Delivery" }, { label: "Sign-off" }];
@@ -61,7 +62,7 @@ describe("StudioServer", () => {
   });
 
   it("shows nothing for an invoice that reports to no server", async () => {
-    const calls = mockFetch({ "GET /api/invoices/1050/notifications": () => ({ delivery: null, studio: null }) });
+    const calls = mockFetch({ "GET /api/invoices/1050/notifications": () => ({ delivery: null, studio: null, follow: null }) });
     show();
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
     expect(screen.queryByTestId("studio-server")).toBeNull();

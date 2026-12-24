@@ -7,6 +7,7 @@ import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkBut
 import { useMode } from "../mode";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
+import { sha256Hex } from "../fileHash";
 import { cpu, currencyLabel, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
@@ -15,12 +16,13 @@ import { signChallenge, type WalletRecord } from "../wallet";
 const SPLIT_COLORS = ["#047857", "#1D4ED8", "#B45309", "#6B7280", "#111827"];
 
 /**
- * Invoices created by the smoke test and browser QA runs: references that
- * start with "Smoke" (any case) or "QA" ("QA ...", "QA-12", "qa run").
+ * Invoices created by the smoke test, load probes and browser QA runs:
+ * references that start with "Smoke" or "Probe" (any case) or "QA" ("QA ...",
+ * "QA-12", "qa run").
  */
 export const isAutomatedRun = (reference: string): boolean => {
   const r = reference.trim();
-  return /^smoke/i.test(r) || /^QA/.test(r) || /^qa\b/i.test(r);
+  return /^(smoke|probe)/i.test(r) || /^QA/.test(r) || /^qa\b/i.test(r);
 };
 
 type ListedInvoice = AppState["invoices"][number];
@@ -143,7 +145,7 @@ export function EscrowTab({
   // a milestone delivered, the payer may dispute for 7 days, then anyone can
   // claim it for the contractor. Refunds and cancels wait meanwhile.
   const isLeadContractor = !!wallet && !!inv && inv.splits[0]?.recipient === wallet.meta.accountAddress;
-  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim") => {
+  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim", file?: File) => {
     if (!inv) return;
     setBusy(`${action}-${idx}`);
     setError(null);
@@ -153,7 +155,7 @@ export function EscrowTab({
         tx = (await api.claimMilestone(Number(inv.id), idx)).tx;
         setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       } else {
-        const prep = await api.milestonePrepare(Number(inv.id), idx, action);
+        const prep = await api.milestonePrepare(Number(inv.id), idx, action, file && (await sha256Hex(file)));
         tx = (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       }
       const what = action === "deliver" ? `Milestone ${idx} marked delivered` : action === "dispute" ? `Milestone ${idx} disputed` : `Milestone ${idx} claimed after review`;
@@ -258,7 +260,7 @@ export function EscrowTab({
   };
 
   const escrowId = state?.deployment.contracts.escrow.contractId ?? "";
-  const names = accountNames(state?.deployment.accounts, wallet?.meta.accountAddress);
+  const names = accountNames(state, wallet?.meta.accountAddress);
   const showcase = (state?.deployment.invoices ?? []).filter((i) => i.expectedStatus === "Funded" && invoices.some((x) => x.id === String(i.invoiceId)));
   const milestoneTxs = detail && inv ? releaseTxs(detail, txByMilestone[inv.id] ?? {}) : {};
   const receipt = detail && inv ? toReceipt(detail, escrowId, milestoneTxs) : null;
@@ -430,6 +432,8 @@ export function EscrowTab({
                   const r = detail?.receipts.find((x) => x.milestone_index === idx);
                   const canRelease = !released && (inv.status === "Funded" || inv.status === "PartiallyReleased");
                   const review = detail?.milestoneReview?.[idx];
+                  // The contract takes one delivery at a time, so a client never has two clocks running.
+                  const anotherInReview = detail?.milestoneReview?.some((x) => !x.released && x.delivered_at !== "0") ?? false;
                   const delivered = !!review && review.delivered_at !== "0" && !released;
                   const disputed = delivered && review.disputed;
                   // Older escrows do not report the arbiter timeout ("0" or missing).
@@ -453,7 +457,7 @@ export function EscrowTab({
                   }
                   const reviewOpen = delivered && !disputed && nowSecs < Number(review.review_ends_at);
                   const claimable = delivered && !disputed && nowSecs >= Number(review.review_ends_at);
-                  const canDeliver = canRelease && !delivered && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
+                  const canDeliver = canRelease && !delivered && !anotherInReview && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
                   const canDispute = reviewOpen && (signerKind === "wallet" || signerKind === "stellar");
                   return (
                     <li key={idx} className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-4 py-3">
@@ -498,9 +502,20 @@ export function EscrowTab({
                         </Button>
                       )}
                       {canDeliver && (
-                        <Button variant="secondary" onClick={() => reviewAction(idx, "deliver")} busy={busy === `deliver-${idx}`} disabled={busy !== null} testId={`deliver-${idx}`}>
-                          {plain ? "Mark as delivered" : "Mark delivered with Passkey"}
-                        </Button>
+                        <label className={`inline-flex cursor-pointer items-center rounded-lg border border-line bg-white px-3.5 py-2 text-[13px] font-semibold hover:border-ink ${busy ? "pointer-events-none opacity-50" : ""}`}>
+                          {busy === `deliver-${idx}` ? "Signing the delivery..." : plain ? "Deliver a file" : "Deliver (file SHA-256, Passkey)"}
+                          <input
+                            type="file"
+                            className="sr-only"
+                            disabled={busy !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (file) void reviewAction(idx, "deliver", file);
+                            }}
+                            data-testid={`deliver-${idx}`}
+                          />
+                        </label>
                       )}
                       {canDispute && (
                         <Button variant="ghost" onClick={() => reviewAction(idx, "dispute")} busy={busy === `dispute-${idx}`} disabled={busy !== null} testId={`dispute-${idx}`}>
@@ -523,8 +538,8 @@ export function EscrowTab({
               {(inv.status === "Funded" || inv.status === "PartiallyReleased") && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="contractor-protection">
                   {plain
-                    ? "Contractor protection: once the contractor marks a milestone delivered, the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
-                    : "Contractor protection: splits[0] calls mark_milestone_delivered, the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
+                    ? "Contractor protection: the contractor picks the finished file, and its fingerprint goes on Stellar (the file stays on this device). After that the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
+                    : "Contractor protection: splits[0] calls mark_milestone_delivered with the SHA-256 of the file, one milestone at a time; the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
                 </p>
               )}
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (

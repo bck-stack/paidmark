@@ -9,7 +9,8 @@ import {
 import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
-import { CctpPanel } from "./components/Rails";
+import { AnchorCard, CctpPanel } from "./components/Rails";
+import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
 import { isTelegramMiniApp } from "./telegramWebApp";
 import { payInvoice } from "./payInvoice";
@@ -34,6 +35,13 @@ const STATUS_TONE = {
   Completed: "forest",
   Refunded: "brick",
 } as const;
+
+/** What a finished step is called in the result box. */
+const TX_LABEL: Record<string, string> = {
+  dispute: "Dispute recorded, the money stays locked",
+  "decide-client": "Refunded to the client",
+  "decide-studio": "Paid to the studio",
+};
 
 type MarketQuote = FxQuoteJson & { cpuInstructions: number };
 
@@ -137,13 +145,16 @@ export function ClientCheckout({
   const drift = isDraft && detail.liveQuote ? slippageBps(BigInt(inv.quoted_pay_amount_stroops), BigInt(detail.liveQuote.pay_amount_stroops)) : null;
   const withinGuard = drift === null || drift <= inv.max_slippage_bps;
   const payoutBase = BigInt(dueStroops || "0");
+  const withMargin = ((payoutBase * 101n) / 100n).toString();
   const stillLocked = payoutBase - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
   const untouched = !isDraft && stillLocked === payoutBase;
   const splitShares = splitAmount(payoutBase, inv.splits.map((s) => s.bps));
-  const names = accountNames(state?.deployment.accounts, wallet?.meta.accountAddress);
+  const names = accountNames(state, wallet?.meta.accountAddress);
   const seller = sellerIdentity(inv.creator, { apiCreator: state?.apiCreator, ownAccount: wallet?.meta.accountAddress });
-  // A fresh demo invoice keeps this invoice's rail: USDC stays USDC, XLM stays XLM.
-  const freshPay: PayAsset = inv.pay_symbol === "USDC" ? "USDC" : "XLM";
+  // A fresh demo invoice keeps this invoice's asset.
+  const freshPay: PayAsset = inv.pay_symbol === "USDC" || inv.pay_symbol === "EURC" ? inv.pay_symbol : "XLM";
+  // EUR billed in EURC: face value, no exchange rate anywhere.
+  const oneToOne = inv.pay_symbol === "EURC" && currency === "EUR";
   const fresh = freshDemoInvoice(freshPay);
   const receipt = toReceipt(detail, escrowId, txByMilestone);
 
@@ -224,6 +235,33 @@ export function ClientCheckout({
     );
   };
 
+  const dispute = () =>
+    run("dispute", async () => {
+      const prep = await api.milestonePrepare(Number(inv.id), nextMilestone, "dispute");
+      return (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
+    });
+  const decide = (payStudio: boolean) => {
+    const idx = nextMilestone;
+    return run(
+      payStudio ? "decide-studio" : "decide-client",
+      async () => (await api.studioArbitrate(Number(inv.id), idx, payStudio)).tx,
+      (tx) => payStudio && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
+    );
+  };
+  // An account without a payment, for a client whose money still has to come from somewhere else.
+  const openAccount = async () => {
+    setBusy("account");
+    setError(null);
+    try {
+      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", true));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const onOpenAccount = !wallet && !inv.payer ? () => void openAccount() : undefined;
+
   return (
     <Shell>
       {exhausted && (
@@ -275,7 +313,8 @@ export function ClientCheckout({
             <span className="font-semibold text-ink">
               {fromE7(dueStroops, 4)} {inv.pay_symbol}
             </span>
-            {!isDraft && inv.locked_fx_rate_e7 !== "0" && (
+            {oneToOne && <span className="text-ink-faint"> 1 EUR is 1 EURC, no exchange rate</span>}
+            {!isDraft && !oneToOne && inv.locked_fx_rate_e7 !== "0" && (
               <span className="text-ink-faint">
                 {" "}
                 at {fromE7(inv.locked_fx_rate_e7, 7)} {inv.pay_symbol} per {currency}
@@ -357,12 +396,16 @@ export function ClientCheckout({
             </div>
           )}
           {active && nextMilestone >= 0 && (
-            <div>
-              <Button variant="cobalt" onClick={release} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || releaseSigner === null} testId="checkout-release">
-                {releaseLabel(releaseSigner)}
-              </Button>
-              <p className="mt-1.5 text-[12px] text-ink-faint" data-testid="checkout-release-note">
-                {releaseSigner === null
+            <ReviewCard
+              inv={inv}
+              review={detail.milestoneReview?.[nextMilestone] ?? null}
+              index={nextMilestone}
+              demoStudio={!!state && inv.splits[0]?.recipient === state.demoStudio.contractor}
+              signer={releaseSigner}
+              busy={busy}
+              releaseLabel={releaseLabel(releaseSigner)}
+              releaseNote={
+                releaseSigner === null
                   ? "The payer passkey for this invoice is not in this browser."
                   : releaseSigner === "wallet" && wallet
                     ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Paidmark's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
@@ -370,9 +413,13 @@ export function ClientCheckout({
                       ? `Signed in the Freighter (Varial) extension by the account that paid. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the network fee.`
                       : paidByExternalDemo
                         ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
-                        : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`}
-              </p>
-            </div>
+                        : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
+              }
+              onApprove={() => void release()}
+              onDispute={() => void dispute()}
+              onDecide={(payStudio) => void decide(payStudio)}
+              onReload={load}
+            />
           )}
           {arrived && canWalletPay && (
             <div className="rounded-lg border border-forest/30 bg-forest-wash p-3 text-[13px]" data-testid="arrived-pay">
@@ -413,6 +460,16 @@ export function ClientCheckout({
                 )}
                 {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
                 <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                {lastDeposit.returned && (
+                  <KV
+                    k="Too much, sent back to you"
+                    v={
+                      <span data-testid="deposit-returned">
+                        {fromE7(lastDeposit.returned.amountStroops, 7)} {inv.pay_symbol} <TxLink hash={lastDeposit.returned.txHash} />
+                      </span>
+                    }
+                  />
+                )}
                 <KV k="Bound payer (refunds go here)" v={<AddressLink address={lastDeposit.payer} />} />
                 <KV k="Network fee" v={<span className="font-semibold text-forest">sponsored (fee bump)</span>} />
               </div>
@@ -421,7 +478,7 @@ export function ClientCheckout({
           {lastTx && (
             <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="checkout-tx">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="forest">{lastTx.what}</Badge>
+                <Badge tone="forest">{TX_LABEL[lastTx.what] ?? lastTx.what}</Badge>
                 <TxLink hash={lastTx.txHash} label="View on Stellar Expert" />
               </div>
               <div className="mt-2 divide-y divide-forest/15">
@@ -443,12 +500,16 @@ export function ClientCheckout({
           <ErrorNote error={error} />
         </section>
 
-        <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} />
+        <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} fileHashes={detail.milestoneReview?.map((r) => r.file_hash)} />
 
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="min-w-0">
-            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Live Reflector FX</p>
-            {market ? (
+            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">{oneToOne ? "Exchange rate" : "Live Reflector FX"}</p>
+            {oneToOne ? (
+              <p className="text-[13px] text-ink-soft" data-testid="checkout-one-to-one">
+                None. The invoice is in euros and is paid in EURC, Circle's euro stablecoin: {fromE7(inv.invoice_amount_e7, 2)} EUR is {fromE7(inv.invoice_amount_e7, 2)} EURC, today and on the day you pay.
+              </p>
+            ) : market ? (
               <div className="divide-y divide-line" data-testid="checkout-quote">
                 <KV k={`Market today`} v={`${fromE7(market.pay_amount_stroops, 4)} ${inv.pay_symbol}`} />
                 <KV k={`Rate (${inv.pay_symbol} per ${currency})`} v={fromE7(market.fx_rate_e7, 7)} />
@@ -458,12 +519,12 @@ export function ClientCheckout({
             ) : (
               <p className="text-[13px] text-ink-faint">Fetching live quote...</p>
             )}
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            {!oneToOne && <div className="mt-2 flex flex-wrap gap-1.5">
               <Badge tone={withinGuard ? "forest" : "brick"}>
                 Slippage guard {inv.max_slippage_bps} bps{drift !== null ? `, drift ${drift} bps` : ""}
               </Badge>
               <Badge tone="muted">Staleness and depeg guarded</Badge>
-            </div>
+            </div>}
             {!withinGuard && (
               <p className="mt-2 text-[12px] text-brick">Live FX moved beyond this invoice's guard; the contract would reject funding right now.</p>
             )}
@@ -565,7 +626,8 @@ export function ClientCheckout({
           {isDraft && inv.pay_symbol === "USDC" && (
             <>
               {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
-              <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={((BigInt(dueStroops || "0") * 101n) / 100n).toString()} onArrived={onArrived} />
+              <AnchorCard wallet={wallet} payStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
+              <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
             </>
           )}
           <ReturnDeposit inv={inv} />

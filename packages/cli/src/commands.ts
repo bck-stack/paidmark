@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   CURRENCY_SYMBOL,
+  PAY_SYMBOLS,
   auditEscrow,
   buildWebAuthnSigScVal,
   bytesToHex,
@@ -13,6 +14,7 @@ import {
   formatUsdE7,
   fromE7,
   parseInvoiceAddress,
+  payProblem,
   rpIdHash,
   scv,
   signWithSoftwarePasskey,
@@ -27,6 +29,7 @@ import {
   type InvoiceCurrency,
   type InvoiceJson,
   type MilestoneReceiptJson,
+  type PaySymbol,
   type xdr,
 } from "@paidmark/sdk";
 
@@ -143,7 +146,9 @@ export async function cmdQuote(chain: Chain, d: Deployment, flags: ParsedArgs["f
   const currency = String(flags.currency ?? "EUR").toUpperCase() as InvoiceCurrency;
   if (!(currency in CURRENCY_SYMBOL)) throw new Error("--currency must be EUR or USD");
   const pay = String(flags.pay ?? "XLM").toUpperCase();
-  if (pay !== "XLM" && pay !== "USDC") throw new Error("--pay must be XLM or USDC");
+  if (!(PAY_SYMBOLS as readonly string[]).includes(pay)) throw new Error("--pay must be USDC, EURC or XLM");
+  const problem = payProblem(currency, pay as PaySymbol);
+  if (problem) throw new Error(problem);
   const amount = toE7(String(flags.amount ?? "100"));
   if (amount <= 0n) throw new Error("--amount must be positive");
   const r = await chain.read<FxQuoteJson>(d.contracts.fxGuard.contractId, "quote_settlement", [

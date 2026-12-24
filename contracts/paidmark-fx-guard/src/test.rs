@@ -114,6 +114,44 @@ fn constructor_rejects_invalid_params() {
 }
 
 #[test]
+fn eur_in_eurc_is_face_value_with_and_without_prices() {
+    let t = setup();
+    let quote = |t: &Setup| {
+        t.guard.quote_settlement(
+            &symbol_short!("EUR"),
+            &1_000_000_001,
+            &symbol_short!("EURC"),
+        )
+    };
+    let q = quote(&t);
+    assert_eq!(q.pay_amount_stroops, 1_000_000_001);
+    assert_eq!(q.fx_rate_e7, 10_000_000);
+    assert_eq!(q.invoice_usd_e7, 1_070_200_001);
+    assert_eq!(q.oracle_timestamp, NOW);
+    t.fiat.remove_price(&symbol_short!("EUR"));
+    let q = quote(&t);
+    assert_eq!(q.pay_amount_stroops, 1_000_000_001);
+    assert_eq!((q.invoice_usd_e7, q.oracle_timestamp), (0, 0));
+    // Only the euro is redeemable one to one: other pairs still need a price.
+    assert!(t
+        .guard
+        .try_quote_settlement(
+            &symbol_short!("USDC"),
+            &1_000_000_000,
+            &symbol_short!("EURC")
+        )
+        .is_ok());
+    assert_eq!(
+        t.guard.try_quote_settlement(
+            &symbol_short!("EUR"),
+            &1_000_000_000,
+            &symbol_short!("USDC")
+        ),
+        Err(Ok(PaidmarkError::OracleUnavailable))
+    );
+}
+
+#[test]
 fn eur_uses_the_real_fiat_rate_not_the_eurc_token() {
     let t = setup();
     let eur = t.guard.get_usd_price(&symbol_short!("EUR"));

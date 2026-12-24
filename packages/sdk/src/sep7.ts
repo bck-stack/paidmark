@@ -15,6 +15,10 @@ export const SEP7_PAY_PREFIX = "web+stellar:pay";
 export const SEP7_MAX_MSG_LENGTH = 300;
 /** Issuer of Circle's Testnet USDC; its SAC is `TESTNET.usdcSac`. */
 export const TESTNET_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+/** Issuer of Circle's Testnet EURC; its SAC is `TESTNET.eurcSac`. */
+export const TESTNET_EURC_ISSUER = "GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO";
+/** Issuer of a settlement asset, or undefined for native XLM. */
+export const testnetIssuerOf = (symbol: string): string | undefined => ({ USDC: TESTNET_USDC_ISSUER, EURC: TESTNET_EURC_ISSUER })[symbol];
 
 export interface Sep0007PayParams {
   /** `W...` invoice address (or any valid `G...`, `M...` or `C...` address). */

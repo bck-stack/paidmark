@@ -59,6 +59,8 @@ export interface Deployment {
     chainlinkProxy?: string;
     nativeXlmSac: string;
     usdcSac: string;
+    /** Circle Testnet EURC, for euro invoices settled one to one. */
+    eurcSac?: string;
     cctp?: { domain: number; tokenMessengerMinter: string; messageTransmitter: string; cctpForwarder: string };
     testAnchor?: { domain: string; webAuthForContractsEndpoint: string; webAuthContractId: string; transferServerSep24: string };
   };
@@ -82,10 +84,6 @@ export interface Deployment {
     contractorPasskeyAccount: string;
     taxVault: string;
     studioOps: string;
-    /** USDC-capable tax vault (`G...` with a Circle Testnet USDC trustline); the default USDC split recipient. */
-    usdcTaxVault?: string;
-    /** USDC-capable studio ops account (`G...` with a Circle Testnet USDC trustline). */
-    usdcStudioOps?: string;
     /** Studio passkey smart account that signed `create_invoice` and `cancel_invoice` as creator (Proof #15). */
     studioSellerPasskeyAccount?: string;
     externalPayer: string;

@@ -8,11 +8,12 @@ import type {
   FxQuoteJson,
   InvoiceJson,
   MilestoneReceiptJson,
+  PaySymbol,
   ReflectorSnapshot,
   Sep24Transaction,
   WebAuthnSigDataJson,
 } from "@paidmark/sdk/browser";
-import { errorMessage } from "@paidmark/sdk/browser";
+import { PAY_SYMBOLS, errorMessage, payProblem } from "@paidmark/sdk/browser";
 
 export type { AuditReport };
 
@@ -39,10 +40,14 @@ export interface AppState {
   stats: EscrowStatsJson;
   invoices: InvoiceView[];
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
+  /** Testnet EURC the demo can still hand to visitors, in stroops. */
+  demoEurcStroops: string;
   /** Fee sponsor, escrow arbiter and recovery guardian: three distinct keys when `roleSeparation` is true. */
   roles?: { roleSeparation: boolean; feeSponsor: string; escrowArbiter: string; recoveryGuardian: string; relayerChannel: string };
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet?: { account: string | null };
+  /** The demo studio: recipients of an invoice created without splits. */
+  demoStudio: { contractor: string; taxVault: string; studioOps: string };
   /** Creator of invoices made through this API; only those can be cancelled from the UI. */
   apiCreator?: string;
   deployment: Pick<
@@ -100,6 +105,8 @@ export interface MilestoneReview {
   disputed_at?: string;
   /** `disputed_at + 14 days`: after it an unresolved dispute no longer blocks `refund_expired`. "0" when not disputed. */
   dispute_timeout_at?: string;
+  /** SHA-256 the contractor signed with the delivery; null before one. */
+  file_hash?: string | null;
 }
 
 export interface PrepareInfo {
@@ -154,6 +161,8 @@ export interface LockedDeposit {
   lockedRate: string;
   /** The demo wallet's own transfer, when it paid. */
   transfer?: { txHash: string; explorerUrl: string; amountStroops: string; memo: null } | null;
+  /** What came in above the amount due, already sent back to the payer. */
+  returned?: { txHash: string; amountStroops: string } | null;
 }
 
 export interface DepositBoxInfo {
@@ -262,25 +271,32 @@ export interface NotifiedEvent {
 
 export interface Notifications {
   delivery: { invoiceId: number; endpoint: string; demo: boolean; closed: boolean; events: NotifiedEvent[] } | null;
-  studio: { online: boolean; backAt: string | null; turnedAway: number; received: number; repeats: number; started: boolean; files: number[] } | null;
+  studio: { online: boolean; backAt: string | null; turnedAway: number; received: number; repeats: number; started: boolean; delivered: number[]; files: number[] } | null;
+  /** Telegram link that follows this invoice; null without a bot. */
+  follow: string | null;
 }
 
 /** `webhookUrl` of the studio whose server is part of the demo. */
 export const DEMO_STUDIO = "demo-studio";
 
 /** Settlement assets a fresh demo invoice can use. */
-export type PayAsset = "XLM" | "USDC";
+export type PayAsset = PaySymbol;
+
+/** Choices for an invoice in `currency`: EURC settles euro invoices only. */
+export const payOptions = (currency: "EUR" | "USD"): { value: PayAsset; label: string }[] =>
+  PAY_SYMBOLS.filter((pay) => payProblem(currency, pay) === null).map((pay) => ({ value: pay, label: pay }));
 
 /**
  * Demo-invoice shape used by the 1-click "fresh live demo invoice" flows,
  * 50/50 milestones. USDC (the default rail) bills 5 EUR, well under the
- * demo payer's 25 USDC SDEX top-up cap; XLM bills 25 EUR.
+ * demo payer's 25 USDC SDEX top-up cap; EURC bills 2 EUR, because its test
+ * stock comes from a faucet; XLM bills 25 EUR.
  */
 export function freshDemoInvoice(pay: PayAsset = "USDC") {
   return {
-    reference: pay === "USDC" ? "EU Brand Retainer (live USDC demo)" : "Website Rebuild Phase 2 (live demo)",
+    reference: { USDC: "EU Brand Retainer (live USDC demo)", EURC: "EU Brand Retainer (live EURC demo)", XLM: "Website Rebuild Phase 2 (live demo)" }[pay],
     currency: "EUR",
-    amount: pay === "USDC" ? "5" : "25",
+    amount: { USDC: "5", EURC: "2", XLM: "25" }[pay],
     pay,
     slippageBps: 150,
     expiryDays: 30,
@@ -293,7 +309,7 @@ export function freshDemoInvoice(pay: PayAsset = "USDC") {
 }
 
 /**
- * Creates a fresh demo invoice in `pay` (USDC or XLM) and funds it from the
+ * Creates a fresh demo invoice in `pay` and funds it from the
  * demo payer passkey (the API buys missing Testnet USDC on the SDEX); returns its id.
  */
 export async function openFreshDemoInvoice(pay: PayAsset = "USDC"): Promise<number> {
@@ -309,7 +325,7 @@ export async function openFreshDemoInvoice(pay: PayAsset = "USDC"): Promise<numb
  */
 export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
   return {
-    reference: pay === "USDC" ? "Be the Client (my passkey, USDC)" : "Be the Client (my passkey, XLM)",
+    reference: `Be the Client (my passkey, ${pay})`,
     currency: "EUR",
     amount: "2",
     pay,
@@ -324,13 +340,16 @@ export function ownPasskeyInvoice(pay: PayAsset, payer: string) {
   } as const;
 }
 
+/** True while the demo holds enough Testnet EURC to pay a visitor's 2 EUR invoice. */
+export const demoPaysEurc = (state: AppState | null): boolean => BigInt(state?.demoEurcStroops ?? "0") >= 20_000_000n;
+
 /**
- * The first screen's "pay it as your client": an unpaid 2 EUR invoice in USDC. A visitor without a
+ * The first screen's "pay it as your client": an unpaid 2 EUR invoice in USDC, or in EURC. A visitor without a
  * passkey gets an invoice that any payer can settle, so its checkout opens the account and pays at once.
  */
-export async function openClientInvoice(payer: string | null): Promise<number> {
-  if (payer) return openOwnPasskeyInvoice("USDC", payer);
-  const { reference: _, payer: __, ...terms } = ownPasskeyInvoice("USDC", "");
+export async function openClientInvoice(payer: string | null, pay: PayAsset = "USDC"): Promise<number> {
+  if (payer) return openOwnPasskeyInvoice(pay, payer);
+  const { reference: _, payer: __, ...terms } = ownPasskeyInvoice(pay, "");
   return (await api.createInvoice({ ...terms, reference: "Logo design, final files" })).invoiceId;
 }
 
@@ -506,8 +525,12 @@ export const api = {
     call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release/submit`, body),
   releaseDemo: (id: number, milestoneIndex: number) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
-  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute") =>
-    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`),
+  /** `fileHash` (SHA-256 hex of the delivered file) goes with `deliver`. */
+  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", fileHash?: string) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, fileHash ? { fileHash } : undefined),
+  studioDeliver: (id: number) => call<{ delivered: { milestoneIndex: number; txHash: string } | null }>("POST", `/api/invoices/${id}/studio/deliver`),
+  studioArbitrate: (id: number, milestoneIndex: number, payStudio: boolean) =>
+    call<{ txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/studio/arbitrate`, { milestoneIndex, payStudio }),
   milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>

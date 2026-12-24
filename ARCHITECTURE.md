@@ -111,6 +111,8 @@ Requote: `requote_invoice(invoice_id)` needs the creator's auth and a `Draft` be
 
 Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed. Each price has a second source: the Chainlink EURC/USD feed for `EUR`, RedStone for `XLM` and `USDC`. When both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale second price skips the comparison, so an outage of a second source does not stop payments.
 
+`EURC` is accepted for EUR invoices only and has no price at all: the quote is the face value, one to one, and neither the slippage guard nor an oracle outage touches it. This assumes that the client and the studio both take one EURC for one euro, which is what they agree to when the invoice names EURC.
+
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
 
 - staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 86,400 s for Chainlink and RedStone) gives `StaleOraclePrice`;
@@ -135,18 +137,20 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 ## Contractor review window
 
 ```text
-Funded --mark_milestone_delivered (splits[0], before expiry)--> Delivered (review until delivered_at + 7 days)
+Funded --mark_milestone_delivered(file_hash) (splits[0], before expiry, one milestone at a time)--> Delivered (review until delivered_at + 7 days)
 Delivered --dispute_milestone (payer, inside window)--> Disputed
 Delivered --claim_milestone_after_review (anyone, after window)--> Released (0-dust split)
 Disputed --resolve_dispute(true) (arbiter)--> Released
-Disputed --resolve_dispute(false) (arbiter)--> Funded (flags cleared)
+Disputed --resolve_dispute(false) (arbiter)--> Refunded (all money still held returns to the payer in the same transaction)
 Disputed --14 days without resolve_dispute (DISPUTE_TIMEOUT_SECS)--> refund_expired unblocked after expiry (claim stays blocked)
 any unreleased --release_milestone (payer)--> Released
 ```
 
-- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64`, `MilestoneDisputed(invoice_id, index) -> bool` and `MilestoneDisputedAt(invoice_id, index) -> u64`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed, disputed_at, dispute_timeout_at }` per milestone (`dispute_timeout_at = disputed_at + 14 days`, both 0 unless disputed).
+- A delivery names the SHA-256 of the file (`MissingDeliveryHash` #35 for an empty one). The hash stays readable after the payout, so the client can compare the file it got with the file it was asked to approve.
+- While one milestone is under review, the next cannot be delivered. The client therefore never faces several review windows at once.
+- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64`, `MilestoneDisputed(invoice_id, index) -> bool` and `MilestoneDisputedAt(invoice_id, index) -> u64`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed, disputed_at, dispute_timeout_at, file_hash }` per milestone (`dispute_timeout_at = disputed_at + 14 days`, both 0 unless disputed).
 - `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed and its 14-day arbiter timeout has not passed. After the timeout the dispute no longer blocks them, so an absent arbiter can never trap escrow. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32).
-- `claim_milestone_after_review` and `resolve_dispute(.., true)` share `release_inner` with `release_milestone`, so the 0-dust rules above hold for every release path. Any release clears the milestone's review keys.
+- `claim_milestone_after_review` and `resolve_dispute(.., true)` share `release_inner` with `release_milestone`, so the 0-dust rules above hold for every release path. Any release clears the milestone's review keys except the file hash.
 - API: `GET /api/invoices/:id` includes `milestoneReview`; `POST /api/invoices/:id/milestones/:idx/deliver/prepare` and `.../dispute/prepare` return a passkey challenge for the lead contractor or the payer, `POST /api/invoices/:id/milestones/submit` submits it, and `POST /api/invoices/:id/milestones/:idx/claim` relays the permissionless claim.
 
 ## Invariants

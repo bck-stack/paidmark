@@ -67,7 +67,7 @@ function harness(over: { status?: string; payer?: string | null; held?: bigint |
   Object.assign(svc as unknown as Record<string, unknown>, {
     ensureExternalWallet: async () => external,
     xlmBalance: async () => 100_000_000n,
-    usdcLine: async () => o.line,
+    creditLine: async () => o.line,
     submitClassic: async () => {
       effects.push("changeTrust");
       return "cd".repeat(32);

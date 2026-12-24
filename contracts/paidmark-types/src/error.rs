@@ -45,4 +45,6 @@ pub enum PaidmarkError {
     /// `refund_unallocated_deposit` asked for more than the escrow holds
     /// outside every invoice (`balance - tracked_balance`).
     InsufficientUnallocated = 34,
+    /// `mark_milestone_delivered` without the SHA-256 of the delivered work.
+    MissingDeliveryHash = 35,
 }

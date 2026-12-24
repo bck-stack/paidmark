@@ -19,6 +19,7 @@ import {
   isPublicAddress,
   makeSender,
   scopedStore,
+  type DeliveryEngineOptions,
   type DeliveryStore,
   type LedgerEvent,
   type SendResult,
@@ -40,7 +41,7 @@ const event = (n: number, name: string, data: Record<string, unknown> = {}, invo
 });
 
 /** An engine on a fake clock, with a ledger and a studio's server that the test controls. */
-function bench(store: DeliveryStore = new MemoryStore(), ledger: LedgerEvent[] = []) {
+function bench(store: DeliveryStore = new MemoryStore(), ledger: LedgerEvent[] = [], notifyChat?: DeliveryEngineOptions["notifyChat"]) {
   const clock = { now: 1_000_000 };
   const answer: { next: SendResult } = { next: { status: 200, error: null } };
   const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
@@ -59,6 +60,7 @@ function bench(store: DeliveryStore = new MemoryStore(), ledger: LedgerEvent[] =
       return answer.next;
     },
     demoUrl: (id) => `http://127.0.0.1:1/webhooks/${id}`,
+    notifyChat,
   });
   return { clock, answer, sent, scans, engine, ledger, store };
 }
@@ -258,6 +260,46 @@ it("keeps the invoices of two escrow contracts apart", async () => {
   expect(await scopedStore(store, "CA").list("sub:")).toEqual([{ key: "sub:1", value: { url: "a" } }]);
 });
 
+describe("chats that follow an invoice", () => {
+  const at = Date.parse("2026-12-24T10:00:00Z");
+  it("hear of a delivery and of money that moves, once, only from the moment they asked, and are forgotten at the end", async () => {
+    const told: [number, string][] = [];
+    const store = new MemoryStore();
+    const b = bench(store, [event(100, "invoice_created"), { ...event(101, "milestone_released", { milestone_index: 0 }), closedAt: "2026-12-24T09:59:00Z" }], async (chat, n) => void told.push([chat, n.type]));
+    b.clock.now = at;
+    const follow = (chatId: number) => b.engine.follow({ invoiceId: 1026, chatId, fromLedger: 100, milestones: 2 });
+    expect(await follow(5)).toBe(true);
+    expect(await follow(5)).toBe(true);
+    expect(await follow(6)).toBe(true);
+    b.engine.close();
+    await b.engine.tick();
+    expect(told).toEqual([]);
+    expect(b.sent).toHaveLength(0);
+    expect(b.engine.status(1026)).toBeNull();
+
+    expect(await b.engine.unfollow(6)).toBe(1);
+    b.ledger.push(event(102, "milestone_delivered", { milestone_index: 1 }), event(103, "milestone_released", { milestone_index: 1 }));
+    await b.engine.tick();
+    await b.engine.tick();
+    b.engine.close();
+    expect(told).toEqual([[5, "milestone.delivered"], [5, "milestone.released"]]);
+    expect(((await store.list("sub:"))[0]!.value as { chats: unknown[]; closed: boolean })).toMatchObject({ chats: [], closed: true });
+  });
+
+  it("a studio's server and a chat hear of the same invoice, and a chat that refuses holds nobody up", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const b = bench(undefined, [event(101, "milestone_delivered", { milestone_index: 0 })], async () => Promise.reject(new Error("Forbidden")));
+    b.clock.now = at;
+    await b.engine.follow({ invoiceId: 1026, chatId: 5, fromLedger: 100, milestones: 2 });
+    await subscribe(b);
+    b.engine.close();
+    await b.engine.tick();
+    b.engine.close();
+    expect(types(b)).toEqual(["milestone.delivered"]);
+    expect(console.warn).toHaveBeenCalledOnce();
+  });
+});
+
 describe("where a webhook may go", () => {
   it.each([
     ["http://studio.example.com/", "https://"],
@@ -346,6 +388,32 @@ describe("demo studio", () => {
     expect((await l.status()).studio).toMatchObject({ files: [0], received: 3, repeats: 1 });
   });
 
+  it("delivers by itself after the payment, shows a marked preview, and commits to the file it hands over later", async () => {
+    const hashes: string[] = [];
+    let open = 0;
+    const store = new MemoryStore();
+    const studio = new DemoStudio(store, () => "s", Date.now, async (_id, fileHash) => {
+      if (open > 1) return null;
+      hashes.push(fileHash(open));
+      return { milestoneIndex: open++ };
+    });
+    const { signPayload } = await import("../src/webhooks.js");
+    const hear = (id: string, type: string, data: object = {}) => {
+      const body = JSON.stringify({ id, type, data: { invoiceId: 9, ...data } });
+      return studio.receive(9, body, signPayload(Buffer.from("s"), body));
+    };
+    expect(studio.preview(9, 0)).toBeNull();
+    expect(await hear("a", "invoice.funded")).toBe(204);
+    await vi.waitFor(() => expect(studio.status(9).delivered).toEqual([0]));
+    expect(studio.preview(9, 0)).toContain("PREVIEW");
+    expect(studio.file(9, 0)).toBeNull();
+    expect(await hear("b", "milestone.released", { milestone_index: 0 })).toBe(204);
+    await vi.waitFor(() => expect(studio.status(9).delivered).toEqual([0, 1]));
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(studio.file(9, 0)!).digest("hex")).toBe(hashes[0]);
+    expect(studio.file(9, 0)).not.toContain("PREVIEW");
+  });
+
   it("comes back on its own after ten minutes, and keeps its files over a restart", async () => {
     let now = 0;
     const store = new MemoryStore();
@@ -365,7 +433,7 @@ describe("demo studio", () => {
     const bad = await postJson(l.base, "/api/invoices/create", { ...l.terms, webhookUrl: "https://10.0.0.1/" });
     expect(bad.status).toBe(400);
     expect(JSON.stringify(await bad.json())).toContain("public host name");
-    expect(await l.status()).toEqual({ delivery: null, studio: null });
+    expect(await l.status()).toEqual({ delivery: null, studio: null, follow: null });
     expect((await postJson(l.base, "/api/invoices/1026/studio", { online: false })).status).toBe(404);
     const off = await listen(createApp(makeService()));
     cleanup.push(() => off.server.close());

@@ -118,6 +118,8 @@ export function makeService(overrides: Partial<ApiService> = {}): ApiService {
       lockedRate: "1",
     }),
     milestonePrepare: async (_id, _idx, action) => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: C, action, expiresAtLedger: 1 }),
+    studioDeliver: async () => null,
+    studioArbitrate: async () => ({ txHash: TX_HASH, tx }),
     claimMilestone: async () => ({ txHash: TX_HASH, tx, receipt: { milestone_index: 0 } }),
     selfTest: async () => ({ pass: true, passed: 5, total: 5, elapsedMs: 1, xlmSpent: "0", checks: [] }),
     receipt: async () => ({}) as never,

@@ -13,6 +13,7 @@ import type {
   Sep24Transaction,
   WebAuthnSigDataJson,
   WithdrawalTransfer,
+  PaySymbol,
 } from "@paidmark/sdk";
 import type { AnchorInfo, Sep24InteractiveResult, Sep45Challenge, Sep45TokenResult } from "./anchor.js";
 
@@ -85,10 +86,17 @@ export interface HealthInfo {
     chainlinkProxy?: string;
     nativeXlmSac: string;
     usdcSac: string;
+    eurcSac?: string;
     cctpTokenMessengerMinter?: string;
     cctpMessageTransmitter?: string;
     cctpForwarder?: string;
   };
+}
+
+export interface DemoStudioAccounts {
+  contractor: string;
+  taxVault: string;
+  studioOps: string;
 }
 
 export interface StateInfo {
@@ -98,9 +106,13 @@ export interface StateInfo {
   stats: EscrowStatsJson;
   invoices: InvoiceView[];
   sponsor: { publicKey: string; xlmBalance: string | null; active: boolean };
+  /** Testnet EURC the demo can still hand to visitors, in stroops. Its only source is Circle's faucet. */
+  demoEurcStroops: string;
   roles?: RoleKeys;
   demoPayer: { account: string | null; xlmBalanceStroops: string | null };
   externalWallet: { account: string | null };
+  /** Recipients of an invoice created without splits: the demo studio, whose keys this server holds. */
+  demoStudio: DemoStudioAccounts;
   /** Creator address of invoices made through this API (its relayer channel); only these can be cancelled here. */
   apiCreator: string;
   deployment: Pick<
@@ -161,6 +173,8 @@ export interface MilestoneReviewJson {
   disputed: boolean;
   disputed_at: string;
   dispute_timeout_at: string;
+  /** SHA-256 the contractor signed at delivery, hex; kept after the payout. Null before a delivery. */
+  file_hash: string | null;
 }
 
 /** Contractor (`deliver`) or payer (`dispute`) action that needs a passkey signature. */
@@ -170,7 +184,7 @@ export interface CreateInvoiceInput {
   reference: string;
   currency: "EUR" | "USD";
   amount: string;
-  pay: "XLM" | "USDC";
+  pay: PaySymbol;
   slippageBps: number;
   expiryDays: number;
   milestones: { label: string; bps: number }[];
@@ -254,6 +268,8 @@ export interface FundFromBoxResult {
   fundedStroops: string;
   fundingMethod: string;
   lockedRate: string;
+  /** What came in above the amount due, already sent back to the payer. */
+  returned: { txHash: string; amountStroops: string } | null;
 }
 
 export interface RefundBoxResult {
@@ -529,7 +545,7 @@ export interface StatsInfo {
 export interface ApiService {
   health(): HealthInfo;
   state(): Promise<StateInfo>;
-  quote(currency: "EUR" | "USD", amount: string, pay: "XLM" | "USDC"): Promise<QuoteInfo>;
+  quote(currency: "EUR" | "USD", amount: string, pay: PaySymbol): Promise<QuoteInfo>;
   getInvoice(id: number): Promise<InvoiceDetail>;
   deployPasskey(input: DeployPasskeyInput): Promise<DeployPasskeyResult>;
   getPasskey(accountId: string): Promise<PasskeyAccountInfo>;
@@ -569,7 +585,12 @@ export interface ApiService {
   fundFromBox(id: number, input: FundFromBoxInput): Promise<FundFromBoxResult>;
   refundBox(id: number, payer: string): Promise<RefundBoxResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
-  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction): Promise<PrepareInfo>;
+  /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
+  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string): Promise<PrepareInfo>;
+  /** Demo studio invoices only: the studio delivers its next open milestone; null when there is nothing to deliver. */
+  studioDeliver(id: number, fileHash: (milestoneIndex: number) => string): Promise<{ milestoneIndex: number; txHash: string; tx: TxInfo } | null>;
+  /** Demo studio invoices only: the arbiter decides an open dispute. */
+  studioArbitrate(id: number, milestoneIndex: number, payStudio: boolean): Promise<{ txHash: string; tx: TxInfo }>;
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   selfTest(): Promise<SelfTestResult>;
   receipt(id: number): Promise<ReceiptInfo>;

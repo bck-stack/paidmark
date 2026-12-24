@@ -43,7 +43,7 @@ describe("agent and integrator discovery", () => {
     expect(t).toContain("https://t.me/waybill_pay_bot");
     expect(t).toContain("- Mini App: https://paidmark.onrender.com/?tg=1 (self-hosted bridge, 0 external scripts)");
     expect(t).toContain("checkout https://paidmark.onrender.com/?invoice=1003&tg=1");
-    expect(t).toContain("- Callback buttons: cb:quote:<amount>:<EUR|USD>:<XLM|USDC>, cb:invoice:<id>, cb:stats, cb:proofs, cb:help");
+    expect(t).toContain("- Callback buttons: cb:quote:<amount>:<EUR|USD>:<XLM|USDC|EURC>, cb:invoice:<id>, cb:stats, cb:proofs, cb:help");
     expect(t).toContain("GET https://paidmark.onrender.com/api/telegram/status");
     expect(t).toContain("X-Paidmark-Signature-256");
     expect(t).toContain(hub.fingerprint);

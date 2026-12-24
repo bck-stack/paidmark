@@ -212,7 +212,10 @@ export interface Delivery {
 
 export interface Subscription {
   invoiceId: number;
+  /** Empty when only chats follow the invoice and no server does. */
   url: string;
+  /** Telegram chats that asked to be told, and since when (ms). */
+  chats?: { id: number; since: number }[];
   fromLedger: number;
   createdAt: number;
   milestones: number;
@@ -264,9 +267,16 @@ export interface DeliveryEngineOptions {
   send?: Send;
   /** Address of the built-in demo studio's receiver for an invoice. */
   demoUrl?: (invoiceId: number) => string;
+  /** Tells one chat about a step of an invoice it follows. */
+  notifyChat?: (chatId: number, news: { invoiceId: number; type: WebhookEventType; txHash: string }) => Promise<void>;
   now?: () => number;
   log?: (line: string) => void;
 }
+
+/** Steps a client wants to hear about: work to review, and where the money went. */
+const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set(["milestone.delivered", "milestone.dispute_resolved", "milestone.released", "invoice.refunded"]);
+/** Chats per invoice: the client, the studio, and a few people around them. */
+const MAX_CHATS = 5;
 
 export class DeliveryEngine {
   private readonly subs = new Map<number, Subscription>();
@@ -306,13 +316,51 @@ export class DeliveryEngine {
       const problem = endpointProblem(input.url);
       if (problem) throw new Error(`webhook address ${problem}`);
     }
-    const s: Subscription = { ...input, createdAt: this.now(), releasedCount: 0, closed: false, events: [] };
+    const s: Subscription = { ...input, createdAt: this.now(), releasedCount: 0, closed: false, events: [], chats: this.subs.get(input.invoiceId)?.chats };
     this.subs.set(s.invoiceId, s);
     // The creation event is a ledger or two behind the last scan.
     this.scannedTo = Math.min(this.scannedTo || input.fromLedger, input.fromLedger);
     await this.save(s);
     this.nudge();
     return { endpoint: this.describeEndpoint(s), signingSecret: this.secretFor(s.invoiceId, s.url) };
+  }
+
+  /** Sends the news of an invoice to a chat from now on. False when the invoice has too many followers. */
+  async follow(input: { invoiceId: number; chatId: number; fromLedger: number; milestones: number }): Promise<boolean> {
+    let s = this.subs.get(input.invoiceId);
+    if (!s) {
+      s = { invoiceId: input.invoiceId, url: "", fromLedger: input.fromLedger, createdAt: this.now(), milestones: input.milestones, releasedCount: 0, closed: false, events: [] };
+      this.subs.set(s.invoiceId, s);
+      this.scannedTo = Math.min(this.scannedTo || input.fromLedger, input.fromLedger);
+    }
+    s.chats ??= [];
+    if (!s.chats.some((c) => c.id === input.chatId)) {
+      if (s.chats.length >= MAX_CHATS) return false;
+      s.chats.push({ id: input.chatId, since: this.now() });
+      await this.save(s);
+    }
+    this.nudge();
+    return true;
+  }
+
+  /** Forgets a chat, for one invoice or for all. Returns how many invoices it followed. */
+  async unfollow(chatId: number, invoiceId?: number): Promise<number> {
+    const followed = [...this.subs.values()].filter((s) => (invoiceId === undefined || s.invoiceId === invoiceId) && s.chats?.some((c) => c.id === chatId));
+    for (const s of followed) {
+      s.chats = s.chats!.filter((c) => c.id !== chatId);
+      await this.save(s);
+    }
+    return followed.length;
+  }
+
+  private async tellChats(s: Subscription, e: LedgerEvent, type: WebhookEventType): Promise<void> {
+    if (!this.o.notifyChat || !CHAT_NEWS.has(type)) return;
+    for (const c of s.chats ?? []) {
+      if (Date.parse(e.closedAt) < c.since) continue;
+      await this.o.notifyChat(c.id, { invoiceId: s.invoiceId, type, txHash: e.txHash }).catch((err: unknown) => {
+        console.warn(`[delivery] a chat was not told about invoice #${s.invoiceId}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
   }
 
   /** Scans soon, and twice more: the RPC shows a transaction's events a moment after it is confirmed. */
@@ -375,18 +423,29 @@ export class DeliveryEngine {
     const start = this.scannedTo ? Math.max(oldest, this.scannedTo - SCAN_OVERLAP_LEDGERS) : oldest;
     const { events, scannedTo } = await this.o.readEvents(start);
     const changed = new Set<Subscription>();
+    const news: [Subscription, LedgerEvent, WebhookEventType][] = [];
     for (const e of events) {
       const s = this.subs.get(e.invoiceId);
       const type = EVENT_TYPE[e.name];
       if (!s || !type || s.closed) continue;
       if (this.add(s, e, type, e.id)) {
         changed.add(s);
+        news.push([s, e, type]);
         if (type === "milestone.released" && ++s.releasedCount >= s.milestones) this.add(s, e, "invoice.completed", `${e.id}:completed`);
       }
     }
     // Later than the adds: a crash in between reads the same ledgers again.
     for (const s of changed) await this.save(s);
     this.scannedTo = Math.max(this.scannedTo, scannedTo);
+    for (const [s, e, type] of news) await this.tellChats(s, e, type);
+    for (const s of changed) {
+      if (!s.url && s.events.some((x) => x.type === "invoice.completed" || x.type === "invoice.refunded")) {
+        // Nobody to answer: the chats have the last news, so the invoice and its chat ids need no more care.
+        s.closed = true;
+        s.chats = [];
+        await this.save(s);
+      }
+    }
   }
 
   private add(s: Subscription, e: LedgerEvent, type: WebhookEventType, source: string): boolean {
@@ -406,7 +465,7 @@ export class DeliveryEngine {
   }
 
   private async deliver(s: Subscription): Promise<void> {
-    if (this.sending.has(s.invoiceId)) return;
+    if (!s.url || this.sending.has(s.invoiceId)) return;
     this.sending.add(s.invoiceId);
     try {
       await this.sendDue(s);
@@ -457,7 +516,7 @@ export class DeliveryEngine {
   /** Sends what is waiting now instead of at its next turn, and starts what had stopped. */
   async retry(invoiceId: number): Promise<void> {
     const s = this.subs.get(invoiceId);
-    if (!s) return;
+    if (!s?.url) return;
     for (const d of s.events) {
       if (d.deliveredAt !== null) continue;
       if (d.stopped) d.firstTriedAt = null;
@@ -488,7 +547,7 @@ export class DeliveryEngine {
   /** What anyone may see about an invoice's notifications: the host, never the full address or the secret. */
   status(invoiceId: number) {
     const s = this.subs.get(invoiceId);
-    if (!s) return null;
+    if (!s?.url) return null;
     return {
       invoiceId,
       endpoint: this.describeEndpoint(s),

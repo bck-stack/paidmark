@@ -64,7 +64,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
 
   const r = info.receipt;
   const currency = currencyLabel(r.invoiceCurrency);
-  const names = accountNames(state?.deployment.accounts);
+  const names = accountNames(state);
 
   return (
     <PageShell>

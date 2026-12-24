@@ -312,7 +312,7 @@ describe("telegram commands", () => {
 
   it("/help lists every command without touching the service", async () => {
     expect(await reply("/help")).toBe(HELP_TEXT);
-    for (const c of ["/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC]", "/invoice &lt;id&gt;", "/stats", "/proofs"]) expect(HELP_TEXT).toContain(c);
+    for (const c of ["/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC|EURC]", "/watch &lt;id&gt;", "/stop [id]", "/invoice &lt;id&gt;", "/stats", "/proofs"]) expect(HELP_TEXT).toContain(c);
     expect(calls).toHaveLength(0);
   });
 
@@ -347,7 +347,8 @@ describe("telegram commands", () => {
     ["/quote 1.123456789 EUR", /^Amount must be/],
     ["/quote 2000000 EUR", /^Amount must be/],
     ["/quote 25 GBP", /^Invoice currency must be EUR or USD/],
-    ["/quote 25 EUR BTC", /^Settlement asset must be XLM or USDC/],
+    ["/quote 25 EUR BTC", /^Settlement asset must be USDC, EURC or XLM/],
+    ["/quote 25 USD EURC", /^EURC settles invoices in EUR/],
   ])("%s is rejected before any chain read", async (text, expected) => {
     expect(await reply(text)).toMatch(expected);
     expect(calls).toHaveLength(0);
@@ -614,6 +615,33 @@ describe("POST /api/telegram/webhook", () => {
     expect(j).toMatchObject({ handled: true, callbackAnswered: false, delivered: true });
     expect(logs.some((l) => l.includes("answerCallbackQuery failed") && l.includes("<bot-token>"))).toBe(true);
     expect(logs.join("\n")).not.toContain(FAKE_TOKEN);
+  });
+
+  it("follows an invoice from the payment page's link, stops on request, and passes the news on", async () => {
+    const asked: unknown[][] = [];
+    const follow = {
+      start: async (...a: unknown[]) => (asked.push(["start", ...a]), true),
+      stop: async (...a: unknown[]) => (asked.push(["stop", ...a]), 1),
+    };
+    const bot = new TelegramBot(stub, { botToken: FAKE_TOKEN, fetchImpl: fakeFetch, publicOrigin: "https://pay.example.com", follow });
+    const say = async (text: string) => (await bot.handleWebhook(undefined, update(text))).reply!;
+    expect(await say("/start watch_1026")).toContain("<b>invoice #1026</b>");
+    expect(await say("/watch 7")).toContain("invoice #7");
+    expect(await say("/watch seven")).toMatch(/^Usage: \/watch/);
+    expect(await say("/stop 7")).toBe("Done. No more messages about invoice #7.");
+    await say("/stop");
+    expect(asked).toEqual([["start", 1026, 777], ["start", 7, 777], ["stop", 777, 7], ["stop", 777, undefined]]);
+    // A plain /start is still the welcome card.
+    expect(await say("/start")).toBe(START_TEXT);
+
+    sent.length = 0;
+    await bot.notify(777, { invoiceId: 1026, type: "milestone.delivered", txHash: "ab".repeat(32) });
+    expect(sent[0]!.body).toMatchObject({ chat_id: 777, reply_markup: { inline_keyboard: [[{ web_app: { url: "https://pay.example.com/?invoice=1026&tg=1" } }]] } });
+    expect(String(sent[0]!.body.text)).toContain("within 7 days");
+    failing.add("sendMessage");
+    const err = await bot.notify(777, { invoiceId: 1026, type: "milestone.released", txHash: "ab".repeat(32) }).catch((e: Error) => e.message);
+    expect(err).toContain("Forbidden");
+    expect(err).not.toContain(FAKE_TOKEN);
   });
 
   it("without a token a callback returns the card but calls nothing", async () => {

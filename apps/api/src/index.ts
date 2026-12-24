@@ -8,7 +8,8 @@ import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
 import { LiveService } from "./service.js";
-import { telegramConfigFromEnv } from "./telegram.js";
+import { TelegramBot, telegramConfigFromEnv, type TelegramOptions } from "./telegram.js";
+import { HttpError } from "./types.js";
 import { webhookHubFromEnv } from "./webhooks.js";
 
 // Node gives each address of a host 250 ms to connect. A distant host that needs longer fails with
@@ -57,13 +58,41 @@ async function main(): Promise<void> {
   const { store, kind } = deliveryStoreFromEnv(process.env, join(REPO_ROOT, ".data", "deliveries.json"));
   const invoices = scopedStore(store, deployment.contracts.escrow.contractId);
   let studioUrl: (id: number) => string = () => "";
+  const telegram = telegramConfigFromEnv(process.env);
+  for (const w of telegram.warnings) console.warn(`[api] ${w}`);
+  const telegramOptions: TelegramOptions = {
+    botToken: telegram.botToken,
+    webhookSecret: telegram.webhookSecret,
+    publicOrigin: telegram.publicOrigin,
+    follow: {
+      start: async (invoiceId, chatId) => {
+        const { invoice } = await service.getInvoice(invoiceId);
+        return delivery.follow({ invoiceId, chatId, fromLedger: Number(invoice.created_ledger), milestones: invoice.milestones.length });
+      },
+      stop: (chatId, invoiceId) => delivery.unfollow(chatId, invoiceId),
+    },
+  };
+  const bot = new TelegramBot(service, telegramOptions);
   const delivery = new DeliveryEngine({
     store: invoices,
     key: await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim()),
     readEvents: (from) => service.invoiceEvents(from),
     demoUrl: (id) => studioUrl(id),
+    notifyChat: (chatId, news) => bot.notify(chatId, news),
   });
-  const demoStudio = new DemoStudio(invoices, (id) => delivery.secretFor(id, DEMO_STUDIO));
+  const demoStudio = new DemoStudio(invoices, (id) => delivery.secretFor(id, DEMO_STUDIO), Date.now, async (id, fileHash) => {
+    // A visitor may bill through its own accounts and still use the demo studio's server: it has nothing to deliver there.
+    const r = await service.studioDeliver(id, fileHash).catch((e: unknown) => {
+      if (e instanceof HttpError && e.code === "NotDemoStudio") return null;
+      throw e;
+    });
+    if (r) {
+      console.log(`[api] demo studio delivered milestone ${r.milestoneIndex + 1} of invoice #${id} (${r.txHash})`);
+      stateCache.invalidate();
+      delivery.nudge();
+    }
+    return r;
+  });
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {
     const [open] = await Promise.all([delivery.load(), demoStudio.load()]);
@@ -74,12 +103,10 @@ async function main(): Promise<void> {
   void delivery.tick();
   setInterval(() => void delivery.tick(), 15_000);
 
-  const telegram = telegramConfigFromEnv(process.env);
-  for (const w of telegram.warnings) console.warn(`[api] ${w}`);
   const app = createApp(service, {
     webDist: process.env.PAIDMARK_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
     recoveryHtml: process.env.PAIDMARK_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "paidmark-refund-exit.html"),
-    telegram: { botToken: telegram.botToken, webhookSecret: telegram.webhookSecret, publicOrigin: telegram.publicOrigin },
+    telegram: telegramOptions,
     reporter,
     stateCache,
     webhooks: webhooks.hub,

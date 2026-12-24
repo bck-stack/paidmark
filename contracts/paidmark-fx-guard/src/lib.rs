@@ -11,6 +11,11 @@
 //!   `OracleDivergence`. A missing or stale second price skips the
 //!   cross-check, so a second-source outage never blocks payments.
 //!
+//! - A `EUR` invoice paid in `EURC` needs no exchange rate: `EURC` is
+//!   redeemable one to one for euros, so the client pays the face amount and
+//!   an oracle outage cannot stop the payment. The prices are only used to
+//!   report the USD value, which is 0 while they are unavailable.
+//!
 //! Every price is normalized to 7-decimal USD, must lie inside
 //! `[now - staleness, now + 60 s]`, USDC and USDT must stay inside the depeg
 //! band, and settlement amounts use checked `i128` math.
@@ -20,7 +25,7 @@ use paidmark_types::{
     check_price_timestamp, checked_div, checked_mul, checked_sub, compute_pay_amount, fx_rate_e7,
     is_future_skewed, is_peg_healthy, is_stale, normalize_price_e7, usd_value_e7, within_slippage,
     Asset, ChainlinkProxyClient, FxHealth, FxPrice, FxQuote, PaidmarkError, RedStoneAdapterClient,
-    Sep40OracleClient, BPS_DENOM, CHAINLINK_DECIMALS, CHAINLINK_EURC_USD, REDSTONE_DECIMALS,
+    Sep40OracleClient, BPS_DENOM, CHAINLINK_DECIMALS, CHAINLINK_EURC_USD, E7, REDSTONE_DECIMALS,
 };
 use soroban_sdk::{
     contract, contractevent, contractimpl, contracttype, symbol_short, Address, BytesN, Env,
@@ -375,7 +380,7 @@ impl FxGuard {
 
     /// Exact settlement amount (in 7-decimal token units) needed to settle
     /// `invoice_amount_e7` of `invoice_currency` with `pay_symbol`, rounded
-    /// up by at most 1 stroop.
+    /// up by at most 1 stroop. `EUR` paid in `EURC` is always one to one.
     pub fn quote_settlement(
         env: Env,
         invoice_currency: Symbol,
@@ -386,6 +391,22 @@ impl FxGuard {
             return Err(PaidmarkError::AmountTooLow);
         }
         let cfg = load_config(&env)?;
+        if invoice_currency == symbol_short!("EUR") && pay_symbol == symbol_short!("EURC") {
+            let (usd_e7, oracle_timestamp) = guarded_price(&env, &cfg, &invoice_currency)
+                .map_or((0, 0), |p| (p.usd_e7, p.timestamp));
+            return Ok(FxQuote {
+                invoice_currency,
+                pay_symbol,
+                invoice_amount_e7,
+                invoice_usd_e7: usd_value_e7(invoice_amount_e7, usd_e7)?,
+                invoice_price_e7: usd_e7,
+                pay_usd_e7: usd_e7,
+                fx_rate_e7: E7,
+                pay_amount_stroops: invoice_amount_e7,
+                oracle_timestamp,
+                ledger_sequence: env.ledger().sequence(),
+            });
+        }
         let invoice_price = guarded_price(&env, &cfg, &invoice_currency)?;
         let pay_price = if pay_symbol == invoice_currency {
             invoice_price.clone()

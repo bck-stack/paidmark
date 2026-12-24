@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_SCRIPT_PATH, StrKey, PaidmarkContractError, errorMessage, recoveryCspFromHtml, paidmarkButtonScript } from "@paidmark/sdk";
+import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, StrKey, PaidmarkContractError, errorMessage, recoveryCspFromHtml, paidmarkButtonScript } from "@paidmark/sdk";
 import { z } from "zod";
 import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
 import type { DemoStudio } from "./demo-studio.js";
-import { type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
+import { TELEGRAM_BOT_HANDLE, type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
 import { HttpError, type ApiService, type FundFromBoxResult, type RequoteResult, type StateInfo } from "./types.js";
@@ -56,7 +56,7 @@ export const schemas = {
   quote: z.object({
     currency: z.enum(["EUR", "USD"]),
     amount: decimal,
-    pay: z.enum(["XLM", "USDC"]),
+    pay: z.enum(PAY_SYMBOLS),
   }),
   invoiceId: z.coerce.number().int().min(1).max(2 ** 32),
   deployPasskey: z.object({
@@ -92,7 +92,7 @@ export const schemas = {
     reference: z.string().trim().min(1).max(64),
     currency: z.enum(["EUR", "USD"]),
     amount: decimal.refine((s) => Number(s) <= 1_000_000, "must be at most 1,000,000"),
-    pay: z.enum(["XLM", "USDC"]),
+    pay: z.enum(PAY_SYMBOLS),
     slippageBps: z.number().int().min(0).max(1000).default(150),
     expiryDays: z.number().int().min(1).max(90).default(30),
     milestones: z
@@ -104,6 +104,8 @@ export const schemas = {
     webhookUrl,
   }),
   studioSwitch: z.object({ online: z.boolean() }),
+  deliver: z.object({ fileHash: hex(32) }),
+  arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   studioFile: z.coerce.number().int().min(0).max(4),
   fundPrepare: z.object({ payer: address }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
@@ -591,7 +593,12 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       `/api/invoices/:id/milestones/:idx/${action}/prepare`,
       writes,
       wrap(async (req) =>
-        service.milestonePrepare(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), action),
+        service.milestonePrepare(
+          schemas.invoiceId.parse(req.params.id),
+          schemas.milestoneIndex.parse(req.params.idx),
+          action,
+          action === "deliver" ? schemas.deliver.parse(req.body ?? {}).fileHash : undefined,
+        ),
       ),
     );
   }
@@ -795,7 +802,12 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // What the studio's server has been told about an invoice, and the demo studio's switch.
   const notifications = (id: number) => {
     const status = delivery?.status(id) ?? null;
-    return { delivery: status, studio: status?.demo && studio ? studio.status(id) : null };
+    return {
+      delivery: status,
+      studio: status?.demo && studio ? studio.status(id) : null,
+      // Opens the bot, which then writes when work arrives or money moves.
+      follow: opts.telegram?.botToken && opts.telegram.follow ? `https://t.me/${TELEGRAM_BOT_HANDLE.slice(1)}?start=watch_${id}` : null,
+    };
   };
   const demoInvoice = (id: number) => {
     if (!studio || !delivery?.status(id)?.demo) throw new HttpError(404, `invoice ${id} does not report to the demo studio`, "NoDemoStudio");
@@ -825,6 +837,33 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return notifications(id);
     }),
   );
+  // The studio delivers by itself when it hears of a payment; this asks again after a failed try.
+  app.post(
+    "/api/invoices/:id/studio/deliver",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const desk = demoInvoice(id);
+      return { delivered: await mutate(() => desk.deliver(id)) };
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/studio/arbitrate",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      demoInvoice(id);
+      const { milestoneIndex, payStudio } = schemas.arbitrate.parse(req.body ?? {});
+      return mutate(() => service.studioArbitrate(id, milestoneIndex, payStudio));
+    }),
+  );
+  app.get("/api/invoices/:id/studio/previews/:idx", (req, res) => {
+    const id = schemas.invoiceId.parse(req.params.id);
+    const file = demoInvoice(id).preview(id, schemas.studioFile.parse(req.params.idx));
+    if (!file) throw new HttpError(404, "the studio has not delivered this milestone yet", "NotDelivered");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.type("image/svg+xml").send(file);
+  });
   app.get("/api/invoices/:id/studio/files/:idx", (req, res) => {
     const id = schemas.invoiceId.parse(req.params.id);
     const file = demoInvoice(id).file(id, schemas.studioFile.parse(req.params.idx));

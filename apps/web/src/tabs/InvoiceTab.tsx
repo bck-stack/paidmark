@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@paidmark/sdk/browser";
-import { DEMO_STUDIO, api, withinDemoFundingCap, type IssuedWebhook, type AppState, type TxInfo } from "../api";
-import { splitVaults } from "../accounts";
+import { DEMO_STUDIO, api, payOptions, withinDemoFundingCap, demoPaysEurc, type PayAsset, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
 import { SavingsCalculator } from "../components/SavingsCalculator";
@@ -63,7 +62,7 @@ export function InvoiceTab(props: {
         ]}
       />
       {mode === "single" ? <SingleInvoice {...props} /> : <PayrollBatch state={props.state} onCreated={props.onCreated} />}
-      <BeTheClient wallet={props.wallet} onCreatePasskey={props.openPasskeyTab} />
+      <BeTheClient wallet={props.wallet} onCreatePasskey={props.openPasskeyTab} eurc={demoPaysEurc(props.state)} />
       <SavingsCalculator state={props.state} />
     </div>
   );
@@ -85,8 +84,8 @@ function SingleInvoice({
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
   const [amount, setAmount] = useState("10");
-  // "Bill in euros. Get paid in USDC.": USDC is the default rail, XLM the second one.
-  const [pay, setPay] = useState<"XLM" | "USDC">("USDC");
+  // "Bill in euros. Get paid in USDC.": USDC is the default asset.
+  const [pay, setPay] = useState<PayAsset>("USDC");
   const [slippage, setSlippage] = useState(150);
   const [milestones, setMilestones] = useState<Row[]>([
     { label: "Delivery", bps: 5000 },
@@ -104,23 +103,13 @@ function SingleInvoice({
 
   useEffect(() => {
     if (!state || splits) return;
-    const v = splitVaults(state.deployment.accounts, pay);
+    const { contractor, taxVault, studioOps } = state.demoStudio;
     setSplits([
-      { name: "Contractor", recipient: wallet?.meta.accountAddress ?? state.deployment.accounts.contractorPasskeyAccount, bps: 8000 },
-      { name: "Tax Vault", recipient: v.taxVault, bps: 1500 },
-      { name: "Studio Ops", recipient: v.studioOps, bps: 500 },
+      { name: "Contractor", recipient: wallet?.meta.accountAddress ?? contractor, bps: 8000 },
+      { name: "Tax Vault", recipient: taxVault, bps: 1500 },
+      { name: "Studio Ops", recipient: studioOps, bps: 500 },
     ]);
-  }, [state, wallet, splits, pay]);
-
-  // USDC needs a trustline on classic recipients: switch the vault rows with the rail.
-  const accounts = state?.deployment.accounts;
-  useEffect(() => {
-    if (!accounts) return;
-    const v = splitVaults(accounts, pay);
-    setSplits((prev) =>
-      prev?.map((s) => (s.name === "Tax Vault" ? { ...s, recipient: v.taxVault } : s.name === "Studio Ops" ? { ...s, recipient: v.studioOps } : s)) ?? prev,
-    );
-  }, [accounts, pay]);
+  }, [state, wallet, splits]);
 
   useEffect(() => {
     if (!wallet && payerMode === "wallet") setPayerMode("demo");
@@ -259,8 +248,8 @@ function SingleInvoice({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
             <span className="min-w-0 text-[12px] text-forest">
               {plain
-                ? "Bill in euros, get paid in USDC (digital dollars) by default. XLM is the second option."
-                : "Default rail: EUR -> USDC (Reflector EUR/USD and USDC, cross-checked against Chainlink and RedStone, Circle Testnet USDC SAC). Second rail: EUR -> XLM."}
+                ? "Bill in euros, get paid in USDC (digital dollars), in EURC (digital euros, one to one) or in XLM."
+                : "Default rail: EUR -> USDC (Reflector EUR/USD and USDC, cross-checked against Chainlink and RedStone, Circle Testnet USDC SAC). EUR -> EURC settles at face value without an oracle; EUR -> XLM is priced like USDC."}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
@@ -276,7 +265,10 @@ function SingleInvoice({
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Invoice currency">
-              <Segmented value={currency} onChange={setCurrency} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
+              <Segmented value={currency} onChange={(c) => {
+                  setCurrency(c);
+                  if (c === "USD" && pay === "EURC") setPay("USDC");
+                }} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
             </Field>
             <Field
               label="Settlement asset"
@@ -285,10 +277,12 @@ function SingleInvoice({
                   ? plain
                     ? "The demo payer is topped up with real test-network USDC automatically (up to 25 USDC)."
                     : "fund-demo tops the demo payer up with Testnet USDC: sponsor buys it on the SDEX (XLM -> USDC, bounded sendMax, up to 25 USDC) and sends it by SAC transfer."
-                  : undefined
+                  : pay === "EURC"
+                    ? "One euro is one EURC: no exchange rate, no slippage. The demo payer gets up to 10 test EURC."
+                    : undefined
               }
             >
-              <Segmented value={pay} onChange={setPay} testIdPrefix="pay" options={[{ value: "USDC", label: "USDC" }, { value: "XLM", label: "XLM" }]} />
+              <Segmented value={pay} onChange={setPay} testIdPrefix="pay" options={payOptions(currency)} />
             </Field>
             <Field label={`Amount (${currency})`}>
               <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
@@ -442,9 +436,9 @@ function SingleInvoice({
                 </p>
                 <div className="mt-3 divide-y divide-line">
                   <KV k={`Rate (${pay} per ${currency})`} v={fromE7(quote.fx_rate_e7, 7)} />
-                  <KV k={`${currency === "EUR" ? "EUR/USD (fiat feed)" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />
-                  <KV k={`${pay} price`} v={usd(quote.pay_usd_e7)} />
-                  <KV k="Oracle timestamp" v={new Date(Number(quote.oracle_timestamp) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />
+                  {pay !== "EURC" && <KV k={`${currency === "EUR" ? "EUR/USD (fiat feed)" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />}
+                  {pay !== "EURC" && <KV k={`${pay} price`} v={usd(quote.pay_usd_e7)} />}
+                  <KV k={pay === "EURC" ? "Ledger time" : "Oracle timestamp"} v={new Date(Number(quote.oracle_timestamp) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />
                   <KV k="Simulation CPU" v={cpu(quote.cpuInstructions)} />
                 </div>
               </>
@@ -540,7 +534,7 @@ function SingleInvoice({
                   <div className="mt-2 divide-y divide-forest/15">
                     <KV k="Funding tx" v={<TxLink hash={funded.tx.txHash} />} />
                     {funded.topUpTxHash && (
-                      <KV k={created.pay === "USDC" ? (plain ? "Test USDC sent to the payer" : "Testnet USDC top-up (SAC transfer)") : "Testnet XLM top-up"} v={<TxLink hash={funded.topUpTxHash} />} />
+                      <KV k={created.pay === "XLM" ? "Testnet XLM top-up" : plain ? `Test ${created.pay} sent to the payer` : `Testnet ${created.pay} top-up (SAC transfer)`} v={<TxLink hash={funded.topUpTxHash} />} />
                     )}
                     <KV k="Passkey __check_auth CPU" v={cpu(funded.tx.checkAuthCpuInstructions)} />
                     <KV k="Fee paid by payer" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
