@@ -100,7 +100,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 **Check the claims yourself:** `pnpm paidmark proofs` reads all 48 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
 
-Tests: `pnpm test` (612 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (622 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 

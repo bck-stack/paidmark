@@ -35,7 +35,6 @@ import {
   type HeartbeatRun,
   Asset,
   CURRENCY_SYMBOL,
-  Horizon,
   Keypair,
   Operation,
   StrKey,
@@ -47,6 +46,7 @@ import {
   TransactionBuilder,
   PaidmarkContractError,
   PaidmarkStellar,
+  sendAndConfirm,
   buildWebAuthnSigScVal,
   bytesToHex,
   createSoftwarePasskey,
@@ -89,7 +89,7 @@ import {
 } from "@paidmark/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
-import { TestAnchor, type FetchLike } from "./anchor.js";
+import { TestAnchor, limitedFetch, type FetchLike } from "./anchor.js";
 import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
 import { DEMO_USDC_CAP_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
@@ -162,6 +162,8 @@ const MAX_MILESTONES = 5;
 const DEMO_EXCESS_STROOPS = 5_000_000n;
 /** Most EURC one demo payment gets. EURC has no market on the Testnet SDEX, so the stock comes from Circle's faucet. */
 const DEMO_EURC_CAP_STROOPS = 100_000_000n;
+/** Below this the demo studio's EURC is collected in the background: three visitors at 2 EURC. */
+const DEMO_EURC_LOW_STROOPS = 60_000_000n;
 /** Below 0.01 of the asset an excess payment is not worth a transaction; it stays refundable. */
 const MIN_EXCESS_STROOPS = 100_000n;
 /** Starting balance of a demo studio account: its reserve with two trustlines, and some room. */
@@ -301,7 +303,7 @@ export class LiveService implements ApiService {
       Keypair.fromRawEd25519Seed(createHash("sha256").update(`paidmark-demo-studio-v1|${role}|`).update(this.channel.rawSecretKey()).digest());
     this.studio = { contractor: studioKey("contractor"), taxVault: studioKey("tax-vault"), studioOps: studioKey("studio-ops") };
     this.guardian = opts.guardianSecret ? Keypair.fromSecret(opts.guardianSecret) : Keypair.random();
-    this.fetchImpl = opts.fetchImpl ?? (fetch as unknown as FetchLike);
+    this.fetchImpl = opts.fetchImpl ?? limitedFetch;
     this.anchor = new TestAnchor(this.fetchImpl, undefined, this.d.networkPassphrase);
     // The account comes with the deployment: the same key has another address on every factory.
     this.demoEnv = { account: this.d.accounts.demoPayerPasskeyAccount || opts.demoPayerAccount, passkeyB64: opts.demoPayerPasskeyB64 };
@@ -558,25 +560,24 @@ export class LiveService implements ApiService {
     return this.topUp(holder, need);
   }
 
-  private horizon(): Horizon.Server {
-    return new Horizon.Server(this.d.horizonUrl);
-  }
-
   /** An account's classic USDC or EURC trustline balance in stroops, or null without a trustline. */
   private async creditLine(account: string, code: string): Promise<bigint | null> {
-    const acct = await this.horizon().loadAccount(account);
-    const line = acct.balances.find((b) => "asset_code" in b && b.asset_code === code && "asset_issuer" in b && b.asset_issuer === testnetIssuerOf(code));
+    const acct = await horizonAccount(this.d.horizonUrl, account);
+    const line = acct?.balances.find((b) => b.asset_code === code && b.asset_issuer === testnetIssuerOf(code));
     return line ? amountToStroops(line.balance) : null;
   }
 
-  /** Signs and submits a classic transaction of `source`, in line with that account's other transactions. */
+  /**
+   * Signs and submits a classic transaction of `source`, in line with that account's other transactions.
+   * Sent like every contract call: the same envelope again after a dropped connection. Horizon's own
+   * submission answers 504 after 30 seconds and may never have passed the transaction on.
+   */
   private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder, coSigners: Keypair[] = []): Promise<string> {
     return (source === this.sponsor ? this.sponsorLock : this.lock).run(async () => {
-      const acct = await this.horizon().loadAccount(source.publicKey());
+      const acct = await this.chain.server.getAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
       tx.sign(source, ...coSigners);
-      const res = await this.horizon().submitTransaction(tx);
-      return res.hash;
+      return sendAndConfirm(this.chain.server, tx);
     });
   }
 
@@ -655,6 +656,8 @@ export class LiveService implements ApiService {
     }
     const r = await this.sponsorLock.run(() => this.chain.transfer(this.payTokenFor("EURC"), this.sponsor, holder, need));
     this.log(`sent ${stroopsToAmount(need)} Testnet EURC to ${holder} (${r.hash})`);
+    // Collect for the next visitor now, so nobody has to wait for it.
+    void this.keepEurcReady();
     return r.hash;
   }
 
@@ -665,7 +668,25 @@ export class LiveService implements ApiService {
     return held[0] === null ? 0n : held.reduce<bigint>((sum, b) => sum + (b ?? 0n), 0n);
   }
 
-  private async returnStudioEurc(): Promise<void> {
+  /** Collects the demo studio's EURC when the sponsor's stock is low. Never fails: a payment tries again itself. */
+  async keepEurcReady(): Promise<void> {
+    try {
+      const left = await this.creditLine(this.sponsor.publicKey(), "EURC");
+      if (left !== null && left < DEMO_EURC_LOW_STROOPS) await this.returnStudioEurc();
+    } catch (e) {
+      this.log(`the demo studio's EURC is not collected yet: ${errorMessage(e)}`);
+    }
+  }
+
+  private studioReturn: Promise<void> | null = null;
+
+  /** One collection at a time: two at once would both try to move the same balance. */
+  private returnStudioEurc(): Promise<void> {
+    this.studioReturn ??= this.collectStudioEurc().finally(() => (this.studioReturn = null));
+    return this.studioReturn;
+  }
+
+  private async collectStudioEurc(): Promise<void> {
     if ((await this.creditLine(this.sponsor.publicKey(), "EURC")) === null) return;
     const held: { kp: Keypair; amount: bigint }[] = [];
     for (const kp of Object.values(this.studio)) {

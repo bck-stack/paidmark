@@ -37,6 +37,9 @@ import { HttpError } from "./types.js";
 
 export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
+/** `fetch` that gives up after 15 seconds, so a silent service cannot hold a visitor's request. */
+export const limitedFetch: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+
 /** Decodes SEP-45 `authorization_entries` (an XDR `SorobanAuthorizationEntry<>` array, base64). */
 export function decodeAuthEntries(b64: string): xdr.SorobanAuthorizationEntry[] {
   return xdr.decodeArray(xdr.SorobanAuthorizationEntry, b64, "base64") as xdr.SorobanAuthorizationEntry[];
@@ -162,7 +165,7 @@ export class TestAnchor {
   private tomlCache: { at: number; value: AnchorToml } | null = null;
 
   constructor(
-    private readonly fetchImpl: FetchLike = fetch as unknown as FetchLike,
+    private readonly fetchImpl: FetchLike = limitedFetch,
     readonly domain: string = TEST_ANCHOR_DOMAIN,
     private readonly networkPassphrase: string = "Test SDF Network ; September 2015",
   ) {}

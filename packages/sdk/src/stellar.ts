@@ -613,7 +613,7 @@ export class PaidmarkStellar {
 
 /** Funds a Testnet account through Friendbot. */
 export async function friendbotFund(publicKey: string): Promise<void> {
-  const res = await fetch(`${TESTNET.friendbotUrl}?addr=${encodeURIComponent(publicKey)}`);
+  const res = await fetch(`${TESTNET.friendbotUrl}?addr=${encodeURIComponent(publicKey)}`, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) {
     const body = await res.text();
     if (!/createAccountAlreadyExist|already funded/i.test(body)) {
@@ -622,15 +622,11 @@ export async function friendbotFund(publicKey: string): Promise<void> {
   }
 }
 
-export async function accountExists(publicKey: string): Promise<boolean> {
-  const res = await fetch(`${TESTNET.horizonUrl}/accounts/${publicKey}`);
-  return res.ok;
-}
-
-/** Native XLM balance of a classic `G...` account in stroops, from Horizon (null when missing). */
+/** Native XLM balance of a classic `G...` account in stroops, from Horizon. Null when Horizon says that it does not exist; an outage throws. */
 export async function nativeBalanceStroops(publicKey: string, horizonUrl: string = TESTNET.horizonUrl): Promise<bigint | null> {
-  const res = await fetch(`${horizonUrl}/accounts/${publicKey}`);
-  if (!res.ok) return null;
+  const res = await fetch(`${horizonUrl}/accounts/${publicKey}`, { signal: AbortSignal.timeout(10_000) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Horizon answered HTTP ${res.status}`);
   const j = (await res.json()) as { balances?: { asset_type: string; balance: string }[] };
   const native = j.balances?.find((b) => b.asset_type === "native")?.balance;
   if (!native) return null;
@@ -694,8 +690,9 @@ export async function ensureXlmBalance(opts: {
   }
   const need = (opts.target > opts.min ? opts.target : opts.min) - before;
   const floor = opts.sponsorFloor ?? 1_000n * 10_000_000n;
-  const sponsorBal = (await nativeBalanceStroops(sponsor.publicKey(), opts.horizonUrl)) ?? 0n;
-  const sponsorRefill = sponsorBal < need + floor ? await friendbotMergeInto(chain, sponsor.publicKey()) : null;
+  // An unknown balance is no reason for a refill: the transfer itself says when the money is short.
+  const sponsorBal = await nativeBalanceStroops(sponsor.publicKey(), opts.horizonUrl).catch(() => null);
+  const sponsorRefill = sponsorBal !== null && sponsorBal < need + floor ? await friendbotMergeInto(chain, sponsor.publicKey()) : null;
   const submit = opts.submit ?? (<T>(fn: () => Promise<T>) => fn());
   const r = await submit(() => chain.transfer(TESTNET.nativeSac, sponsor, holder, need));
   return { holder, balanceBeforeStroops: before, balanceAfterStroops: before + need, topUpTxHash: r.hash, sponsorRefill };

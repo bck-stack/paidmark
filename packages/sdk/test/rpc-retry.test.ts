@@ -2,7 +2,8 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, sendSigned, withRpcRetry } from "../src/rpc-retry.js";
+import { RPC_BUSY_CODE, sendAndConfirm, sendSigned, withRpcRetry } from "../src/rpc-retry.js";
+import { nativeBalanceStroops } from "../src/stellar.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
   .addOperation(Operation.bumpSequence({ bumpTo: "1" }))
@@ -13,10 +14,11 @@ const DONE = { result: { id: "1", latestLedger: 7, error: "HostError: Error(Cont
 
 let node: HttpServer;
 /** A local RPC node that plays back `answers`, then repeats the last one. */
-async function nodeAnswering(...answers: Array<object | "drop" | number>) {
+async function nodeAnswering(...answers: Array<object | "drop" | "silent" | number>) {
   let calls = 0;
   node = createServer((req, res) => {
     const body = answers[Math.min(calls++, answers.length - 1)];
+    if (body === "silent") return;
     if (body === "drop") return void req.socket.destroy();
     if (typeof body === "number") return void res.writeHead(body).end("bad gateway");
     res.setHeader("content-type", "application/json").end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }));
@@ -39,6 +41,22 @@ describe("withRpcRetry", () => {
     const server = withRpcRetry(withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]), [1, 1]);
     await expect(server.simulateTransaction(tx)).rejects.toMatchObject({ code: RPC_BUSY_CODE });
     expect(calls()).toBe(3);
+  });
+
+  it("does not wait without end for a node that stays silent", async () => {
+    const { url, calls } = await nodeAnswering("silent", DONE);
+    expect(withRpcRetry(new rpc.Server(url, { allowHttp: true })).httpClient.defaults.timeout).toBe(10_000);
+    const server = withRpcRetry(new rpc.Server(url, { allowHttp: true, timeout: 200 }), [1]);
+    expect(await server.simulateTransaction(tx)).toMatchObject({ latestLedger: 7 });
+    expect(calls()).toBe(2);
+  });
+
+  it("also limits servers that a library makes from a wrapped class", async () => {
+    class Own extends rpc.Server {}
+    withRpcRetry(Own.prototype);
+    const server = new Own((await nodeAnswering(DONE)).url, { allowHttp: true });
+    await server.simulateTransaction(tx);
+    expect(server.httpClient.defaults.timeout).toBe(10_000);
   });
 
   it("does not repeat other errors", async () => {
@@ -89,6 +107,15 @@ describe("sendSigned", () => {
     expect(calls()).toBe(3);
   });
 
+  it("offers the same envelope again while the node's queue is full, and says so when it stays full", async () => {
+    const full = { result: { status: "TRY_AGAIN_LATER", hash, latestLedger: 7 } };
+    const { url, calls } = await nodeAnswering(full, full, accepted);
+    expect(await send(url)).toEqual({ hash });
+    expect(calls()).toBe(3);
+    await new Promise((r) => node.close(r));
+    await expect(send((await nodeAnswering(full)).url)).rejects.toThrow("not accepted: the network is busy");
+  });
+
   it("does not send again when the first try reached the network", async () => {
     const { url, calls } = await nodeAnswering("drop");
     const server = withRpcRetry(new rpc.Server(url, { allowHttp: true }), [1, 1]);
@@ -101,5 +128,44 @@ describe("sendSigned", () => {
     const { url, calls } = await nodeAnswering({ result: { status: "ERROR", hash, latestLedger: 7 } });
     await expect(send(url)).rejects.toThrow("transaction rejected");
     expect(calls()).toBe(1);
+  });
+});
+
+describe("sendAndConfirm", () => {
+  /** Only the calls that `sendAndConfirm` makes. */
+  const server = (sends: Array<"PENDING" | "drop">, final: string, log: string[]) =>
+    ({
+      sendTransaction: async (t: typeof tx) => {
+        log.push(Buffer.from(t.hash()).toString("hex"));
+        if (sends.shift() === "drop") throw Object.assign(new Error("connect ETIMEDOUT"), { isAxiosError: true });
+        return { status: "PENDING" };
+      },
+      getTransaction: async () => ({ status: "NOT_FOUND" }),
+      pollTransaction: async () => ({ status: final }),
+    }) as unknown as rpc.Server;
+
+  it("sends the same envelope again after a dropped connection and waits for the ledger", async () => {
+    const log: string[] = [];
+    const hash = await sendAndConfirm(server(["drop", "PENDING"], "SUCCESS", log), tx, [1, 1]);
+    expect(log).toEqual([hash, hash]);
+  });
+
+  it.each(["FAILED", "NOT_FOUND"])("does not call %s a success", async (status) => {
+    await expect(sendAndConfirm(server(["PENDING"], status, []), tx, [1])).rejects.toThrow(`ended with status ${status}`);
+  });
+});
+
+describe("nativeBalanceStroops", () => {
+  const horizon = async (status: number) => {
+    node = createServer((_req, res) => void res.writeHead(status).end(JSON.stringify({ balances: [{ asset_type: "native", balance: "12.5" }] })));
+    await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
+    return `http://127.0.0.1:${(node.address() as AddressInfo).port}`;
+  };
+  it("tells a missing account from an outage", async () => {
+    expect(await nativeBalanceStroops("G", await horizon(200))).toBe(125_000_000n);
+    await new Promise((r) => node.close(r));
+    expect(await nativeBalanceStroops("G", await horizon(404))).toBeNull();
+    await new Promise((r) => node.close(r));
+    await expect(nativeBalanceStroops("G", await horizon(503))).rejects.toThrow("HTTP 503");
   });
 });

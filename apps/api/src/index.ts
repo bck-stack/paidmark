@@ -51,6 +51,7 @@ async function main(): Promise<void> {
   void stateCache.warm().then((ok) => {
     if (ok) console.log("[api] /api/state cache warmed");
   });
+  void service.keepEurcReady();
   const webhooks = webhookHubFromEnv(process.env);
   for (const w of webhooks.warnings) console.warn(`[api] ${w}`);
   console.log(

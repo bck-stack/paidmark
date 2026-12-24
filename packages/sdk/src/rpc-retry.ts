@@ -3,6 +3,8 @@ import { rpc, type FeeBumpTransaction, type Transaction } from "@stellar/stellar
 /** JSON-RPC code of an RPC node whose simulation queue is full ("preflight queue full; retry later"). */
 export const RPC_BUSY_CODE = -32004;
 const RETRY_DELAYS_MS = [300, 700, 1_500, 3_000];
+/** Without it a node that accepts the connection and stays silent would be waited for without end. */
+export const RPC_TRY_TIMEOUT_MS = 10_000;
 
 /** Calls that only read. Sending a transaction is not on the list. */
 const READS = ["simulateTransaction", "getTransaction", "getLedgerEntry", "getLedgerEntries", "getLatestLedger", "getEvents"] as const;
@@ -35,6 +37,12 @@ export async function sendSigned(
   for (let attempt = 0; ; attempt++) {
     try {
       const sent = await server.sendTransaction(envelope);
+      // The node did not take it: its queue is full or this account already has a transaction waiting.
+      if (sent.status === "TRY_AGAIN_LATER") {
+        if (attempt >= delaysMs.length) throw new Error(`transaction ${hash} was not accepted: the network is busy, try again in a minute`);
+        await pause(delaysMs[attempt]!);
+        continue;
+      }
       if (sent.status !== "ERROR" || (attempt > 0 && (await onLedger()))) return { hash };
       throw new Error(`transaction rejected: ${sent.errorResult ? sent.errorResult.toXDR("base64") : JSON.stringify(sent)}`);
     } catch (e) {
@@ -45,17 +53,33 @@ export async function sendSigned(
   }
 }
 
+/** Sends a signed classic transaction and waits until the ledger has it; the hash comes back only after success. */
+export async function sendAndConfirm(server: rpc.Server, envelope: Transaction | FeeBumpTransaction, delaysMs?: readonly number[]): Promise<string> {
+  const { hash } = await sendSigned(server, envelope, delaysMs);
+  const { status } = await server.pollTransaction(hash, { attempts: 120, sleepStrategy: () => 500 });
+  if (status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new Error(`transaction ${hash} ended with status ${status}`);
+  return hash;
+}
+
+/** The prototype has no client of its own; each server made from it gets the limit with its first reading call. */
+function limitWait(server: rpc.Server): void {
+  const client = server.httpClient as rpc.Server["httpClient"] | undefined;
+  if (client) client.defaults.timeout ||= RPC_TRY_TIMEOUT_MS;
+}
+
 /**
  * Makes the reading calls of `server` wait and ask again when the RPC node is busy or the connection
  * drops, also while a submitted transaction is being looked up. Every other error passes through at
  * once. Accepts `rpc.Server.prototype` to cover servers that a library creates itself.
  */
 export function withRpcRetry<T extends rpc.Server>(server: T, delaysMs: readonly number[] = RETRY_DELAYS_MS): T {
+  limitWait(server);
   const calls = server as unknown as Record<(typeof READS)[number], Call>;
   for (const name of READS) {
     const call = calls[name];
     if (patientCalls.has(call)) continue;
     const patient: Call = async function (...args) {
+      limitWait(this);
       for (let attempt = 0; ; attempt++) {
         try {
           return await call.apply(this, args);
