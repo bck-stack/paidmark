@@ -673,13 +673,13 @@ fn full_release_splits_exactly_with_zero_dust() {
     let t = T::new();
     let id = t.create(None);
     let funded = t.fund(id);
-    let r0 = t.escrow.release_milestone(&id, &0);
+    let r0 = t.escrow.release_milestone(&id, &0, &None);
     assert_eq!(r0.payout_amount, funded / 2);
     assert_eq!(
         t.escrow.get_invoice(&id).status,
         InvoiceStatus::PartiallyReleased
     );
-    let r1 = t.escrow.release_milestone(&id, &1);
+    let r1 = t.escrow.release_milestone(&id, &1, &None);
     assert_eq!(r0.payout_amount + r1.payout_amount, funded);
     for r in [&r0, &r1] {
         let sum: i128 = r.payouts.iter().map(|p| p.amount).sum();
@@ -710,9 +710,9 @@ fn out_of_order_release_still_has_zero_dust() {
     let amount = t.quoted(id) + 7;
     t.escrow
         .deposit_for_invoice(&t.payer, t.muxed(id), &amount, &symbol_short!("XLM"));
-    t.escrow.release_milestone(&id, &2);
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &2, &None);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &1, &None);
     assert_eq!(t.bal(&t.escrow.address), 0);
     assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), amount);
 }
@@ -722,21 +722,21 @@ fn release_errors() {
     let t = T::new();
     let id = t.create(None);
     assert_eq!(
-        t.escrow.try_release_milestone(&id, &0),
+        t.escrow.try_release_milestone(&id, &0, &None),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
     t.fund(id);
     assert_eq!(
-        t.escrow.try_release_milestone(&id, &2),
+        t.escrow.try_release_milestone(&id, &2, &None),
         Err(Ok(PaidmarkError::InvalidMilestoneIndex))
     );
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     assert_eq!(
-        t.escrow.try_release_milestone(&id, &0),
+        t.escrow.try_release_milestone(&id, &0, &None),
         Err(Ok(PaidmarkError::MilestoneAlreadyReleased))
     );
     assert_eq!(
-        t.escrow.try_release_milestone(&9_999, &0),
+        t.escrow.try_release_milestone(&9_999, &0, &None),
         Err(Ok(PaidmarkError::InvoiceNotFound))
     );
 }
@@ -746,7 +746,7 @@ fn release_requires_payer_auth() {
     let t = T::new();
     let id = t.create(None);
     t.fund(id);
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     let auths = t.env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, t.payer);
@@ -758,7 +758,7 @@ fn release_without_any_auth_fails() {
     let id = t.create(None);
     t.fund(id);
     t.env.set_auths(&[]);
-    assert!(t.escrow.try_release_milestone(&id, &0).is_err());
+    assert!(t.escrow.try_release_milestone(&id, &0, &None).is_err());
     assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Funded);
 }
 
@@ -779,7 +779,7 @@ fn refund_after_expiry_returns_unreleased_balance() {
     let id = t.create(None);
     let start = t.bal(&t.payer);
     let funded = t.fund(id);
-    let r0 = t.escrow.release_milestone(&id, &0);
+    let r0 = t.escrow.release_milestone(&id, &0, &None);
     t.env.ledger().set_timestamp(NOW + 8 * DAY);
     let refunded = t.escrow.refund_expired(&id);
     assert_eq!(refunded, funded - r0.payout_amount);
@@ -809,7 +809,7 @@ fn completed_invoice_cannot_be_refunded() {
     let t = T::new();
     let id = t.create_with(None, &[10_000], AMOUNT_E7);
     t.fund(id);
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     t.env.ledger().set_timestamp(NOW + 8 * DAY);
     assert_eq!(
         t.escrow.try_refund_expired(&id),
@@ -1156,7 +1156,9 @@ fn delivered_milestone_blocks_refund_and_cancel_then_contractor_claims_after_rev
 
     // Day 1: the lead contractor marks milestone 0 delivered.
     t.env.ledger().set_timestamp(NOW + DAY);
-    let ends = t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    let ends = t
+        .escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     assert_eq!(ends, NOW + DAY + REVIEW_WINDOW_SECS);
     let auths = t.env.auths();
     assert_eq!(auths.len(), 1);
@@ -1174,14 +1176,14 @@ fn delivered_milestone_blocks_refund_and_cancel_then_contractor_claims_after_rev
     );
     // Nor can anyone claim early.
     assert_eq!(
-        t.escrow.try_claim_milestone_after_review(&id, &0),
+        t.escrow.try_claim_milestone_after_review(&id, &0, &None),
         Err(Ok(PaidmarkError::MilestonePendingReview))
     );
 
     // The window passes without a dispute: anyone can claim, no auth needed.
     t.env.ledger().set_timestamp(NOW + DAY + REVIEW_WINDOW_SECS);
     t.env.set_auths(&[]);
-    let receipt = t.escrow.claim_milestone_after_review(&id, &0);
+    let receipt = t.escrow.claim_milestone_after_review(&id, &0, &None);
     assert!(t.env.auths().is_empty());
     assert_eq!(receipt.payout_amount, funded / 2);
     let paid: i128 = receipt.payouts.iter().map(|p| p.amount).sum();
@@ -1211,11 +1213,12 @@ fn claim_of_last_milestone_completes_invoice_with_zero_dust() {
     let amount = t.quoted(id) + 7;
     t.escrow
         .deposit_for_invoice(&t.payer, t.muxed(id), &amount, &symbol_short!("XLM"));
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &1);
-    t.escrow.mark_milestone_delivered(&id, &2, &t.file(1));
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &1, &None);
+    t.escrow
+        .mark_milestone_delivered(&id, &2, &t.file(1), &None);
     t.env.ledger().set_timestamp(NOW + REVIEW_WINDOW_SECS);
-    t.escrow.claim_milestone_after_review(&id, &2);
+    t.escrow.claim_milestone_after_review(&id, &2, &None);
     let inv = t.escrow.get_invoice(&id);
     assert_eq!(inv.status, InvoiceStatus::Completed);
     assert_eq!(inv.released_amount, amount);
@@ -1228,7 +1231,8 @@ fn dispute_blocks_claim_and_refund_until_arbiter_releases_to_contractor() {
     let t = T::new();
     let id = t.create(None);
     let funded = t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.env.ledger().set_timestamp(NOW + DAY);
     t.escrow.dispute_milestone(&id, &0);
     let auths = t.env.auths();
@@ -1239,7 +1243,7 @@ fn dispute_blocks_claim_and_refund_until_arbiter_releases_to_contractor() {
     // Auto-claim is paused, and so is the refund.
     t.env.ledger().set_timestamp(NOW + 10 * DAY);
     assert_eq!(
-        t.escrow.try_claim_milestone_after_review(&id, &0),
+        t.escrow.try_claim_milestone_after_review(&id, &0, &None),
         Err(Ok(PaidmarkError::MilestoneDisputed))
     );
     assert_eq!(
@@ -1322,7 +1326,8 @@ fn an_invoice_can_name_its_own_arbiter_and_only_that_one_decides() {
     let id = create_with_arbiter(&t, &None, &chosen).unwrap();
     assert_eq!(t.escrow.get_invoice(&id).arbiter, Some(chosen.clone()));
     let funded = t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &0);
 
     let invoke = MockAuthInvoke {
@@ -1379,8 +1384,9 @@ fn payer_who_wins_a_dispute_gets_the_money_back_at_once() {
     let id = t.create_with(None, &[3_000, 3_000, 4_000], AMOUNT_E7);
     let start = t.bal(&t.payer);
     let funded = t.fund(id);
-    let paid = t.escrow.release_milestone(&id, &0).payout_amount;
-    t.escrow.mark_milestone_delivered(&id, &1, &t.file(7));
+    let paid = t.escrow.release_milestone(&id, &0, &None).payout_amount;
+    t.escrow
+        .mark_milestone_delivered(&id, &1, &t.file(7), &None);
     t.escrow.dispute_milestone(&id, &1);
     assert_eq!(t.escrow.resolve_dispute(&id, &1, &false), None);
 
@@ -1400,11 +1406,12 @@ fn payer_who_wins_a_dispute_gets_the_money_back_at_once() {
     assert_eq!(review.file_hash, Some(t.file(7)));
     // Nothing can be delivered, claimed or resolved afterwards.
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &2, &t.file(1)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &2, &t.file(1), &None),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
     assert_eq!(
-        t.escrow.try_claim_milestone_after_review(&id, &1),
+        t.escrow.try_claim_milestone_after_review(&id, &1, &None),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
     assert_eq!(
@@ -1418,8 +1425,12 @@ fn only_one_milestone_is_under_review_at_a_time() {
     let t = T::new();
     let id = t.create(None);
     t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
-    let second = |t: &T| t.escrow.try_mark_milestone_delivered(&id, &1, &t.file(2));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
+    let second = |t: &T| {
+        t.escrow
+            .try_mark_milestone_delivered(&id, &1, &t.file(2), &None)
+    };
     let pending = Err(Ok(PaidmarkError::MilestonePendingReview));
     assert_eq!(second(&t), pending);
     t.escrow.dispute_milestone(&id, &0);
@@ -1441,18 +1452,21 @@ fn delivery_commits_to_one_file() {
     };
     assert_eq!(hash(&t), None);
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &0, &t.file(0)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &0, &t.file(0), &None),
         Err(Ok(PaidmarkError::MissingDeliveryHash))
     );
     assert_eq!(PaidmarkError::MissingDeliveryHash as u32, 35);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(9));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(9), &None);
     assert_eq!(hash(&t), Some(t.file(9)));
     // It cannot be swapped while the payer decides, and it survives the payout.
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &0, &t.file(8)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &0, &t.file(8), &None),
         Err(Ok(PaidmarkError::MilestonePendingReview))
     );
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     assert_eq!(hash(&t), Some(t.file(9)));
 }
 
@@ -1490,8 +1504,8 @@ fn eur_invoice_is_paid_one_to_one_in_eurc_without_any_oracle() {
     assert_eq!(t.quoted(id), AMOUNT_E7);
     t.escrow
         .deposit_for_invoice(&t.payer, t.muxed(id), &AMOUNT_E7, &symbol);
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &1, &None);
     let token = soroban_sdk::token::Client::new(&t.env, &eurc);
     assert_eq!(token.balance(&t.contractor), AMOUNT_E7 * 80 / 100);
     assert_eq!(token.balance(&t.tax), AMOUNT_E7 * 15 / 100);
@@ -1509,7 +1523,8 @@ fn a_dispute_nobody_decides_ends_by_the_split_the_invoice_names() {
 
     // Day 1: delivered. Day 2: the payer disputes. The arbiter then vanishes.
     t.env.ledger().set_timestamp(NOW + DAY);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     let disputed_at = NOW + 2 * DAY;
     t.env.ledger().set_timestamp(disputed_at);
     t.escrow.dispute_milestone(&id, &0);
@@ -1532,7 +1547,7 @@ fn a_dispute_nobody_decides_ends_by_the_split_the_invoice_names() {
     // for the refund gives the payer nothing the split does not.
     t.env.ledger().set_timestamp(timeout);
     assert_eq!(
-        t.escrow.try_claim_milestone_after_review(&id, &0),
+        t.escrow.try_claim_milestone_after_review(&id, &0, &None),
         Err(Ok(PaidmarkError::MilestoneDisputed))
     );
     t.env.set_auths(&[]);
@@ -1563,7 +1578,8 @@ fn a_lapsed_dispute_ends_one_milestone_and_the_work_can_go_on() {
     let id = t.create_with(None, &[3_000, 3_000, 4_000], AMOUNT_E7);
     let start = t.bal(&t.payer);
     let funded = t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &1, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &1, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &1);
     t.env.ledger().set_timestamp(NOW + DECISION_SECS);
     t.env.set_auths(&[]);
@@ -1576,8 +1592,8 @@ fn a_lapsed_dispute_ends_one_milestone_and_the_work_can_go_on() {
 
     // The other two are paid as usual, to the last stroop.
     t.env.mock_all_auths();
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &2);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &2, &None);
     let inv = t.escrow.get_invoice(&id);
     assert_eq!(inv.status, InvoiceStatus::Completed);
     assert_eq!(inv.released_amount + inv.refunded_amount, funded);
@@ -1592,7 +1608,8 @@ fn two_sides_end_a_dispute_alone_when_they_name_the_same_split() {
     let id = t.create(None);
     let start = t.bal(&t.payer);
     let funded = t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &0);
 
     assert_eq!(
@@ -1712,7 +1729,8 @@ fn an_invoice_without_an_arbiter_leaves_no_key_that_decides() {
         &None,
     );
     t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &0);
     // Every address signs here, the reconciler of the escrow included.
     assert_eq!(
@@ -1830,7 +1848,7 @@ fn one_invoice_is_paid_in_the_token_the_client_has() {
 
     // From here on it is a dollar invoice: splits, agreement and refund.
     let dollar = TokenClient::new(&t.env, &t.usdc);
-    t.escrow.release_milestone(&eurc_id, &0);
+    t.escrow.release_milestone(&eurc_id, &0, &None);
     assert_eq!(dollar.balance(&t.contractor), dollars / 2 * 80 / 100);
     t.escrow.cancel_invoice(&eurc_id);
     assert_eq!(dollar.balance(&t.escrow.address), 0);
@@ -1940,7 +1958,8 @@ fn milestone_review_reports_dispute_timestamp_and_arbiter_timeout() {
     assert_eq!((fresh.disputed_at, fresh.dispute_timeout_at), (0, 0));
 
     t.env.ledger().set_timestamp(NOW + DAY);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     let delivered = t.escrow.get_milestone_review(&id).get_unchecked(0);
     assert_eq!(delivered.delivered_at, NOW + DAY);
     assert!(!delivered.disputed);
@@ -1977,12 +1996,14 @@ fn review_entry_points_validate_roles_state_and_window() {
     let id = t.create(None);
     // Draft invoices cannot be delivered.
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &0, &t.file(1)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &0, &t.file(1), &None),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
     t.fund(id);
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &5, &t.file(1)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &5, &t.file(1), &None),
         Err(Ok(PaidmarkError::InvalidMilestoneIndex))
     );
     // Nothing delivered yet.
@@ -1991,7 +2012,7 @@ fn review_entry_points_validate_roles_state_and_window() {
         Err(Ok(PaidmarkError::MilestoneNotDelivered))
     );
     assert_eq!(
-        t.escrow.try_claim_milestone_after_review(&id, &0),
+        t.escrow.try_claim_milestone_after_review(&id, &0, &None),
         Err(Ok(PaidmarkError::MilestoneNotDelivered))
     );
     assert_eq!(PaidmarkError::MilestoneNotDelivered as u32, 31);
@@ -2006,7 +2027,7 @@ fn review_entry_points_validate_roles_state_and_window() {
     let mark = MockAuthInvoke {
         contract: &t.escrow.address,
         fn_name: "mark_milestone_delivered",
-        args: (id, 0u32, t.file(1)).into_val(&t.env),
+        args: (id, 0u32, t.file(1), None::<BytesN<32>>).into_val(&t.env),
         sub_invokes: &[],
     };
     for who in [&mallory, &t.payer, &t.tax] {
@@ -2015,7 +2036,8 @@ fn review_entry_points_validate_roles_state_and_window() {
             invoke: &mark,
         }]);
         assert!(matches!(
-            t.escrow.try_mark_milestone_delivered(&id, &0, &t.file(1)),
+            t.escrow
+                .try_mark_milestone_delivered(&id, &0, &t.file(1), &None),
             Err(Err(_))
         ));
     }
@@ -2023,10 +2045,12 @@ fn review_entry_points_validate_roles_state_and_window() {
         address: &t.contractor,
         invoke: &mark,
     }]);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.env.mock_all_auths();
     assert_eq!(
-        t.escrow.try_mark_milestone_delivered(&id, &0, &t.file(1)),
+        t.escrow
+            .try_mark_milestone_delivered(&id, &0, &t.file(1), &None),
         Err(Ok(PaidmarkError::MilestonePendingReview))
     );
     let dispute = milestone_invoke(&t, "dispute_milestone", id, 0);
@@ -2058,7 +2082,7 @@ fn review_entry_points_validate_roles_state_and_window() {
     t.env.ledger().set_timestamp(NOW + 7 * DAY + 1);
     assert_eq!(
         t.escrow
-            .try_mark_milestone_delivered(&other, &0, &t.file(1)),
+            .try_mark_milestone_delivered(&other, &0, &t.file(1), &None),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
     assert!(t.escrow.try_refund_expired(&other).is_ok());
@@ -2069,11 +2093,13 @@ fn payer_can_still_release_a_delivered_or_disputed_milestone_early() {
     let t = T::new();
     let id = t.create(None);
     t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.mark_milestone_delivered(&id, &1, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow
+        .mark_milestone_delivered(&id, &1, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &1);
-    t.escrow.release_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &1, &None);
     assert_eq!(t.escrow.get_invoice(&id).status, InvoiceStatus::Completed);
     let review = t.escrow.get_milestone_review(&id);
     for r in review.iter() {
@@ -2111,7 +2137,7 @@ fn usdc_invoice_settles_in_usdc() {
         &1_000_000_000,
         &symbol_short!("USDC"),
     );
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     let c = TokenClient::new(&t.env, &t.usdc).balance(&t.contractor);
     assert_eq!(c, 800_000_000);
 }
@@ -2180,7 +2206,7 @@ fn passkey_payer_releases_with_real_webauthn_signature() {
         }),
         root_invocation: inv,
     }]);
-    let receipt = t.escrow.release_milestone(&id, &0);
+    let receipt = t.escrow.release_milestone(&id, &0, &None);
     assert_eq!(receipt.payout_amount, amount / 2);
     assert_eq!(
         PasskeyAccountClient::new(&t.env, &account)
@@ -2189,7 +2215,7 @@ fn passkey_payer_releases_with_real_webauthn_signature() {
         1
     );
     // The same signed entry cannot be replayed for the second milestone.
-    assert!(t.escrow.try_release_milestone(&id, &1).is_err());
+    assert!(t.escrow.try_release_milestone(&id, &1, &None).is_err());
 }
 
 #[test]
@@ -2252,8 +2278,8 @@ fn reconcile_accepts_exact_creation_quote_after_half_percent_fx_tick() {
     assert_eq!(t.escrow.tracked_balance(&t.xlm), sent);
     assert_eq!(t.escrow.unallocated_balance(&t.xlm), 0);
     // Releases still pay out the full deposit with 0 dust.
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &1, &None);
     assert_eq!(t.bal(&t.escrow.address), 0);
     assert_eq!(t.bal(&t.contractor) + t.bal(&t.tax) + t.bal(&t.ops), sent);
 }
@@ -2351,8 +2377,8 @@ fn stranded_deposit_after_large_fx_move_is_refunded_and_funded_invoices_stay_int
     // Invoice `locked` keeps every stroop and still releases in full.
     assert_eq!(t.escrow.tracked_balance(&t.xlm), locked_amount);
     assert_eq!(t.bal(&t.escrow.address), locked_amount);
-    t.escrow.release_milestone(&locked, &0);
-    t.escrow.release_milestone(&locked, &1);
+    t.escrow.release_milestone(&locked, &0, &None);
+    t.escrow.release_milestone(&locked, &1, &None);
     assert_eq!(t.bal(&t.escrow.address), 0);
 }
 
@@ -2586,8 +2612,8 @@ fn a_plain_transfer_to_the_deposit_box_funds_the_invoice_with_no_authorization()
 
     // From here it behaves like any funded invoice.
     t.env.mock_all_auths();
-    t.escrow.release_milestone(&id, &0);
-    t.escrow.release_milestone(&id, &1);
+    t.escrow.release_milestone(&id, &0, &None);
+    t.escrow.release_milestone(&id, &1, &None);
     assert_eq!(t.bal(&t.escrow.address), 0);
 }
 
@@ -2843,7 +2869,7 @@ fn one_blocked_recipient_does_not_stop_the_others() {
     sac.mint(&t.tax, &1);
     sac.set_authorized(&t.tax, &false);
 
-    let first = t.escrow.release_milestone(&id, &0);
+    let first = t.escrow.release_milestone(&id, &0, &None);
     let share = first.payouts.get_unchecked(1).amount;
     assert_eq!(t.bal(&t.contractor), first.payouts.get_unchecked(0).amount);
     assert_eq!(t.bal(&t.ops), first.payouts.get_unchecked(2).amount);
@@ -2858,7 +2884,7 @@ fn one_blocked_recipient_does_not_stop_the_others() {
     assert_eq!(waiting.get_unchecked(0).amount, share);
 
     // A second blocked share adds up, and a claim fails until the recipient can be paid.
-    let second = t.escrow.release_milestone(&id, &1);
+    let second = t.escrow.release_milestone(&id, &1, &None);
     let owed = share + second.payouts.get_unchecked(1).amount;
     assert_eq!(t.escrow.get_held_share(&t.tax, &t.xlm), owed);
     assert!(t.escrow.try_claim_held_share(&t.tax, &t.xlm).is_err());
@@ -2896,7 +2922,8 @@ fn a_payer_who_cannot_be_paid_does_not_stop_the_contractors_part() {
     sac.mint(&t.payer, &1_000_000_000_000);
     let id = t.create_with(None, &[10_000], AMOUNT_E7);
     let funded = t.fund(id);
-    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(1), &None);
     t.escrow.dispute_milestone(&id, &0);
     sac.set_authorized(&t.payer, &false);
     t.env.ledger().set_timestamp(NOW + DECISION_SECS);
@@ -2983,7 +3010,7 @@ fn an_early_payment_gets_its_discount_back_in_the_same_call() {
     assert_eq!(t.bal(&deposit_box), 0);
     assert_eq!(t.escrow.tracked_balance(&t.xlm), kept);
     // The studio is paid out of what stayed; nothing is left behind.
-    t.escrow.release_milestone(&id, &0);
+    t.escrow.release_milestone(&id, &0, &None);
     assert_eq!(t.bal(&t.escrow.address), 0);
 }
 
@@ -3254,4 +3281,71 @@ fn an_invoice_can_name_the_document_it_asks_to_be_paid() {
     assert_eq!(t.escrow.get_invoice(&id).document, Some(file));
     let plain = t.create(None);
     assert_eq!(t.escrow.get_invoice(&plain).document, None);
+}
+
+/// A funded invoice whose first milestone was delivered as a locked file.
+fn locked_delivery(t: &T) -> (u64, BytesN<32>) {
+    let id = t.create(None);
+    t.fund(id);
+    let key = t.file(77);
+    let key_hash = t.env.crypto().sha256(&key.clone().into()).to_bytes();
+    t.escrow
+        .mark_milestone_delivered(&id, &0, &t.file(9), &Some(key_hash));
+    (id, key)
+}
+
+#[test]
+fn a_locked_file_is_paid_only_together_with_the_key_that_opens_it() {
+    let t = T::new();
+    let (id, key) = locked_delivery(&t);
+    for wrong in [None, Some(t.file(78))] {
+        assert_eq!(
+            t.escrow.try_release_milestone(&id, &0, &wrong),
+            Err(Ok(PaidmarkError::FileKeyNeeded))
+        );
+    }
+    let before = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(before.key_hash.is_some() && before.file_key.is_none());
+
+    t.escrow.release_milestone(&id, &0, &Some(key.clone()));
+    // The payer signed for the milestone, not for the key: it never saw it before paying.
+    let (who, call) = t.env.auths().first().unwrap().clone();
+    assert_eq!(who, t.payer);
+    let soroban_sdk::testutils::AuthorizedFunction::Contract((_, _, args)) = call.function else {
+        panic!("not a contract call");
+    };
+    assert_eq!(args, (id, 0u32).into_val(&t.env));
+    let after = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert!(after.released);
+    assert_eq!(after.file_key, Some(key));
+}
+
+#[test]
+fn a_contractor_cannot_claim_a_locked_file_without_opening_it() {
+    let t = T::new();
+    let (id, key) = locked_delivery(&t);
+    t.env.ledger().set_timestamp(NOW + REVIEW_WINDOW_SECS + 1);
+    assert_eq!(
+        t.escrow.try_claim_milestone_after_review(&id, &0, &None),
+        Err(Ok(PaidmarkError::FileKeyNeeded))
+    );
+    t.escrow
+        .claim_milestone_after_review(&id, &0, &Some(key.clone()));
+    let review = t.escrow.get_milestone_review(&id).get_unchecked(0);
+    assert_eq!(review.file_key, Some(key));
+}
+
+#[test]
+fn a_file_that_is_never_opened_does_not_lock_the_money_forever() {
+    let t = T::new();
+    let (id, _) = locked_delivery(&t);
+    let invoice = t.escrow.get_invoice(&id);
+    let last = invoice.expiry_ts.max(NOW + REVIEW_WINDOW_SECS) + REVIEW_WINDOW_SECS;
+    t.env.ledger().set_timestamp(last - 1);
+    assert_eq!(
+        t.escrow.try_refund_expired(&id),
+        Err(Ok(PaidmarkError::MilestonePendingReview))
+    );
+    t.env.ledger().set_timestamp(last);
+    assert_eq!(t.escrow.refund_expired(&id), invoice.funded_amount);
 }

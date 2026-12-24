@@ -1,8 +1,13 @@
 /** Small marked previews of a finished file, made on this device. */
-import { PARCEL_MAX_PREVIEW_BYTES } from "@paidmark/sdk/browser";
+import { PARCEL_MAX_PREVIEW_BYTES, PARCEL_MAX_SQUARES_BYTES, squareBox, type SquareGrid } from "@paidmark/sdk/browser";
 
 const MAX_SIDE = 900;
 const TEXT_LINES = 24;
+/** Squares of a picture: about this many, and no larger than this side in all. */
+const SQUARES = 40;
+const MAX_CUT_SIDE = 2_400;
+/** Kinds of pictures that every decoder draws the same way. */
+const CUT_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export interface Preview {
   bytes: Uint8Array;
@@ -41,35 +46,90 @@ function mark(ctx: CanvasRenderingContext2D, width: number, height: number): voi
   ctx.restore();
 }
 
-async function finish(canvas: HTMLCanvasElement): Promise<Preview> {
-  mark(canvas.getContext("2d")!, canvas.width, canvas.height);
+/** The canvas as WebP; Safari writes none and answers with PNG, so it gets JPEG. */
+async function encode(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
+  for (const type of ["image/webp", "image/jpeg"]) {
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
+    if (blob?.type === type) return blob;
+  }
+  return null;
+}
+
+/** `img` on white, `width` by `height`. */
+function drawn(img: CanvasImageSource, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+async function decoded(file: Blob): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.src = await dataUrl(file);
+  await img.decode();
+  return img;
+}
+
+async function finish(canvas: HTMLCanvasElement, marked = true): Promise<Preview> {
+  if (marked) mark(canvas.getContext("2d")!, canvas.width, canvas.height);
   for (const quality of [0.72, 0.5, 0.3]) {
-    // Safari writes no WebP and answers with PNG, so it gets JPEG.
-    for (const type of ["image/webp", "image/jpeg"]) {
-      const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
-      if (blob?.type === type && blob.size <= PARCEL_MAX_PREVIEW_BYTES) return { bytes: new Uint8Array(await blob.arrayBuffer()), type, url: await dataUrl(blob) };
-    }
+    const blob = await encode(canvas, quality);
+    if (blob && blob.size <= PARCEL_MAX_PREVIEW_BYTES) return { bytes: new Uint8Array(await blob.arrayBuffer()), type: blob.type, url: await dataUrl(blob) };
   }
   throw new Error("no preview small enough could be made of this picture");
 }
 
 /** A picture, at most 900 pixels wide or high, with the mark across it. */
 export async function picturePreview(file: Blob): Promise<Preview> {
-  const img = new Image();
-  img.src = await dataUrl(file);
-  await img.decode();
+  const img = await decoded(file);
   // An SVG without a size of its own reports 0.
   const w = img.naturalWidth || MAX_SIDE;
   const h = img.naturalHeight || MAX_SIDE;
   const scale = Math.min(1, MAX_SIDE / Math.max(w, h));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  return finish(canvas);
+  return finish(drawn(img, w * scale, h * scale));
+}
+
+export type CutPicture = Omit<SquareGrid, "hashes"> & { parts: Uint8Array[] };
+
+/**
+ * A picture for the client to try before paying: one blurred view of the
+ * whole, and squares of the real thing. Null for a file that is no such picture.
+ */
+export async function cutPicture(file: File): Promise<{ preview: Preview; squares: CutPicture } | null> {
+  if (!CUT_TYPES.has(file.type)) return null;
+  const img = await decoded(file).catch(() => null);
+  if (!img?.naturalWidth) return null;
+  const scale = Math.min(1, MAX_CUT_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const whole = drawn(img, img.naturalWidth * scale, img.naturalHeight * scale);
+  const { width, height } = whole;
+  const rows = Math.max(1, Math.min(12, Math.round(Math.sqrt((SQUARES * height) / width))));
+  const cols = Math.max(1, Math.min(12, Math.round(SQUARES / rows), width));
+  if (height < rows || width / cols < 24 || height / rows < 24) return null;
+  for (const quality of [0.92, 0.75, 0.5]) {
+    const parts: Uint8Array[] = [];
+    let type = "";
+    for (let n = 0; n < cols * rows; n++) {
+      const { x, y, w, h } = squareBox({ cols, rows, width, height }, n);
+      const part = document.createElement("canvas");
+      part.width = w;
+      part.height = h;
+      part.getContext("2d")!.drawImage(whole, x, y, w, h, 0, 0, w, h);
+      const blob = await encode(part, quality);
+      if (!blob) return null;
+      type = blob.type;
+      parts.push(new Uint8Array(await blob.arrayBuffer()));
+    }
+    if (parts.reduce((n, p) => n + p.length, 0) > PARCEL_MAX_SQUARES_BYTES) continue;
+    // Fewer pixels than the page shows: colours and masses, no detail.
+    const dim = drawn(whole, 40, (40 * height) / width);
+    return { preview: await finish(drawn(dim, 800, (800 * height) / width), false), squares: { cols, rows, width, height, type, parts } };
+  }
+  return null;
 }
 
 /** The first lines of a text on a marked page. */

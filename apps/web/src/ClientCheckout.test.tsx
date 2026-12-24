@@ -123,6 +123,7 @@ describe("the client's review", () => {
         if (paid) receipts = [paid];
         return { action: "dispute", txHash: TX, tx, result: null };
       },
+      [`GET /api/invoices/${inv.id}/parcels`]: () => ({ parcels: [] }),
       [`POST /api/invoices/${inv.id}/studio/arbitrate`]: (b) => {
         current = (b as { payStudio: boolean }).payStudio ? makeInvoice({ ...inv, status: "PartiallyReleased", released: [true, false] }) : makeInvoice({ ...inv, status: "Refunded", refunded_amount: inv.funded_amount });
         return { txHash: TX, tx };
@@ -139,7 +140,7 @@ describe("the client's review", () => {
 
   it("shows the delivered work and the time left, takes an objection, and refunds everything when the arbiter agrees", async () => {
     const calls = show(mine(), reviewOf({}));
-    expect((await screen.findByTestId("review-preview")).getAttribute("src")).toBe("/api/invoices/1008/studio/previews/0");
+    expect((await screen.findByTestId("parcel-none-0")).textContent).toContain("no file is here");
     expect(screen.getByTestId("review-state").textContent).toBe("6 days 23 hours left");
     expect(screen.getByTestId("review-note").textContent).toContain("2.67 USDC goes out now");
     expect(screen.getByTestId("follow-telegram").getAttribute("href")).toContain("start=watch_1008");

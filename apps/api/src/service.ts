@@ -90,9 +90,12 @@ import {
   type WebAuthnSigDataJson,
   type WithdrawalTransfer,
   type xdr,
+  parcelHash,
 } from "@paidmark/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
+import { DemoWork } from "./demo-work.js";
+import { keepingKey } from "./parcels.js";
 import { TestAnchor, limitedFetch, type FetchLike } from "./anchor.js";
 import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
 import { DEMO_USDC_CAP_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
@@ -202,6 +205,8 @@ interface Pending {
   /** Address whose passkey must sign the payload. */
   signer: string;
   invocation: PendingInvocation;
+  /** The key this payment carries; it must not leave the server before the payment does. */
+  fileKey?: string | null;
   expires: number;
 }
 
@@ -334,6 +339,7 @@ export class LiveService implements ApiService {
     const studioKey = (role: string): Keypair =>
       Keypair.fromRawEd25519Seed(createHash("sha256").update(`paidmark-demo-studio-v1|${role}|`).update(this.channel.rawSecretKey()).digest());
     this.studio = { contractor: studioKey("contractor"), taxVault: studioKey("tax-vault"), studioOps: studioKey("studio-ops") };
+    this.demoWork = new DemoWork(this.studio.contractor.rawSecretKey(), this.escrowId());
     this.guardian = opts.guardianSecret ? Keypair.fromSecret(opts.guardianSecret) : Keypair.random();
     this.fetchImpl = opts.fetchImpl ?? limitedFetch;
     this.anchor = new TestAnchor(this.fetchImpl, undefined, this.d.networkPassphrase);
@@ -349,6 +355,11 @@ export class LiveService implements ApiService {
       else if (/deposit_for_invoice|token\.transfer|fund_from_box/.test(p.title)) this.noteTx(p.invoiceId, "funding", p.txHash);
     }
   }
+
+  /** The demo studio's files. */
+  readonly demoWork: DemoWork;
+  /** Finds the key of a locked delivery for the transaction that pays it; the desk that keeps the files answers. */
+  fileKey: (id: number, milestoneIndex: number, review: MilestoneReviewJson | undefined) => Promise<string | null> = async () => null;
 
   /** Deposit boxes shown to a payer lately, checked by `sweepDepositBoxes`. */
   private readonly watchedBoxes = new Map<string, { id: number; payer: string; until: number }>();
@@ -965,6 +976,8 @@ export class LiveService implements ApiService {
             disputed_at: String(r.disputed_at ?? "0"),
             dispute_timeout_at: String(r.dispute_timeout_at ?? "0"),
             file_hash: r.file_hash ?? null,
+            key_hash: r.key_hash ?? null,
+            file_key: r.file_key ?? null,
             payer_offer: r.payer_offer ?? null,
             contractor_offer: r.contractor_offer ?? null,
           }))
@@ -1536,7 +1549,20 @@ export class LiveService implements ApiService {
     }
     if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
-    return this.prepare("release", id, inv.payer, "release_milestone", [scv.u64(id), scv.u32(milestoneIndex)]);
+    // The payer signs for the milestone only. The key stands beside the signature, so nobody sees it before the payment.
+    const { args, key } = await this.payArgs(id, milestoneIndex);
+    const payer = inv.payer;
+    return keepingKey(key, () => this.prepare("release", id, payer, "release_milestone", args, undefined, undefined, undefined, key));
+  }
+
+  /** Arguments of the two calls that pay a delivered milestone in full: with the key when its file is locked. */
+  private async payArgs(id: number, milestoneIndex: number): Promise<{ args: xdr.ScVal[]; key: string | null }> {
+    const review = (await this.readReview(id))?.[milestoneIndex];
+    const key = await this.fileKey(id, milestoneIndex, review);
+    if (review?.key_hash && !review.released && !key) {
+      throw new HttpError(409, "the file of this milestone has not arrived here yet; the studio has to send it before it can be paid", "FileMissing");
+    }
+    return { args: [scv.u64(id), scv.u32(milestoneIndex), scv.option(key ? scv.bytes(hexToBytes(key)) : null)], key };
   }
 
   /**
@@ -1547,7 +1573,7 @@ export class LiveService implements ApiService {
    * `offer` is `offer_split` by either side.
    */
   async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details: MilestoneDetails = {}): Promise<PrepareInfo> {
-    const { fileHash, payStudio, side, studioBps } = details;
+    const { fileHash, keyHash, payStudio, side, studioBps } = details;
     if (action === "offer" && (!side || studioBps === undefined)) throw new HttpError(400, "an offer needs side and studioBps", "MissingOffer");
     if (action === "resolve" && payStudio === undefined) throw new HttpError(400, "a decision needs payStudio", "MissingDecision");
     if (action === "deliver" && !fileHash) throw new HttpError(400, "a delivery needs the SHA-256 of the delivered file", "MissingDeliveryHash");
@@ -1568,7 +1594,7 @@ export class LiveService implements ApiService {
       throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${method} with its own wallet`, "Unauthorized");
     }
     const args = [scv.u64(id), scv.u32(milestoneIndex)];
-    if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)));
+    if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)), scv.option(keyHash ? scv.bytes(hexToBytes(keyHash)) : null));
     if (action === "resolve") args.push(scv.bool(payStudio!));
     if (action === "offer") args.push(scv.address(signer), scv.option(studioBps === null ? null : scv.u32(studioBps!)));
     return this.prepare(action, id, signer, method, args);
@@ -1586,11 +1612,11 @@ export class LiveService implements ApiService {
    * milestone while the delivery is on its way; the contract then refuses it, and
    * the ledger is read again for the milestone that comes after.
    */
-  async studioDeliver(id: number, fileHash: (milestoneIndex: number) => string) {
+  async studioDeliver(id: number) {
     const overtaken = (e: unknown) => e instanceof PaidmarkContractError && e.errorName === "MilestoneAlreadyReleased";
     for (let left = MAX_MILESTONES; ; left--) {
       try {
-        return await this.deliverOpenMilestone(id, fileHash);
+        return await this.deliverOpenMilestone(id);
       } catch (e) {
         if (left <= 1 || !overtaken(e)) throw e;
         this.log(`invoice #${id}: the client approved a milestone before its delivery arrived; looking for the next one`);
@@ -1598,19 +1624,20 @@ export class LiveService implements ApiService {
     }
   }
 
-  private deliverOpenMilestone(id: number, fileHash: (milestoneIndex: number) => string) {
+  private deliverOpenMilestone(id: number) {
     return this.studioLock.run(async () => {
       const [inv, reviews] = await Promise.all([this.readInvoice(id), this.readReview(id)]);
       this.requireDemoStudio(inv);
       const milestoneIndex = inv.released.findIndex((r) => !r);
       const open = inv.status === "Funded" || inv.status === "PartiallyReleased";
       if (!open || milestoneIndex < 0 || reviews?.some((r) => !r.released && r.delivered_at !== "0")) return null;
+      const { slip } = await this.demoWork.parcel(id, milestoneIndex);
       const r = await this.chain.invoke({
         source: this.studio.contractor,
         feeBump: this.sponsor,
         contractId: this.escrowId(),
         method: "mark_milestone_delivered",
-        args: [scv.u64(id), scv.u32(milestoneIndex), scv.bytes(hexToBytes(fileHash(milestoneIndex)))],
+        args: [scv.u64(id), scv.u32(milestoneIndex), scv.bytes(hexToBytes(await parcelHash(slip))), scv.option(scv.bytes(hexToBytes(slip.key)))],
       });
       this.stateCache = null;
       return { milestoneIndex, txHash: r.hash, tx: txInfo(r) };
@@ -1693,14 +1720,14 @@ export class LiveService implements ApiService {
    */
   async claimMilestone(id: number, milestoneIndex: number) {
     await this.readInvoice(id);
-    const args = [scv.u64(id), scv.u32(milestoneIndex)];
+    const { args, key } = await this.payArgs(id, milestoneIndex);
     try {
-      await this.chain.read(this.escrowId(), "claim_milestone_after_review", args);
+      await keepingKey(key, () => this.chain.read(this.escrowId(), "claim_milestone_after_review", args));
     } catch (e) {
       const name = contractErrorName(e);
       throw new HttpError(422, `claim_milestone_after_review rejected in simulation: ${name}`, name);
     }
-    const r = await this.relay(this.escrowId(), "claim_milestone_after_review", args);
+    const r = await keepingKey(key, () => this.relay(this.escrowId(), "claim_milestone_after_review", args));
     this.noteTx(id, "release", r.hash, milestoneIndex);
     this.stateCache = null;
     return { txHash: r.hash, tx: txInfo(r), receipt: r.returnValue };
@@ -1715,6 +1742,7 @@ export class LiveService implements ApiService {
     amount?: bigint,
     label?: string,
     contractId: string = this.escrowId(),
+    fileKey: string | null = null,
   ): Promise<PrepareInfo> {
     this.purgePending();
     let invocation: PendingInvocation;
@@ -1727,7 +1755,7 @@ export class LiveService implements ApiService {
       throw new HttpError(422, `simulation rejected ${method}: ${contractErrorName(e)}`, "SimulationFailed");
     }
     const requestId = randomUUID();
-    this.pending.set(requestId, { action, invoiceId, signer, invocation, expires: Date.now() + PENDING_TTL_MS });
+    this.pending.set(requestId, { action, invoiceId, signer, invocation, fileKey, expires: Date.now() + PENDING_TTL_MS });
     return {
       requestId,
       challengeHex32: bytesToHex(invocation.payload),
@@ -1761,7 +1789,7 @@ export class LiveService implements ApiService {
       sig = sigDataFromJson(sigJson);
     }
     this.pending.delete(requestId);
-    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sig));
+    const r = await keepingKey(p.fileKey ?? null, () => this.lock.run(() => this.chain.completeInvoke(p.invocation, sig)));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
     // A decision for the studio and an agreed split pay the milestone out, so they return a receipt like a release does.
     else if (p.action === "release" || ((p.action === "resolve" || p.action === "offer") && r.returnValue)) this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
@@ -1782,7 +1810,8 @@ export class LiveService implements ApiService {
       }
       signers = { [demo.account]: this.passkeySigner(demo.passkey) };
     }
-    const r = await this.relay(this.escrowId(), "release_milestone", [scv.u64(id), scv.u32(milestoneIndex)], signers);
+    const { args, key } = await this.payArgs(id, milestoneIndex);
+    const r = await keepingKey(key, () => this.relay(this.escrowId(), "release_milestone", args, signers));
     this.noteTx(id, "release", r.hash, milestoneIndex);
     this.stateCache = null;
     return { txHash: r.hash, tx: txInfo(r), receipt: r.returnValue };

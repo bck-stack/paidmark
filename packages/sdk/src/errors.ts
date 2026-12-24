@@ -40,6 +40,7 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   38: { name: "PayTokenNotAccepted", message: "This invoice does not accept that token." },
   39: { name: "NoArbiter", message: "This invoice names no arbiter: the two sides agree on a split, or the deadline of the dispute settles it." },
   40: { name: "InvalidDateTerms", message: "The discount and due dates must lie before the expiry, the discount first, and neither rate may exceed 25%." },
+  41: { name: "FileKeyNeeded", message: "The delivered file is locked: this milestone is paid only together with the key that opens it." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

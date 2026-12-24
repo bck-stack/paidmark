@@ -57,4 +57,6 @@ pub enum PaidmarkError {
     NoArbiter = 39,
     /// Discount or due dates outside the life of the invoice, in the wrong order, or a rate above 25%.
     InvalidDateTerms = 40,
+    /// The contractor locked the delivered file: the milestone pays only together with the key that opens it.
+    FileKeyNeeded = 41,
 }

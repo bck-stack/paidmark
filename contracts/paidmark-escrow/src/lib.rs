@@ -52,7 +52,7 @@ use paidmark_types::{
 };
 use soroban_sdk::{
     contract, contractclient, contractevent, contractimpl, contracttype, token, xdr::ToXdr,
-    Address, Bytes, BytesN, ContractExecutable, Env, MuxedAddress, String, Symbol, Vec,
+    Address, Bytes, BytesN, ContractExecutable, Env, IntoVal, MuxedAddress, String, Symbol, Vec,
 };
 
 #[cfg(test)]
@@ -214,6 +214,8 @@ pub struct MilestoneReceipt {
 /// (the contractor's part in bps, see `offer_split`).
 /// `file_hash` is the SHA-256 the contractor committed to at delivery; it
 /// stays readable after the milestone is paid or refunded.
+/// `key_hash` is set when the delivered file is locked; `file_key` is the key
+/// that opened it, published by the transaction that paid the milestone.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MilestoneReview {
@@ -225,6 +227,8 @@ pub struct MilestoneReview {
     pub disputed_at: u64,
     pub dispute_timeout_at: u64,
     pub file_hash: Option<BytesN<32>>,
+    pub key_hash: Option<BytesN<32>>,
+    pub file_key: Option<BytesN<32>>,
     pub payer_offer: Option<u32>,
     pub contractor_offer: Option<u32>,
 }
@@ -288,6 +292,11 @@ enum DataKey {
     MilestoneDisputedAt(u64, u32),
     /// `(invoice id, milestone index)` -> SHA-256 of the delivered work.
     MilestoneFile(u64, u32),
+    /// `(invoice id, milestone index)` -> SHA-256 of the key that opens the
+    /// delivered file; absent when the file is not locked.
+    FileKeyHash(u64, u32),
+    /// `(invoice id, milestone index)` -> the key, once the milestone was paid.
+    FileKey(u64, u32),
     /// `(invoice id, milestone index, by the payer)` -> the contractor's part
     /// in bps this side would accept.
     SplitOffer(u64, u32, bool),
@@ -408,6 +417,17 @@ pub struct MilestoneDelivered {
     pub delivered_at: u64,
     pub review_ends_at: u64,
     pub file_hash: BytesN<32>,
+    pub key_hash: Option<BytesN<32>>,
+}
+
+/// The key of a locked file, in the transaction that paid for it.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeliveryOpened {
+    #[topic]
+    pub invoice_id: u64,
+    pub milestone_index: u32,
+    pub file_key: BytesN<32>,
 }
 
 #[contractevent]
@@ -834,10 +854,41 @@ fn check_open_milestone(invoice: &Invoice, index: u32) -> Result<(), PaidmarkErr
     Ok(())
 }
 
+/// A locked file and its price change hands in one transaction: the contractor
+/// is paid only when `file_key` is the key it committed to at delivery, and the
+/// key is on the ledger from then on.
+fn open_delivery(
+    env: &Env,
+    invoice_id: u64,
+    index: u32,
+    file_key: Option<BytesN<32>>,
+) -> Result<(), PaidmarkError> {
+    let store = env.storage().persistent();
+    let Some(key_hash) = store.get::<_, BytesN<32>>(&DataKey::FileKeyHash(invoice_id, index))
+    else {
+        return Ok(());
+    };
+    let file_key = file_key
+        .filter(|k| env.crypto().sha256(&k.clone().into()).to_bytes() == key_hash)
+        .ok_or(PaidmarkError::FileKeyNeeded)?;
+    let slot = DataKey::FileKey(invoice_id, index);
+    store.set(&slot, &file_key);
+    paidmark_types::ttl::bump_persistent(env, &slot);
+    DeliveryOpened {
+        invoice_id,
+        milestone_index: index,
+        file_key,
+    }
+    .publish(env);
+    Ok(())
+}
+
 /// Refunds may never take funds of a milestone the contractor has marked
 /// delivered: during review (`MilestonePendingReview`) or while disputed
 /// (`MilestoneDisputed`), that has to end first. A dispute past its deadline
-/// is settled before this check (`settle_lapsed_dispute`).
+/// is settled before this check (`settle_lapsed_dispute`). A contractor that
+/// never opens a locked file can hold the money for one more review window,
+/// not forever.
 fn check_no_pending_review(env: &Env, invoice: &Invoice) -> Result<(), PaidmarkError> {
     for i in 0..invoice.milestones.len() {
         if invoice.released.get_unchecked(i) {
@@ -846,8 +897,16 @@ fn check_no_pending_review(env: &Env, invoice: &Invoice) -> Result<(), PaidmarkE
         if is_disputed(env, invoice.id, i) {
             return Err(PaidmarkError::MilestoneDisputed);
         }
-        if delivered_at(env, invoice.id, i).is_some() {
-            return Err(PaidmarkError::MilestonePendingReview);
+        if let Some(at) = delivered_at(env, invoice.id, i) {
+            let locked = env
+                .storage()
+                .persistent()
+                .has(&DataKey::FileKeyHash(invoice.id, i));
+            // The time to claim runs from the later of the review and the expiry.
+            let last = review_ends_at(at)?.max(invoice.expiry_ts);
+            if !locked || env.ledger().timestamp() < review_ends_at(last)? {
+                return Err(PaidmarkError::MilestonePendingReview);
+            }
         }
     }
     Ok(())
@@ -1774,13 +1833,16 @@ impl Escrow {
         env: Env,
         invoice_id: u64,
         milestone_index: u32,
+        file_key: Option<BytesN<32>>,
     ) -> Result<MilestoneReceipt, PaidmarkError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         let payer = invoice
             .payer
             .clone()
             .ok_or(PaidmarkError::InvalidInvoiceState)?;
-        payer.require_auth();
+        payer.require_auth_for_args((invoice_id, milestone_index).into_val(&env));
+        check_open_milestone(&invoice, milestone_index)?;
+        open_delivery(&env, invoice_id, milestone_index, file_key)?;
         settle_milestone(&env, &mut invoice, milestone_index, TOTAL_BPS)
     }
 
@@ -1794,11 +1856,16 @@ impl Escrow {
     /// bound to one exact file before the payer decides. Only one milestone
     /// can be under review at a time: a contractor cannot start the clock on
     /// every milestone of a fresh invoice at once.
+    ///
+    /// With `key_hash`, the SHA-256 of the key the file is locked with, the
+    /// contractor can only be paid in full by a transaction that carries that
+    /// key (`FileKeyNeeded` otherwise).
     pub fn mark_milestone_delivered(
         env: Env,
         invoice_id: u64,
         milestone_index: u32,
         file_hash: BytesN<32>,
+        key_hash: Option<BytesN<32>>,
     ) -> Result<u64, PaidmarkError> {
         let invoice = load_invoice(&env, invoice_id)?;
         let lead = invoice
@@ -1826,6 +1893,11 @@ impl Escrow {
         let file_key = DataKey::MilestoneFile(invoice_id, milestone_index);
         env.storage().persistent().set(&file_key, &file_hash);
         paidmark_types::ttl::bump_persistent(&env, &file_key);
+        if let Some(hash) = &key_hash {
+            let slot = DataKey::FileKeyHash(invoice_id, milestone_index);
+            env.storage().persistent().set(&slot, hash);
+            paidmark_types::ttl::bump_persistent(&env, &slot);
+        }
         let ends = review_ends_at(now)?;
         MilestoneDelivered {
             invoice_id,
@@ -1833,6 +1905,7 @@ impl Escrow {
             delivered_at: now,
             review_ends_at: ends,
             file_hash,
+            key_hash,
         }
         .publish(&env);
         Ok(ends)
@@ -1884,6 +1957,7 @@ impl Escrow {
         env: Env,
         invoice_id: u64,
         milestone_index: u32,
+        file_key: Option<BytesN<32>>,
     ) -> Result<MilestoneReceipt, PaidmarkError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
         check_open_milestone(&invoice, milestone_index)?;
@@ -1895,6 +1969,7 @@ impl Escrow {
         if env.ledger().timestamp() < review_ends_at(delivered)? {
             return Err(PaidmarkError::MilestonePendingReview);
         }
+        open_delivery(&env, invoice_id, milestone_index, file_key)?;
         settle_milestone(&env, &mut invoice, milestone_index, TOTAL_BPS)
     }
 
@@ -2029,6 +2104,14 @@ impl Escrow {
                     .storage()
                     .persistent()
                     .get(&DataKey::MilestoneFile(invoice_id, i)),
+                key_hash: env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::FileKeyHash(invoice_id, i)),
+                file_key: env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::FileKey(invoice_id, i)),
                 payer_offer: split_offer(&env, invoice_id, i, true),
                 contractor_offer: split_offer(&env, invoice_id, i, false),
             });

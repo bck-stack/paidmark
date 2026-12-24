@@ -147,7 +147,7 @@ export function EscrowTab({
   // a milestone delivered, the payer may dispute for 7 days, then anyone can
   // claim it for the contractor. Refunds and cancels wait meanwhile.
   const isLeadContractor = !!wallet && !!inv && inv.splits[0]?.recipient === wallet.meta.accountAddress;
-  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim", hash?: string): Promise<boolean> => {
+  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim", delivery?: { fileHash: string; keyHash?: string }): Promise<boolean> => {
     if (!inv) return false;
     setBusy(`${action}-${idx}`);
     setError(null);
@@ -157,7 +157,7 @@ export function EscrowTab({
         tx = (await api.claimMilestone(Number(inv.id), idx)).tx;
         setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       } else {
-        const prep = await api.milestonePrepare(Number(inv.id), idx, action, hash);
+        const prep = await api.milestonePrepare(Number(inv.id), idx, action, delivery);
         tx = (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       }
       const what = action === "deliver" ? `Milestone ${idx + 1} marked delivered` : action === "dispute" ? `Milestone ${idx + 1} disputed` : `Milestone ${idx + 1} claimed after review`;
@@ -560,7 +560,7 @@ export function EscrowTab({
                           canSign={canDeliver}
                           ledgerHash={review?.file_hash ?? null}
                           busy={busy !== null}
-                          onDeliver={(hash) => reviewAction(idx, "deliver", hash)}
+                          onDeliver={(delivery) => reviewAction(idx, "deliver", delivery)}
                         />
                       )}
                     </li>

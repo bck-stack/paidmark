@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PARCEL_MAX_FILE_BYTES, makeParcel, openSealed, packParcel, parcelHash, parcelProblem, slipProblem, unpackParcel, type Parcel } from "../src/parcel.js";
+import { PARCEL_MAX_FILE_BYTES, makeParcel, openSealed, packParcel, parcelHash, parcelProblem, slipProblem, squareBox, unpackParcel, type Parcel } from "../src/parcel.js";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const make = (over: Partial<Parameters<typeof makeParcel>[0]> = {}) =>
@@ -60,6 +60,23 @@ describe("parcel", () => {
     await expect(make({ file: new Uint8Array() })).rejects.toThrow("empty");
     await expect(make({ file: new Uint8Array(PARCEL_MAX_FILE_BYTES + 1) })).rejects.toThrow("up to 8 MB");
     expect((await make({ preview: null })).slip).toMatchObject({ preview: null, previewType: null });
+  });
+
+  it("fixes every square of a picture before the client chooses", async () => {
+    const grid = { cols: 2, rows: 1, width: 5, height: 3, type: "image/webp" };
+    const p = await make({ squares: { ...grid, parts: [bytes("left"), bytes("right half")] } });
+    const back = unpackParcel(packParcel(p));
+    const onLedger = await parcelHash(p.slip);
+    expect(back.squares.map((s) => new TextDecoder().decode(s))).toEqual(["left", "right half"]);
+    expect(await parcelProblem(back, onLedger)).toBeNull();
+    expect(await parcelProblem({ ...back, squares: [bytes("left"), bytes("nicer half")] }, onLedger)).toContain("the squares are not");
+    expect(await parcelProblem({ ...back, squares: [bytes("left")] }, onLedger)).toContain("the squares are not");
+    const moved = { ...p.slip, squares: { ...p.slip.squares!, hashes: [...p.slip.squares!.hashes].reverse() } };
+    expect(await parcelHash(moved)).not.toBe(onLedger);
+    expect(slipProblem({ ...p.slip, squares: { ...p.slip.squares!, cols: 3 } })).toContain("wrong squares");
+    expect(slipProblem({ ...p.slip, squares: "none" })).toContain("wrong squares");
+    // The squares cover the picture without a gap, also when it does not divide evenly.
+    expect([0, 1].map((n) => squareBox(grid, n))).toEqual([{ x: 0, y: 0, w: 3, h: 3 }, { x: 3, y: 0, w: 2, h: 3 }]);
   });
 
   it("does not read past the end of a broken upload", () => {

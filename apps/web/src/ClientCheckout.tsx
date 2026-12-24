@@ -350,7 +350,7 @@ export function ClientCheckout({
   const onOpenAccount = !wallet && !inv.payer ? () => void openAccount() : undefined;
 
   const studioServer = (
-    <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} fileHashes={detail.milestoneReview?.map((r) => r.file_hash)} />
+    <StudioServer invoiceId={Number(inv.id)} refreshKey={`${inv.status}:${inv.released_amount}`} />
   );
   const rateAndAddress = (
     <>
@@ -634,7 +634,7 @@ export function ClientCheckout({
             </p>
           )}
           {detail.milestoneReview?.map(
-            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && inv.splits[0]?.recipient !== state?.demoStudio.contractor && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} released />,
+            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} keyHash={r.key_hash ?? null} fileKey={r.file_key ?? null} released />,
           )}
           {active && nextMilestone >= 0 && (
             <ReviewCard

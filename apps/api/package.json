@@ -15,6 +15,7 @@
   "dependencies": {
     "@paidmark/sdk": "workspace:*",
     "express": "^5.1.0",
+    "sharp": "^0.35.6",
     "zod": "^3.24.0"
   },
   "devDependencies": {

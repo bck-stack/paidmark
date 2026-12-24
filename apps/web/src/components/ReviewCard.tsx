@@ -109,7 +109,6 @@ export function ReviewCard({
   const delivered = !!review && review.delivered_at !== "0";
   const disputed = delivered && review.disputed;
   const studio = demoStudio ? (info?.studio ?? null) : null;
-  const preview = delivered && !!studio && (studio.delivered ?? []).includes(index);
   const waiting = !!studio && !delivered;
   const mine = review?.payer_offer ?? null;
   const theirs = review?.contractor_offer ?? null;
@@ -177,10 +176,7 @@ export function ReviewCard({
         </span>
       </div>
 
-      {preview && (
-        <img src={`/api/invoices/${id}/studio/previews/${index}`} alt={`Preview of ${label}`} className="w-full max-w-[340px] rounded-lg border border-line bg-white" data-testid="review-preview" />
-      )}
-      {delivered && !studio && <DeliveredWork id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} released={false} arbiter={disputed && isArbiter} />}
+      {delivered && <DeliveredWork key={`work-${index}`} id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} keyHash={review.key_hash ?? null} released={false} arbiter={disputed && isArbiter} />}
       {delivered && review.file_hash && !plain && (
         <p className="mono text-[11px] break-all text-ink-faint" data-testid="review-hash">
           mark_milestone_delivered, SHA-256 {review.file_hash}

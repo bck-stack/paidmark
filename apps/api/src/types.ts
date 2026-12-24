@@ -194,6 +194,10 @@ export interface MilestoneReviewJson {
   dispute_timeout_at: string;
   /** SHA-256 the contractor signed at delivery, hex; kept after the payout. Null before a delivery. */
   file_hash: string | null;
+  /** SHA-256 of the key the delivered file is locked with; null when it is not locked. */
+  key_hash: string | null;
+  /** That key, once the milestone was paid with it. */
+  file_key: string | null;
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer: number | null;
   contractor_offer: number | null;
@@ -205,6 +209,8 @@ export type MilestoneAction = "deliver" | "dispute" | "resolve" | "offer";
 export interface MilestoneDetails {
   /** `deliver` */
   fileHash?: string;
+  /** `deliver`: SHA-256 of the key the file is locked with. */
+  keyHash?: string;
   /** `resolve` */
   payStudio?: boolean;
   /** `offer`: who makes it, and the contractor's part; null takes the offer back. */

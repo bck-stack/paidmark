@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Notifications, type NotifiedEvent } from "../api";
 import { useMode } from "../mode";
-import { sha256Hex } from "../fileHash";
 import { Badge, Button, ErrorNote, TxLink } from "./ui";
 
 const LABEL: Record<string, string> = {
@@ -29,46 +28,17 @@ export function tryNote(e: NotifiedEvent, now: number): string {
   return `${times}, ${answer}, next in ${inWords}`;
 }
 
-/** Compares the file the studio handed over with the SHA-256 it put on the ledger before the client paid it out. */
-function FileCheck({ url, hash }: { url: string; hash: string }) {
-  const [same, setSame] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    fetch(url)
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(sha256Hex)
-      .then(
-        (h) => live && setSame(h === hash),
-        () => undefined,
-      );
-    return () => {
-      live = false;
-    };
-  }, [url, hash]);
-  if (same === null) return null;
-  return (
-    <span className={`mt-0.5 block ${same ? "text-ink-soft" : "font-semibold text-brick"}`} title={hash} data-testid="file-check">
-      {same ? "The file the studio signed for" : "Not the file the studio signed for"}
-    </span>
-  );
-}
-
 /**
  * What the ledger holds next to what the studio's server has been told. On a
- * demo invoice the server has a switch: a payment made while it is off still
- * opens the files once it is back, because events are read from the ledger.
+ * demo invoice the server has a switch: a payment made while it is off reaches
+ * it once it is back, because events are read from the ledger.
  */
 export function StudioServer({
   invoiceId,
-  milestones,
   refreshKey,
-  fileHashes = [],
 }: {
   invoiceId: number;
-  milestones: { label: string }[];
   refreshKey?: string;
-  /** SHA-256 per milestone from the escrow, null before a delivery. */
-  fileHashes?: (string | null | undefined)[];
 }) {
   const { mode } = useMode();
   const [info, setInfo] = useState<Notifications | null>(null);
@@ -143,11 +113,11 @@ export function StudioServer({
             ? plain
               ? recovered
                 ? "Nothing was lost. The payment waited on Stellar, and the server heard about it as soon as it was back."
-                : "It hands over a file when it hears that its payment went out. Take it offline, approve a payment, and see what happens."
-              : "It unlocks a file on milestone.released. Take it offline (503), release a milestone, and bring it back: events are read from the ledger, so none is lost."
+                : "It is told about every step. Take it offline, approve a payment, and see what happens: your file opens all the same."
+              : "It gets every escrow event. Take it offline (503), release a milestone, and bring it back: events are read from the ledger, so none is lost."
             : waiting.length > 0
               ? "The payment is on Stellar. The server is down and does not know yet. Bring it back and the news arrives."
-              : "Nobody answers there now. Approve a payment above: it goes through all the same."}
+              : "Nobody answers there now. Approve a payment above: the money goes out and your file opens all the same."}
       </p>
 
       <ul className="mt-3 divide-y divide-line rounded-lg border border-line bg-white text-[13px]" data-testid="studio-events">
@@ -163,31 +133,6 @@ export function StudioServer({
         ))}
       </ul>
 
-      {studio && (
-        <div className="mt-3 grid grid-cols-2 gap-3" data-testid="studio-files">
-          {milestones.map((m, i) =>
-            studio.files.includes(i) ? (
-              <a
-                key={i}
-                href={`/api/invoices/${invoiceId}/studio/files/${i}`}
-                target="_blank"
-                rel="noreferrer"
-                className="min-w-0 rounded-lg border border-forest/40 bg-white p-2 text-[12px] hover:border-forest"
-                data-testid={`studio-file-${i}`}
-              >
-                <img src={`/api/invoices/${invoiceId}/studio/files/${i}`} alt={`File of milestone ${i + 1}`} className="h-28 w-full rounded object-contain" />
-                <span className="mt-1 block truncate font-semibold text-forest">{m.label}: open file</span>
-                {fileHashes[i] && <FileCheck url={`/api/invoices/${invoiceId}/studio/files/${i}`} hash={fileHashes[i]} />}
-              </a>
-            ) : (
-              <div key={i} className="min-w-0 rounded-lg border border-dashed border-line bg-paper p-2 text-[12px] text-ink-faint" data-testid={`studio-file-${i}`}>
-                <div className="flex h-28 w-full items-center justify-center rounded bg-white/60 text-[13px]">Locked</div>
-                <span className="mt-1 block truncate">{m.label}</span>
-              </div>
-            ),
-          )}
-        </div>
-      )}
       {studio && studio.repeats > 0 && <p className="mt-2 text-[12px] text-ink-faint">Repeated messages recognised and ignored: {studio.repeats}</p>}
       <ErrorNote error={error} />
     </section>

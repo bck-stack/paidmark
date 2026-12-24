@@ -358,25 +358,21 @@ describe("demo studio", () => {
     return { ledger, store, engine, studio, served, base, terms, status };
   }
 
-  it("a payment made while the studio is offline still opens the files, exactly once, when it is back", async () => {
+  it("a payment made while the studio is offline reaches it, exactly once, when it is back", async () => {
     const l = await live();
     const created = (await (await postJson(l.base, "/api/invoices/create", { ...l.terms, webhookUrl: DEMO_STUDIO })).json()) as any;
     expect(created.webhook.endpoint).toBe(DEMO_STUDIO);
-    await vi.waitFor(async () => expect((await l.status()).studio).toMatchObject({ online: true, started: true, received: 2, files: [] }));
-    expect((await fetch(`${l.base}/api/invoices/1026/studio/files/0`)).status).toBe(403);
+    await vi.waitFor(async () => expect((await l.status()).studio).toMatchObject({ online: true, started: true, received: 2 }));
 
     expect((await postJson(l.base, "/api/invoices/1026/studio", { online: false })).status).toBe(200);
     l.ledger.push({ ...event(1, "milestone_released", { milestone_index: 0 }), id: "e9" });
     await l.engine.tick();
     const down = await l.status();
-    expect(down.studio).toMatchObject({ online: false, turnedAway: 1, files: [] });
+    expect(down.studio).toMatchObject({ online: false, turnedAway: 1, received: 2 });
     expect(down.delivery.events.at(-1)).toMatchObject({ type: "milestone.released", lastStatus: 503, deliveredAt: null });
 
     const back = (await (await postJson(l.base, "/api/invoices/1026/studio", { online: true })).json()) as any;
-    expect(back.studio).toMatchObject({ online: true, files: [0], received: 3, repeats: 0 });
-    const file = await fetch(`${l.base}/api/invoices/1026/studio/files/0`);
-    expect(file.headers.get("content-type")).toContain("image/svg+xml");
-    expect(await file.text()).toContain("milestone 1");
+    expect(back.studio).toMatchObject({ online: true, received: 3, repeats: 0 });
 
     // The same event again changes nothing.
     const last = [...((l.store as any).map.get("sub:1026").events as any[])].at(-1);
@@ -385,42 +381,30 @@ describe("demo studio", () => {
     const { signPayload } = await import("../src/webhooks.js");
     const repeat = await fetch(l.served.url(1026), { method: "POST", headers: { [WEBHOOK_SIGNATURE_HEADER]: signPayload(Buffer.from(l.engine.secretFor(1026, DEMO_STUDIO)), last.payloadJson) }, body: last.payloadJson });
     expect(repeat.status).toBe(204);
-    expect((await l.status()).studio).toMatchObject({ files: [0], received: 3, repeats: 1 });
+    expect((await l.status()).studio).toMatchObject({ received: 3, repeats: 1 });
   });
 
-  it("delivers by itself after the payment, shows a marked preview, and commits to the file it hands over later", async () => {
-    const hashes: string[] = [];
+  it("delivers the next milestone by itself after every payment", async () => {
     let open = 0;
-    const store = new MemoryStore();
-    const studio = new DemoStudio(store, () => "s", Date.now, async (_id, fileHash) => {
-      if (open > 1) return null;
-      hashes.push(fileHash(open));
-      return { milestoneIndex: open++ };
-    });
+    const studio = new DemoStudio(new MemoryStore(), () => "s", Date.now, async () => (open > 1 ? null : { milestoneIndex: open++ }));
     const { signPayload } = await import("../src/webhooks.js");
     const hear = (id: string, type: string, data: object = {}) => {
       const body = JSON.stringify({ id, type, data: { invoiceId: 9, ...data } });
       return studio.receive(9, body, signPayload(Buffer.from("s"), body));
     };
-    expect(studio.preview(9, 0)).toBeNull();
     expect(await hear("a", "invoice.funded")).toBe(204);
     await vi.waitFor(() => expect(studio.status(9).delivered).toEqual([0]));
-    expect(studio.preview(9, 0)).toContain("PREVIEW");
-    expect(studio.file(9, 0)).toBeNull();
     expect(await hear("b", "milestone.released", { milestone_index: 0 })).toBe(204);
     await vi.waitFor(() => expect(studio.status(9).delivered).toEqual([0, 1]));
-    const { createHash } = await import("node:crypto");
-    expect(createHash("sha256").update(studio.file(9, 0)!).digest("hex")).toBe(hashes[0]);
-    expect(studio.file(9, 0)).not.toContain("PREVIEW");
   });
 
-  it("comes back on its own after ten minutes, and keeps its files over a restart", async () => {
+  it("comes back on its own after ten minutes, and remembers its deliveries over a restart", async () => {
     let now = 0;
     const store = new MemoryStore();
-    await store.put("studio:7", { offlineUntil: null, turnedAway: 0, repeats: 0, seen: ["a"], started: true, files: [1] });
+    await store.put("studio:7", { offlineUntil: null, turnedAway: 0, repeats: 0, seen: ["a"], started: true, delivered: [1] });
     const studio = new DemoStudio(store, () => "s", () => now);
     await studio.load();
-    expect(studio.status(7)).toMatchObject({ files: [1], started: true });
+    expect(studio.status(7)).toMatchObject({ delivered: [1], started: true });
     await studio.setOnline(7, false);
     now = DEMO_OFFLINE_MAX_MS - 1;
     expect(studio.status(7).online).toBe(false);

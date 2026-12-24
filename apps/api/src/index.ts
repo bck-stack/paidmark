@@ -78,7 +78,8 @@ async function main(): Promise<void> {
   };
   const bot = new TelegramBot(service, telegramOptions);
   const storeKey = await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim());
-  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id), (id) => service.paidMilestones(id));
+  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id), (id) => service.paidMilestones(id), service.demoWork);
+  service.fileKey = (id, idx, review) => parcels.keyFor(id, idx, review);
   const delivery = new DeliveryEngine({
     store: invoices,
     key: storeKey,
@@ -86,9 +87,9 @@ async function main(): Promise<void> {
     demoUrl: (id) => studioUrl(id),
     notifyChat: (chatId, news) => bot.notify(chatId, news),
   });
-  const demoStudio = new DemoStudio(invoices, (id) => delivery.secretFor(id, DEMO_STUDIO), Date.now, async (id, fileHash) => {
+  const demoStudio = new DemoStudio(invoices, (id) => delivery.secretFor(id, DEMO_STUDIO), Date.now, async (id) => {
     // A visitor may bill through its own accounts and still use the demo studio's server: it has nothing to deliver there.
-    const r = await service.studioDeliver(id, fileHash).catch((e: unknown) => {
+    const r = await service.studioDeliver(id).catch((e: unknown) => {
       if (e instanceof HttpError && e.code === "NotDemoStudio") return null;
       throw e;
     });

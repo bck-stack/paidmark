@@ -1,40 +1,118 @@
 import { useEffect, useState } from "react";
-import { base64UrlDecode, hexToBytes, openSealed, parcelHash, sha256HexOf, slipProblem, type ParcelSlip } from "@paidmark/sdk/browser";
+import { parcelHash, sha256HexOf, slipProblem, type ParcelSlip } from "@paidmark/sdk/browser";
 import { api, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
+import { openFile, sealedFile } from "../lockedFile";
 import { downloadBytes } from "../receipts";
 import { fileSize } from "./DeliverPanel";
+import { SquarePicker, bytesOfDataUrl, wrongSquare } from "./SquarePicker";
 import { Button, ErrorNote } from "./ui";
 
-const fromBase64 = (s: string) => base64UrlDecode(s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
-
 /** Compares what the server showed with the hash the studio put on the ledger. */
-export async function viewProblem(view: ParcelView & { locked: false }, ledgerHash: string | null): Promise<string | null> {
-  const wrong = slipProblem(view.slip);
-  if (wrong) return wrong;
+export async function viewProblem(view: ParcelView & { locked: false }, ledgerHash: string | null, keyHash: string | null): Promise<string | null> {
+  const malformed = slipProblem(view.slip);
+  if (malformed) return malformed;
   if ((await parcelHash(view.slip)) !== ledgerHash) return "this is not the delivery whose hash is on the ledger";
-  const shown = view.preview ? await sha256HexOf(fromBase64(view.preview.slice(view.preview.indexOf(",") + 1))) : null;
-  return shown === view.slip.preview ? null : "the preview is not the one the studio signed";
+  if (keyHash && keyHash !== view.slip.key) return "the contract waits for another key than the one of this file";
+  if ((view.preview ? await sha256HexOf(bytesOfDataUrl(view.preview)) : null) !== view.slip.preview) return "the preview is not the one the studio signed";
+  const wrong = view.slip.squares && view.squares ? await wrongSquare(view.slip.squares, view.squares) : null;
+  return wrong === null ? null : `square ${wrong + 1} is not the one the studio fixed before you chose`;
 }
 
-/** Fetches the paid file, opens it here and checks it before it is saved. */
-export async function fetchPaidFile(id: number, slip: ParcelSlip): Promise<Uint8Array> {
-  const { sealed, keyHex } = await api.openParcel(id, slip.milestone);
-  if ((await sha256HexOf(sealed)) !== slip.sealed || (await sha256HexOf(hexToBytes(keyHex))) !== slip.key) throw new Error("the server sent something else than the studio delivered");
-  const file = await openSealed(sealed, keyHex);
-  if ((await sha256HexOf(file)) !== slip.file) throw new Error("the file is not the one the studio signed for");
-  return file;
+/** The opened file on the page: a picture shows itself, and everything can be saved. */
+function PaidFile({ id, slip, label, preview, fileKey }: { id: number; slip: ParcelSlip; label: string; preview: string | null; fileKey: string | null }) {
+  const [file, setFile] = useState<Uint8Array | null>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const [clear, setClear] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    let made: string | null = null;
+    setError(null);
+    openFile(id, slip, fileKey).then(
+      (f) => {
+        if (!live) return;
+        setFile(f);
+        if (slip.type.startsWith("image/")) setUrl((made = URL.createObjectURL(new Blob([new Uint8Array(f)], { type: slip.type }))));
+      },
+      (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [id, slip.sealed, fileKey, tries]);
+
+  return (
+    <div>
+      {slip.type.startsWith("image/") && (url || preview) && (
+        <div className="relative mb-2 w-full overflow-hidden rounded-lg border border-line bg-paper bg-cover" style={{ backgroundImage: preview ? `url(${preview})` : undefined, aspectRatio: slip.squares ? `${slip.squares.width} / ${slip.squares.height}` : undefined }}>
+          {url && <img src={url} alt={`${label}, the finished work`} onLoad={() => setClear(true)} className={`w-full transition-opacity duration-1000 ${clear ? "opacity-100" : "opacity-0"}`} data-testid={`parcel-open-${slip.milestone}`} />}
+        </div>
+      )}
+      <p className="text-[13px] font-semibold break-anywhere">
+        {slip.name} <span className="font-normal text-ink-faint">({fileSize(slip.size)})</span>
+      </p>
+      {file ? (
+        <div className="mt-2 space-y-1.5">
+          <p className="text-[12px] text-ink-soft" data-testid={`parcel-opened-by-${slip.milestone}`}>
+            {fileKey ? "The payment itself carried the key to this file. It was opened here, on your device." : "Opened here, on your device."} It is the file the studio signed for before you paid.
+          </p>
+          <Button
+            variant="cobalt"
+            onClick={() => {
+              downloadBytes(slip.name, slip.type, file);
+              setSaved(true);
+            }}
+            testId={`parcel-save-${slip.milestone}`}
+          >
+            Save my file
+          </Button>
+          {saved && <p className="text-[12px] text-forest" data-testid={`parcel-saved-${slip.milestone}`}>Saved.</p>}
+        </div>
+      ) : (
+        !error && <p className="mt-0.5 text-[12px] text-ink-soft">Opening your file...</p>
+      )}
+      <ErrorNote error={error} />
+      {error && (
+        <Button variant="secondary" className="mt-2" onClick={() => setTries((n) => n + 1)} testId={`parcel-retry-${slip.milestone}`}>
+          Try again
+        </Button>
+      )}
+    </div>
+  );
 }
 
-/** What the client gets to see of one delivered milestone: the marked preview before paying, the file after. */
-export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter = false }: { id: number; index: number; label: string; ledgerHash: string | null; released: boolean; arbiter?: boolean }) {
+/** What the client gets to see of one delivered milestone: a look at the locked work before paying, the file after. */
+export function DeliveredWork({
+  id,
+  index,
+  label,
+  ledgerHash,
+  keyHash = null,
+  fileKey = null,
+  released,
+  arbiter = false,
+}: {
+  id: number;
+  index: number;
+  label: string;
+  ledgerHash: string | null;
+  /** SHA-256 of the key, as the contract holds it. */
+  keyHash?: string | null;
+  /** The key, once the contract has published it with the payment. */
+  fileKey?: string | null;
+  released: boolean;
+  arbiter?: boolean;
+}) {
   const [view, setView] = useState<ParcelView | null>(null);
   const [looked, setLooked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [here, setHere] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -43,12 +121,14 @@ export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter 
     const read = async (tries: number) => {
       try {
         const v = (await api.parcels(id)).parcels.find((p) => p.milestone === index) ?? null;
-        const wrong = v && !v.locked ? await viewProblem(v, ledgerHash) : null;
+        const wrong = v && !v.locked ? await viewProblem(v, ledgerHash, keyHash) : null;
         if (!live) return;
         setView(v);
         setProblem(wrong);
         setLooked(true);
         if (!v && !released && tries > 0) timer = setTimeout(() => void read(tries - 1), 4_000);
+        // With the locked file on this device, the approval opens it at once and without this server.
+        if (v && !v.locked && !wrong && !released) void sealedFile(id, v.slip).then(() => live && setHere(true), () => undefined);
       } catch {
         // The card says what is on the ledger with or without the file.
       }
@@ -58,7 +138,7 @@ export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter 
       live = false;
       clearTimeout(timer);
     };
-  }, [id, index, ledgerHash, released]);
+  }, [id, index, ledgerHash, keyHash, released]);
 
   if (!view) {
     if (!looked || released) return null;
@@ -71,7 +151,7 @@ export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter 
   if (view.locked) {
     return (
       <p className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid={`parcel-locked-${index}`}>
-        {linkSecret(id) ? `The link you opened is not the one for "${label}".` : `A file was handed in for "${label}".`} {arbiter ? "Ask one of the two sides for the link of this invoice to see its preview" : `Open the link that the studio sent with this delivery to ${released ? "get it" : "see its preview"}`}.
+        {linkSecret(id) ? `The link you opened is not the one for "${label}".` : `A file was handed in for "${label}".`} {arbiter ? "Ask one of the two sides for the link of this invoice to see it" : `Open the link that the studio sent with this delivery to ${released ? "get it" : "look at it"}`}.
       </p>
     );
   }
@@ -83,38 +163,28 @@ export function DeliveredWork({ id, index, label, ledgerHash, released, arbiter 
       </p>
     );
   }
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      downloadBytes(slip.name, slip.type, await fetchPaidFile(id, slip));
-      setSaved(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="rounded-lg border border-line bg-white p-3" data-testid={`parcel-view-${index}`}>
-      {view.preview && !released && <img src={view.preview} alt={`Preview of ${label}`} className="mb-2 w-full max-w-[420px] rounded-lg border border-line" data-testid="parcel-preview" />}
-      <p className="text-[13px] font-semibold break-anywhere">
-        {slip.name} <span className="font-normal text-ink-faint">({fileSize(slip.size)})</span>
-      </p>
       {released ? (
-        <div className="mt-2 space-y-1.5">
-          <Button variant="cobalt" onClick={() => void save()} busy={busy} testId={`parcel-save-${index}`}>
-            Save my file
-          </Button>
-          {saved && <p className="text-[12px] text-forest" data-testid={`parcel-saved-${index}`}>Saved. It is the same file the studio put its signature on before you paid.</p>}
-        </div>
+        <PaidFile id={id} slip={slip} label={label} preview={view.preview} fileKey={fileKey} />
       ) : (
-        <p className="mt-0.5 text-[12px] text-ink-soft">
-          {view.preview ? "" : "The studio added no preview; ask for one before you approve. "}The finished file is here already, locked. It opens on this page as soon as you approve, and it must be exactly the file the studio signed for.
-        </p>
+        <>
+          {slip.squares && view.squares ? (
+            <SquarePicker id={id} index={index} label={label} grid={slip.squares} preview={view.preview} start={view.squares} onWrong={setProblem} />
+          ) : (
+            view.preview && <img src={view.preview} alt={`Preview of ${label}`} className="w-full max-w-[420px] rounded-lg border border-line" data-testid="parcel-preview" />
+          )}
+          <p className="mt-3 text-[13px] font-semibold break-anywhere">
+            {slip.name} <span className="font-normal text-ink-faint">({fileSize(slip.size)})</span>
+          </p>
+          <p className="mt-0.5 text-[12px] text-ink-soft" data-testid={`parcel-note-${index}`}>
+            {view.preview || slip.squares ? "" : "The studio added no preview; ask for one before you approve. "}
+            {here ? "The whole file is on this device already, locked. " : ""}
+            {keyHash ? "Your approval carries the key: the studio is paid and the file opens in the same transaction, or neither happens." : "It opens on this page as soon as you approve."}
+          </p>
+        </>
       )}
       {arbiter && <FileCheck fileHash={slip.file} />}
-      <ErrorNote error={error} />
     </div>
   );
 }

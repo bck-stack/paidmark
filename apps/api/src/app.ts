@@ -126,13 +126,13 @@ export const schemas = {
     webhookUrl,
   }),
   studioSwitch: z.object({ online: z.boolean() }),
-  deliver: z.object({ fileHash: hex(32) }),
+  deliver: z.object({ fileHash: hex(32), keyHash: hex(32).optional() }),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   resolve: z.object({ payStudio: z.boolean() }),
   offer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000).nullable() }),
   payWith: z.object({ pay: z.enum(PAY_SYMBOLS).optional() }),
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
-  studioFile: z.coerce.number().int().min(0).max(4),
+  square: z.object({ square: z.number().int().min(0).max(63) }),
   fundPrepare: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   sellerSubmitCreate: z.object({ prepareId: z.string().uuid(), ...sigShape, webhookUrl }),
@@ -716,12 +716,27 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return { parcels: (await parcels?.view(schemas.invoiceId.parse(req.params.id), linkSecret(req))) ?? [] };
     }),
   );
-  app.get("/api/invoices/:id/milestones/:idx/parcel", async (req, res) => {
-    const { sealed, keyHex } = await parcelDesk().open(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
+  app.post(
+    "/api/invoices/:id/milestones/:idx/parcel/squares",
+    rateLimit(30, 60_000),
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      return parcelDesk().openSquare(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), schemas.square.parse(req.body ?? {}).square, linkSecret(req));
+    }),
+  );
+  // The sealed file goes to the client before the payment, its key with it.
+  app.get("/api/invoices/:id/milestones/:idx/parcel/sealed", async (req, res) => {
+    const sealed = await parcelDesk().sealed(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
     res.setHeader("Cache-Control", "private, no-store");
-    res.setHeader("X-Paidmark-Key", keyHex);
-    res.type("application/octet-stream").send(sealed);
+    res.type("application/octet-stream").send(Buffer.from(sealed));
   });
+  app.get(
+    "/api/invoices/:id/milestones/:idx/parcel/key",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      return { keyHex: await parcelDesk().key(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req)) };
+    }),
+  );
   app.post(
     "/api/invoices/:id/milestones/submit",
     writes,
@@ -1012,21 +1027,6 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return mutate(() => service.studioArbitrate(id, milestoneIndex, payStudio));
     }),
   );
-  app.get("/api/invoices/:id/studio/previews/:idx", (req, res) => {
-    const id = schemas.invoiceId.parse(req.params.id);
-    const file = demoInvoice(id).preview(id, schemas.studioFile.parse(req.params.idx));
-    if (!file) throw new HttpError(404, "the studio has not delivered this milestone yet", "NotDelivered");
-    res.setHeader("Cache-Control", "private, no-store");
-    res.type("image/svg+xml").send(file);
-  });
-  app.get("/api/invoices/:id/studio/files/:idx", (req, res) => {
-    const id = schemas.invoiceId.parse(req.params.id);
-    const file = demoInvoice(id).file(id, schemas.studioFile.parse(req.params.idx));
-    if (!file) throw new HttpError(403, "the studio has not been told that this milestone was paid", "FileLocked");
-    res.setHeader("Cache-Control", "private, no-store");
-    res.type("image/svg+xml").send(file);
-  });
-
   // The books, recomputed from the contract's own storage.
   const auditCache = new SwrCache(() => service.audit(), {
     ttlMs: 60_000,

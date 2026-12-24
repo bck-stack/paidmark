@@ -128,6 +128,9 @@ export interface MilestoneReview {
   dispute_timeout_at?: string;
   /** SHA-256 the contractor signed with the delivery; null before one. */
   file_hash?: string | null;
+  /** SHA-256 of the key a locked delivery opens with, and that key once the milestone was paid with it. */
+  key_hash?: string | null;
+  file_key?: string | null;
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer?: number | null;
   contractor_offer?: number | null;
@@ -302,7 +305,7 @@ export interface NotifiedEvent {
 
 export interface Notifications {
   delivery: { invoiceId: number; endpoint: string; demo: boolean; closed: boolean; events: NotifiedEvent[] } | null;
-  studio: { online: boolean; backAt: string | null; turnedAway: number; received: number; repeats: number; started: boolean; delivered: number[]; files: number[] } | null;
+  studio: { online: boolean; backAt: string | null; turnedAway: number; received: number; repeats: number; started: boolean; delivered: number[] } | null;
   /** Telegram link that follows this invoice; null without a bot. */
   follow: string | null;
 }
@@ -442,7 +445,13 @@ const clientHeaders = (id: number): Record<string, string> => {
 };
 
 /** What the server shows of one delivery; `locked` when this browser does not hold the client's link. */
-export type ParcelView = { milestone: number; locked: true } | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; checkedAt: string };
+export type ParcelView = { milestone: number; locked: true } | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; squares: OpenSquares | null; checkedAt: string };
+
+/** Squares of a locked picture that this client has opened, as data URLs, and how many more it may open. */
+export interface OpenSquares {
+  opened: { n: number; image: string }[];
+  left: number;
+}
 
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
   let res: Response;
@@ -581,9 +590,9 @@ export const api = {
   /** The decision of an arbiter the invoice names, to be signed by that arbiter. */
   resolvePrepare: (id: number, milestoneIndex: number, payStudio: boolean) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/resolve/prepare`, { payStudio }),
-  /** `fileHash` (SHA-256 hex of the delivered file) goes with `deliver`. */
-  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", fileHash?: string) =>
-    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, fileHash ? { fileHash } : undefined),
+  /** `fileHash` goes with `deliver`, and `keyHash` when the file is locked. */
+  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", delivery?: { fileHash: string; keyHash?: string }) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, delivery),
   /** Which split `side` would accept: the studio's part in basis points, or null to take an offer back. */
   offerPrepare: (id: number, milestoneIndex: number, side: SplitSide, studioBps: number | null) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/offer/prepare`, { side, studioBps }),
@@ -598,11 +607,12 @@ export const api = {
     return answerOf<{ checkedAt: string }>(res);
   },
   parcels: (id: number) => call<{ parcels: ParcelView[] }>("GET", `/api/invoices/${id}/parcels`, undefined, clientHeaders(id)),
-  openParcel: async (id: number, milestoneIndex: number) => {
-    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel`, { headers: clientHeaders(id) });
-    if (!res.ok) return answerOf<never>(res);
-    return { sealed: new Uint8Array(await res.arrayBuffer()), keyHex: res.headers.get("x-paidmark-key") ?? "" };
+  openSquare: (id: number, milestoneIndex: number, square: number) => call<OpenSquares>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/squares`, { square }, clientHeaders(id)),
+  sealedParcel: async (id: number, milestoneIndex: number): Promise<Uint8Array> => {
+    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel/sealed`, { headers: clientHeaders(id) });
+    return res.ok ? new Uint8Array(await res.arrayBuffer()) : answerOf<never>(res);
   },
+  parcelKey: async (id: number, milestoneIndex: number) => (await call<{ keyHex: string }>("GET", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, undefined, clientHeaders(id))).keyHex,
   milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>

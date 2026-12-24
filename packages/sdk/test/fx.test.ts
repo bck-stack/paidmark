@@ -143,9 +143,10 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 40 codes", () => {
-    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(40);
+  it("covers all 41 codes", () => {
+    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(41);
     expect(PAIDMARK_ERRORS[40]?.name).toBe("InvalidDateTerms");
+    expect(PAIDMARK_ERRORS[41]?.name).toBe("FileKeyNeeded");
     expect(PAIDMARK_ERRORS[37]?.name).toBe("SecondPriceMissing");
     expect(PAIDMARK_ERRORS[35]?.name).toBe("MissingDeliveryHash");
     expect(PAIDMARK_ERRORS[33]?.name).toBe("OracleDivergence");

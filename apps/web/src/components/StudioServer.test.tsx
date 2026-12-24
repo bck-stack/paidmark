@@ -12,51 +12,46 @@ const ev = (over: Partial<NotifiedEvent> = {}): NotifiedEvent => ({ id: "evt_1",
 const down = ev({ attempts: 2, lastStatus: 503, deliveredAt: null, nextAttemptAt: "2026-12-24T10:00:05Z" });
 const info = (over: Partial<Notifications> = {}): Notifications => ({
   delivery: { invoiceId: 1050, endpoint: "demo-studio", demo: true, closed: false, events: [ev({ id: "e0", type: "invoice.funded" })] },
-  studio: { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, delivered: [], files: [] },
+  studio: { online: true, backAt: null, turnedAway: 0, received: 1, repeats: 0, started: true, delivered: [] },
   follow: null,
   ...over,
 });
-const milestones = [{ label: "Delivery" }, { label: "Sign-off" }];
 const show = () =>
   render(
     <ModeProvider>
-      <StudioServer invoiceId={1050} milestones={milestones} />
+      <StudioServer invoiceId={1050} />
     </ModeProvider>,
   );
 
 describe("StudioServer", () => {
-  it("offline payment: the ledger has it, the server does not; back online the file opens", async () => {
+  it("offline payment: the ledger has it, the server does not; back online it is told", async () => {
     let now = info();
     const offline = info({ delivery: { ...now.delivery!, events: [...now.delivery!.events, down] }, studio: { ...now.studio!, online: false, turnedAway: 2 } });
     const calls = mockFetch({
       "GET /api/invoices/1050/notifications": () => now,
       "POST /api/invoices/1050/studio": (b) => {
-        now = (b as { online: boolean }).online ? info({ delivery: { ...now.delivery!, events: [ev({ id: "e0", type: "invoice.funded" }), ev({ attempts: 3 })] }, studio: { ...info().studio!, files: [0] } }) : offline;
+        now = (b as { online: boolean }).online ? info({ delivery: { ...now.delivery!, events: [ev({ id: "e0", type: "invoice.funded" }), ev({ attempts: 3 })] }, studio: { ...info().studio!} }) : offline;
         return now;
       },
     });
     show();
     expect((await screen.findByTestId("studio-state")).textContent).toBe("Online");
-    expect(screen.getByTestId("studio-file-0").textContent).toContain("Locked");
     fireEvent.click(screen.getByTestId("studio-switch"));
     await waitFor(() => expect(screen.getByTestId("studio-state").textContent).toBe("Offline"));
     expect(screen.getByTestId("studio-note").textContent).toContain("The payment is on Stellar");
     expect(screen.getByTestId("studio-events").textContent).toContain("2 tries, answer 503");
     fireEvent.click(screen.getByTestId("studio-switch"));
-    await waitFor(() => expect(screen.getByTestId("studio-file-0").getAttribute("href")).toBe("/api/invoices/1050/studio/files/0"));
-    expect(screen.getByTestId("studio-file-1").textContent).toContain("Locked");
-    expect(screen.getByTestId("studio-events").textContent).toContain("told after 3 tries");
+    await waitFor(() => expect(screen.getByTestId("studio-events").textContent).toContain("told after 3 tries"));
     expect(screen.getByTestId("studio-note").textContent).toContain("Nothing was lost");
     expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ online: false }, { online: true }]);
   });
 
-  it("a studio's own server: no switch and no files, but a way to send again", async () => {
+  it("a studio's own server: no switch, but a way to send again", async () => {
     const own = info({ delivery: { ...info().delivery!, endpoint: "studio.example.com", demo: false, events: [down] }, studio: null });
     const calls = mockFetch({ "GET /api/invoices/1050/notifications": () => own, "POST /api/invoices/1050/notifications/retry": () => own });
     show();
     expect((await screen.findByTestId("studio-server")).textContent).toContain("Server studio.example.com");
     expect(screen.queryByTestId("studio-switch")).toBeNull();
-    expect(screen.queryByTestId("studio-files")).toBeNull();
     fireEvent.click(screen.getByTestId("studio-retry"));
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/retry"))).toBe(true));
   });
