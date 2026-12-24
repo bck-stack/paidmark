@@ -638,6 +638,16 @@ describe("POST /api/telegram/webhook", () => {
     await bot.notify(777, { invoiceId: 1026, type: "milestone.delivered", txHash: "ab".repeat(32) });
     expect(sent[0]!.body).toMatchObject({ chat_id: 777, reply_markup: { inline_keyboard: [[{ web_app: { url: "https://pay.example.com/?invoice=1026&tg=1" } }]] } });
     expect(String(sent[0]!.body.text)).toContain("within 7 days");
+    // A dropped connection is tried again; only a third one in a row gives up, with the reason.
+    let drops = 2;
+    const shaky = (async (...a: Parameters<typeof fetch>) => {
+      if (drops-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) });
+      return fakeFetch(...a);
+    }) as typeof fetch;
+    const flaky = new TelegramBot(stub, { botToken: FAKE_TOKEN, fetchImpl: shaky, log: () => {} });
+    expect(await flaky.handleWebhook(undefined, update("/start"))).toMatchObject({ delivered: true });
+    drops = 3;
+    expect(await flaky.handleWebhook(undefined, update("/start"))).toMatchObject({ delivered: false, deliveryError: "fetch failed: ECONNRESET" });
     failing.add("sendMessage");
     const err = await bot.notify(777, { invoiceId: 1026, type: "milestone.released", txHash: "ab".repeat(32) }).catch((e: Error) => e.message);
     expect(err).toContain("Forbidden");

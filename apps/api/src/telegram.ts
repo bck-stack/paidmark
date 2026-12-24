@@ -723,12 +723,26 @@ export class TelegramBot {
   }
 
   private async call(method: "sendMessage" | "answerCallbackQuery", payload: Record<string, unknown>): Promise<void> {
-    const res = await this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    const send = () =>
+      this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    // Telegram does not deliver the update again, so a dropped connection would leave the user without
+    // an answer. fetch reports one as a TypeError; the reason is in its cause.
+    let res: Awaited<ReturnType<typeof send>> | undefined;
+    for (let left = 2; !res; left--) {
+      try {
+        res = await send();
+      } catch (e) {
+        if (!(e instanceof TypeError)) throw e;
+        const cause = e.cause as NodeJS.ErrnoException | undefined;
+        if (left === 0) throw new Error(`${e.message}: ${cause?.code ?? cause?.message ?? "no reason given"}`);
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
     const j = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
     if (!res.ok || !j?.ok) throw new Error(`Telegram API ${res.status}: ${j?.description ?? "no description"}`);
   }
