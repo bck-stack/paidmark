@@ -48,6 +48,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @paidmark/sdk --filter @paidmark/cli build
           pnpm paidmark verify-deployment --wasm-dir target/wasm32v1-none/release
+          pnpm paidmark proofs
 
   typescript:
     if: github.ref_name != 'wasm-build'

@@ -181,6 +181,7 @@ describe("checks that need no key", () => {
         get_invoice: { id: "1001", status: "Funded", pay_symbol: "USDC", pay_token: FX, milestones: [{ label: "a", bps: 10000 }], released: [false], splits: [], funded_amount: "50000000", released_amount: "0", refunded_amount: "0" },
         get_receipts: [],
         tracked_balance: "50000000",
+        total_held_shares: "0",
         balance,
       };
       return { value: value[method] as T, cpuInstructions: 1 };

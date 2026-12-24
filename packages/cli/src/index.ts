@@ -13,6 +13,7 @@ import {
   parseArgs,
 } from "./commands.js";
 import { cmdVerifyDeployment } from "./deployment-check.js";
+import { cmdProofs, horizonReader } from "./proof-check.js";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -44,6 +45,9 @@ async function main(): Promise<void> {
       return;
     case "verify-deployment":
       if (!(await cmdVerifyDeployment(chain.server, deployment, args.flags, print))) process.exitCode = 1;
+      return;
+    case "proofs":
+      if (!(await cmdProofs(horizonReader(deployment.horizonUrl), deployment, print, json))) process.exitCode = 1;
       return;
     default:
       print(`unknown command: ${args.command}\n`);

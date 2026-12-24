@@ -115,6 +115,7 @@ Commands:
   verify-passkey                          New P-256 passkey, W3C assertion, on-chain verify
   audit                                   Recompute every invoice from its receipts and compare with the escrow's balance (exit 1 on a mismatch)
   verify-deployment                       Hash the code on the ledger and compare it with this repository (exit 1 on a mismatch)
+  proofs                                  Read every recorded proof transaction from the ledger and compare it with its description (exit 1 on a mismatch)
 
 Flags:
   --deployments <path>                    Path to deployments/testnet.json
