@@ -4,6 +4,8 @@ import { DEMO_STUDIO, api, payOptions, withinDemoFundingCap, demoPaysEurc, type 
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
 import { DateTermsFields } from "../components/DateTermsFields";
+import { EInvoiceDrop } from "../components/EInvoiceDrop";
+import { expiryDaysFor, type EInvoice } from "../einvoice";
 import { SplitEditor, recipientProblem, type SplitRow } from "../components/SplitEditor";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
@@ -20,6 +22,11 @@ interface Row {
   label: string;
   bps: number;
 }
+
+const START_MILESTONES: Row[] = [
+  { label: "Delivery", bps: 5000 },
+  { label: "Sign-off", bps: 5000 },
+];
 
 interface Created {
   invoiceId: number;
@@ -98,10 +105,9 @@ function SingleInvoice({
   const [early, setEarly] = useState({ on: false, days: 10, bps: 200 });
   const [due, setDue] = useState({ on: false, days: 14, bps: 0 });
   const [slippage, setSlippage] = useState(150);
-  const [milestones, setMilestones] = useState<Row[]>([
-    { label: "Delivery", bps: 5000 },
-    { label: "Sign-off", bps: 5000 },
-  ]);
+  /** The seller's own invoice document; it sets number, amount and dates, and the fields for them are gone. */
+  const [doc, setDoc] = useState<EInvoice | null>(null);
+  const [milestones, setMilestones] = useState<Row[]>(START_MILESTONES);
   const [payerMode, setPayerMode] = useState<"demo" | "wallet">("demo");
   /** What the visitor typed; null until then, so a passkey created later still becomes the recipient. */
   const [typedSplits, setSplits] = useState<SplitRow[] | null>(null);
@@ -148,6 +154,16 @@ function SingleInvoice({
     return () => clearTimeout(t);
   }, [currency, amount, pay]);
 
+  const attach = (d: EInvoice | null) => {
+    setDoc(d);
+    setCreated(null);
+    setReference(d ? d.number.slice(0, 64) : "Q4 Design Retainer");
+    setCurrency(d?.currency ?? "EUR");
+    setAmount(d?.amount ?? "10");
+    setPay(d?.currency === "USD" ? "USDC" : "EURC");
+    setMilestones(d ? [{ label: "Whole invoice", bps: 10_000 }] : START_MILESTONES);
+  };
+
   const usdcPreset = () => {
     setReference("EU Advisory Sprint (USDC)");
     setCurrency("EUR");
@@ -178,7 +194,7 @@ function SingleInvoice({
     return a === own || (splits ?? []).some((s) => s.recipient.trim() === a) ? "The arbiter cannot be you or anyone this invoice pays" : null;
   }, [arbiter, own, splits]);
 
-  const datesProblem = early.on && due.on && early.days > due.days ? "The discount cannot run past the due date" : null;
+  const datesProblem = !doc && early.on && due.on && early.days > due.days ? "The discount cannot run past the due date" : null;
 
   const otherToken: PayAsset | null = currency !== "EUR" || pay === "XLM" ? null : pay === "EURC" ? "USDC" : "EURC";
   /** With the demo studio as the one who gets paid, its test arbiter can decide too. */
@@ -190,15 +206,16 @@ function SingleInvoice({
     amount,
     pay,
     slippageBps: slippage,
-    expiryDays: 30,
+    expiryDays: doc ? expiryDaysFor(doc) : 30,
     milestones,
     splits: (splits ?? []).map(({ recipient, bps }) => ({ recipient, bps })),
     payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
     arbiter: arbiter?.trim() || null,
     // Without a choice the server adds the other stablecoin only where everyone can receive it.
     ...(either && otherToken ? {} : { alsoAccept: [] }),
-    ...(early.on ? { earlyDays: early.days, earlyBps: early.bps } : {}),
-    ...(due.on ? { dueDays: due.days, lateBps: due.bps } : {}),
+    ...(doc
+      ? { documentHash: doc.hash, ...(doc.early ? { earlyUntil: doc.early.until, earlyBps: doc.early.bps } : {}), ...(doc.dueAt ? { dueAt: doc.dueAt } : {}) }
+      : { ...(early.on ? { earlyDays: early.days, earlyBps: early.bps } : {}), ...(due.on ? { dueDays: due.days, lateBps: due.bps } : {}) }),
     decisionHours: decisionDays * 24,
     undecidedBps: undecided,
   });
@@ -282,31 +299,38 @@ function SingleInvoice({
       <Card>
         <CardHeader title="Invoice builder" subtitle={copy.invoiceBuilderSubtitle} />
         <div className="space-y-4 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
-            <span className="min-w-0 text-[12px] text-forest">
-              {plain
-                ? "Bill in euros, get paid in EURC (digital euros, one to one), in USDC (digital dollars) or in XLM."
-                : "Default rail: EUR -> EURC at face value, without an oracle. EUR -> USDC and EUR -> XLM use Reflector EUR/USD and the asset price, cross-checked against Chainlink and RedStone."}
-            </span>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
-                EUR -&gt; USDC demo
-              </Button>
-              <Button variant="ghost" onClick={xlmPreset} disabled={busy !== null} testId="xlm-preset">
-                EUR -&gt; XLM demo
-              </Button>
+          <EInvoiceDrop doc={doc} onDoc={attach} disabled={busy !== null} />
+          {!doc && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
+              <span className="min-w-0 text-[12px] text-forest">
+                {plain
+                  ? "Bill in euros, get paid in EURC (digital euros, one to one), in USDC (digital dollars) or in XLM."
+                  : "Default rail: EUR -> EURC at face value, without an oracle. EUR -> USDC and EUR -> XLM use Reflector EUR/USD and the asset price, cross-checked against Chainlink and RedStone."}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
+                  EUR -&gt; USDC demo
+                </Button>
+                <Button variant="ghost" onClick={xlmPreset} disabled={busy !== null} testId="xlm-preset">
+                  EUR -&gt; XLM demo
+                </Button>
+              </div>
             </div>
-          </div>
-          <Field label="Reference">
-            <input className={inputClass} value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Invoice currency">
-              <Segmented value={currency} onChange={(c) => {
-                  setCurrency(c);
-                  if (c === "USD" && pay === "EURC") setPay("USDC");
-                }} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
+          )}
+          {!doc && (
+            <Field label="Reference">
+              <input className={inputClass} value={reference} maxLength={64} onChange={(e) => setReference(e.target.value)} />
             </Field>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2">
+            {!doc && (
+              <Field label="Invoice currency">
+                <Segmented value={currency} onChange={(c) => {
+                    setCurrency(c);
+                    if (c === "USD" && pay === "EURC") setPay("USDC");
+                  }} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
+              </Field>
+            )}
             <Field
               label="Settlement asset"
               hint={
@@ -330,9 +354,11 @@ function SingleInvoice({
                 </span>
               </label>
             )}
-            <Field label={`Amount (${currency})`}>
-              <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
-            </Field>
+            {!doc && (
+              <Field label={`Amount (${currency})`}>
+                <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
+              </Field>
+            )}
             <Field
               label={plain ? "Largest rate change (%)" : "Slippage guard (bps)"}
               hint={plain ? "If the exchange rate moves more than this, the client is asked again before paying." : "Rejects funding if live FX moves more than this since creation."}
@@ -349,7 +375,7 @@ function SingleInvoice({
             </Field>
           </div>
 
-          <DateTermsFields early={early} due={due} onEarly={setEarly} onDue={setDue} problem={datesProblem} />
+          {!doc && <DateTermsFields early={early} due={due} onEarly={setEarly} onDue={setDue} problem={datesProblem} />}
 
           <div>
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Milestones</p>

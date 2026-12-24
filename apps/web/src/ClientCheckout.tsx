@@ -16,6 +16,7 @@ import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
 import { RecoveryFileCard } from "./components/RecoveryFileCard";
 import { PayDates } from "./components/PayDates";
+import { DocumentCheck } from "./components/DocumentCheck";
 import { DeliveredWork } from "./components/DeliveredWork";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
@@ -621,6 +622,7 @@ export function ClientCheckout({
               )}
             </div>
           )}
+          {inv.document && <DocumentCheck inv={inv} />}
           {isDraft && onePrice && (
             <p className="text-[12px] text-ochre" data-testid="one-price-source">
               Only one price source answers right now, so nothing confirms this exchange rate. Until a second one does, invoices above 1,000 USD cannot be paid{currency === "EUR" ? " unless they are paid in EURC" : ""}.

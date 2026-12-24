@@ -218,6 +218,12 @@ export interface MilestoneDetails {
   studioBps?: number | null;
 }
 
+/** Until when the discount runs and when the invoice is due, in Unix seconds; 0 for neither. */
+export function dateMoments(v: { earlyDays?: number; earlyUntil?: number; dueDays?: number; dueAt?: number }, now: number): { early: number; due: number } {
+  const at = (days: number | undefined, moment: number | undefined) => moment ?? (days === undefined ? 0 : now + Math.round(days * 86_400));
+  return { early: at(v.earlyDays, v.earlyUntil), due: at(v.dueDays, v.dueAt) };
+}
+
 export interface CreateInvoiceInput {
   reference: string;
   currency: "EUR" | "USD";
@@ -237,8 +243,12 @@ export interface CreateInvoiceInput {
   /** Days from now a payment gets `earlyBps` of it back. */
   earlyDays?: number;
   earlyBps?: number;
+  /** The same as a moment, for the last day an invoice document names. Unix seconds. */
+  earlyUntil?: number;
   /** Days until the invoice is due; a later payment adds `lateBps` once. */
   dueDays?: number;
+  /** The due date as a moment. Unix seconds. */
+  dueAt?: number;
   lateBps?: number;
   /** SHA-256 (hex) of the seller's own invoice document; the file itself is never sent. */
   documentHash?: string;

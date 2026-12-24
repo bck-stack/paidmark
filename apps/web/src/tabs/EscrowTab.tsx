@@ -425,6 +425,7 @@ export function EscrowTab({
                 {BigInt(inv.late_fee_e7) > 0n && <KV k="Late fee included" v={`${fromE7(inv.late_fee_e7, 2)} ${currencyLabel(inv.invoice_currency)}`} />}
                 {inv.dates.early_until !== "0" && <KV k="Discount for paying early" v={`${pct(inv.dates.early_bps)} until ${dayTime(inv.dates.early_until)}`} />}
                 {inv.dates.due_ts !== "0" && <KV k="Due" v={`${dayTime(inv.dates.due_ts)}${inv.dates.late_bps ? `, then ${pct(inv.dates.late_bps)} more` : ""}`} />}
+                {inv.document && <KV k="Invoice file (SHA-256)" v={<span className="mono text-[11px] break-anywhere">{inv.document}</span>} />}
                 <KV k="Locked FX rate" v={inv.locked_fx_rate_e7 !== "0" ? `${fromE7(inv.locked_fx_rate_e7, 7)} ${inv.pay_symbol} per ${currencyLabel(inv.invoice_currency)}` : "n/a"} />
                 <KV k="Locked value" v={inv.locked_pay_usd_e7 !== "0" ? usd(inv.locked_pay_usd_e7, 2) : "n/a"} />
                 <KV k="Released" v={`${fromE7(inv.released_amount, 7)} ${inv.pay_symbol}`} />

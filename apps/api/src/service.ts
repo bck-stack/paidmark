@@ -101,6 +101,7 @@ import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./trans
 import { DEMO_USDC_CAP_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
   HttpError,
+  dateMoments,
   type ApiService,
   type CancelResult,
   type DepositBoxInfo,
@@ -245,11 +246,11 @@ function txInfo(r: InvokeResult): TxInfo {
 
 /** `DateTerms` of the escrow, counted from now: until when a discount applies, and what a payment after the due date adds. */
 function dateTerms(input: CreateInvoiceInput, now: number): xdr.ScVal {
-  const at = (days: number | undefined) => scv.u64(days === undefined ? 0 : now + Math.round(days * 86_400));
+  const { early, due } = dateMoments(input, now);
   return scv.struct({
-    early_until: at(input.earlyDays),
+    early_until: scv.u64(early),
     early_bps: scv.u32(input.earlyBps ?? 0),
-    due_ts: at(input.dueDays),
+    due_ts: scv.u64(due),
     late_bps: scv.u32(input.lateBps ?? 0),
   });
 }

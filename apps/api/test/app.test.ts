@@ -505,6 +505,12 @@ describe("invoice endpoints", () => {
     expect(problems({ earlyDays: 10 })).toEqual(["earlyDays"]);
     expect(problems({ earlyDays: 15, earlyBps: 200, dueDays: 14 })).toEqual(["earlyDays"]);
     expect(problems({ earlyDays: 30, earlyBps: 200 })).toEqual(["earlyDays"]);
+    // The last days a document names come as moments.
+    const inDays = (n: number) => Math.floor(Date.now() / 1000) + n * 86_400;
+    expect(problems({ earlyUntil: inDays(7), earlyBps: 200, dueAt: inDays(14) })).toEqual([]);
+    expect(problems({ earlyUntil: inDays(15), earlyBps: 200, dueAt: inDays(14) })).toEqual(["earlyDays"]);
+    expect(problems({ dueAt: inDays(-1) })).toEqual(["dueAt"]);
+    expect(problems({ dueAt: inDays(14), dueDays: 14 })).toEqual(["dueAt"]);
     expect(problems({ lateBps: 500 })).toEqual(["dueDays"]);
     expect(problems({ dueDays: 30 })).toEqual(["dueDays"]);
     expect(problems({ dueDays: 14, lateBps: 2501 })).toEqual(["lateBps"]);

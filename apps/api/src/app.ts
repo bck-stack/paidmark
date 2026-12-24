@@ -12,7 +12,7 @@ import { PARCEL_BODY_LIMIT, type ParcelDesk } from "./parcels.js";
 import { TELEGRAM_BOT_HANDLE, type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { type ErrorReporter, clientErrors, logRequests, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
-import { HttpError, type ApiService, type FundFromBoxResult, type RequoteResult, type StateInfo } from "./types.js";
+import { HttpError, dateMoments, type ApiService, type FundFromBoxResult, type RequoteResult, type StateInfo } from "./types.js";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
 
 const hex = (bytes?: number) =>
@@ -46,6 +46,8 @@ const sigShape = {
 
 /** Days from now on an invoice; a fraction down to a minute lets a visitor see a date pass. */
 const days = z.number().min(1 / 1440).max(89);
+/** Unix seconds, for a last day that a document names. */
+const moment = z.number().int().positive();
 
 /** Where the studio's server wants to hear about the invoice: an https address, or the built-in demo studio. */
 const webhookUrl = z
@@ -116,9 +118,11 @@ export const schemas = {
     undecidedBps: z.number().int().min(0).max(10_000).optional(),
     /** Early payment discount: until when, counted in days from now, and how much of the payment goes back. */
     earlyDays: days.optional(),
+    earlyUntil: moment.optional(),
     earlyBps: z.number().int().min(1).max(2500).optional(),
     /** Due date in days from now, and the fee a later payment adds once. */
     dueDays: days.optional(),
+    dueAt: moment.optional(),
     lateBps: z.number().int().min(0).max(2500).optional(),
     /** SHA-256 of the invoice document the seller already issued; only this hash is sent. */
     documentHash: hex(32).optional(),
@@ -203,12 +207,19 @@ export const schemas = {
 
 /** `create_invoice` signed by the seller's own passkey account (`creatorAccount` becomes the on-chain creator). */
 /** The discount ends before the due date, and both lie inside the life of the invoice. */
-function datesFit(v: { earlyDays?: number; earlyBps?: number; dueDays?: number; lateBps?: number; expiryDays: number }, ctx: z.RefinementCtx): void {
+function datesFit(v: { earlyDays?: number; earlyUntil?: number; earlyBps?: number; dueDays?: number; dueAt?: number; lateBps?: number; expiryDays: number }, ctx: z.RefinementCtx): void {
   const wrong = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
-  if ((v.earlyDays === undefined) !== (v.earlyBps === undefined)) wrong("earlyDays", "earlyDays and earlyBps belong together");
-  if (v.lateBps && v.dueDays === undefined) wrong("dueDays", "a late fee needs dueDays");
-  if (v.dueDays !== undefined && v.dueDays >= v.expiryDays) wrong("dueDays", "must be before the invoice expires");
-  if (v.earlyDays !== undefined && (v.earlyDays > (v.dueDays ?? v.earlyDays) || v.earlyDays >= v.expiryDays)) wrong("earlyDays", "must not be after the due date");
+  if (v.earlyDays !== undefined && v.earlyUntil !== undefined) wrong("earlyUntil", "give earlyDays or earlyUntil, not both");
+  if (v.dueDays !== undefined && v.dueAt !== undefined) wrong("dueAt", "give dueDays or dueAt, not both");
+  const now = Math.floor(Date.now() / 1000);
+  const { early, due } = dateMoments(v, now);
+  const expiry = now + v.expiryDays * 86_400;
+  if ((early === 0) !== (v.earlyBps === undefined)) wrong("earlyDays", "earlyDays and earlyBps belong together");
+  if (v.lateBps && due === 0) wrong("dueDays", "a late fee needs dueDays");
+  if (due !== 0 && due <= now) wrong("dueAt", "must be in the future");
+  if (early !== 0 && early <= now) wrong("earlyUntil", "must be in the future");
+  if (due >= expiry) wrong("dueDays", "must be before the invoice expires");
+  if (early > (due || early) || early >= expiry) wrong("earlyDays", "must not be after the due date");
 }
 
 export const createInvoiceSchema = schemas.invoiceFields.superRefine(datesFit);
