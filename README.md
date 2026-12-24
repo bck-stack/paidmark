@@ -5,7 +5,7 @@
 **Bill in euros. Get paid in digital euros.** One euro is one EURC, or choose USDC at a live rate. Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client has seen your work and approves it, then reaches you in seconds.
 
 <p align="center">
-  <a href="https://paidmark.onrender.com"><img src="docs/images/pay-with-face-id.gif" width="360" alt="A real run on a phone screen: a client opens a 2 EUR invoice, pays 2.1371 USDC with Face ID as a first-time user, and approves the first milestone."></a>
+  <a href="https://paidmark.onrender.com"><img src="docs/images/pay-with-face-id.gif" width="360" alt="A real run on a phone screen: a client opens a 2 EUR invoice, pays 2 EURC with Face ID as a first-time user, and approves the first milestone."></a>
 </p>
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/75beb90897a4e18ffefccdfc63409dede2d371302dbdff1ef113e8045a59d886) and [approves](https://stellar.expert/explorer/testnet/tx/f2e920f550a2cd79df97929920920b05ce02ab6927bca1235dfb4ab9685f4448).</em></p>
