@@ -62,17 +62,22 @@ describe("landing flow", () => {
     expect(screen.getByTestId("hero-pay")).toBeTruthy();
   });
 
-  it("offers to pay before the live state has loaded, on an invoice any payer can settle", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ error: "relayer busy" }), { status: 503 }));
+  it.each([
+    ["EURC", { demoEurcStroops: "20000000" }],
+    ["USDC", null],
+  ])("offers to pay before the live state has loaded, on an invoice any payer can settle in %s", async (pay, stock) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+      url === "/api/state" && stock ? new Response(JSON.stringify({ ...makeState(), ...stock })) : new Response(JSON.stringify({ error: "relayer busy" }), { status: 503 }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     wrap(<LiveCheckoutBanner state={null} wallet={null} onOpenEscrow={vi.fn()} />);
     expect(screen.queryByTestId("banner-open-checkout")).toBeNull();
     fireEvent.click(screen.getByTestId("hero-pay"));
     expect(await screen.findByText(/relayer busy/)).toBeTruthy();
-    const [url, init] = fetchMock.mock.calls[0]!;
+    const [url, init] = fetchMock.mock.calls.at(-1)!;
     expect(url).toBe("/api/invoices/create");
     const body = JSON.parse(String(init!.body));
-    expect(body).toMatchObject({ currency: "EUR", amount: "2", pay: "USDC" });
+    expect(body).toMatchObject({ currency: "EUR", amount: "2", pay });
     expect(body).not.toHaveProperty("payer");
     vi.unstubAllGlobals();
   });

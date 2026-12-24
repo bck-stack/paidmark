@@ -48,10 +48,12 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
   const euros = demoPaysEurc(state);
   const first: PayAsset = euros ? "EURC" : "USDC";
 
-  const pay = async (asset: PayAsset) => {
-    setBusy(asset);
+  const pay = async (choice: PayAsset) => {
+    setBusy(choice);
     setError(null);
     try {
+      // Pressed before the page knew the stock of test EURC: ask first, so an invoice in euros is still paid in euros.
+      const asset = state === null && demoPaysEurc(await api.state().catch(() => null)) ? "EURC" : choice;
       const id = await openClientInvoice(wallet?.meta.accountAddress ?? null, asset);
       window.location.assign(withMode(`/?invoice=${id}`, mode));
     } catch (e) {

@@ -82,7 +82,7 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 165, cli 11, api 295, web 106 (577 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 165, cli 11, api 295, web 107 (578 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 27 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
 cargo test --workspace             # Rust unit and integration tests (164); 740 tests in total with Vitest
 stellar contract build             # 5 Soroban Wasm files
