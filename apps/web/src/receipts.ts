@@ -1,10 +1,13 @@
 import { bookkeepingCsv, invoicePayLink, invoiceReceiptLink, type BookkeepingEntry, type InvoiceReceipt } from "@paidmark/sdk/browser";
 import type { InvoiceDetail } from "./api";
+import { linkSecret } from "./clientLink";
 import { sellerSiteOf } from "./sellerSite";
 
 /** Saves `body` as a file through a temporary object URL. */
-export function download(name: string, mime: string, body: string): void {
-  const url = URL.createObjectURL(new Blob([body], { type: mime }));
+export const download = (name: string, mime: string, body: string): void => downloadBytes(name, mime, body);
+
+export function downloadBytes(name: string, mime: string, body: string | Uint8Array): void {
+  const url = URL.createObjectURL(new Blob([typeof body === "string" ? body : new Uint8Array(body)], { type: mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -12,9 +15,10 @@ export function download(name: string, mime: string, body: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Shareable client checkout link on this origin; it names the website its creator has confirmed. */
+/** Shareable client checkout link on this origin; it names the website its creator has confirmed and carries this browser's secret for the client. */
 export function payLink(invoiceId: number | string, creator?: string | null, named?: string | null): string {
-  return invoicePayLink(window.location.origin, invoiceId, named ?? sellerSiteOf(creator));
+  const secret = linkSecret(invoiceId);
+  return invoicePayLink(window.location.origin, invoiceId, named ?? sellerSiteOf(creator)) + (secret ? `#k=${secret}` : "");
 }
 
 /** Shareable frozen receipt link (`/?receipt=<id>`) on this origin. */

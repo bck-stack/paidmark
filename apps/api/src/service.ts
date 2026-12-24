@@ -901,7 +901,7 @@ export class LiveService implements ApiService {
   }
 
   /** Contractor review state per milestone; null on an escrow without `get_milestone_review`. */
-  private async readReview(id: number): Promise<MilestoneReviewJson[] | null> {
+  async readReview(id: number): Promise<MilestoneReviewJson[] | null> {
     try {
       const v = (await this.chain.read<MilestoneReviewJson[]>(this.escrowId(), "get_milestone_review", [scv.u64(id)])).value;
       return Array.isArray(v)

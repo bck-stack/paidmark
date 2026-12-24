@@ -120,8 +120,14 @@ export function initTelegramMiniApp(): boolean {
   return true;
 }
 
+/** The client's secret in this page's address, without Telegram's own launch data. */
+const clientSecretHash = (): string => {
+  const secret = new URLSearchParams(window.location.hash.slice(1)).get("k");
+  return secret ? `#k=${encodeURIComponent(secret)}` : "";
+};
+
 /** Opens this page, or `path` of this site, outside Telegram, where a page may ask for Face ID. */
-export function openInBrowser(path = window.location.pathname + window.location.search): void {
+export function openInBrowser(path = window.location.pathname + window.location.search + clientSecretHash()): void {
   const url = new URL(path, window.location.origin);
   url.searchParams.delete("tg");
   const host = window.Telegram?.WebApp;

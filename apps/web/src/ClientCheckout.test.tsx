@@ -99,6 +99,9 @@ describe("the client's review", () => {
     const arbiter = await screen.findByTestId("arbiter-client");
     expect(screen.getByTestId("review-state").textContent).toBe("Disputed");
     expect(screen.queryByTestId("checkout-release")).toBeNull();
+    // The answer is given: the box below must not say any more that silence pays the studio.
+    expect(screen.getByTestId("keep-me-posted").textContent).toContain("stays locked while the arbiter decides");
+    expect(screen.getByTestId("keep-me-posted").textContent).not.toContain("goes to the studio");
     expect(arbiter.textContent).toContain("refund 5.34 USDC");
     fireEvent.click(arbiter);
     await waitFor(() => expect(screen.getByTestId("checkout-status").textContent).toBe("Refunded"));

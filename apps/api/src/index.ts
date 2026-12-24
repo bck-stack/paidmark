@@ -6,6 +6,7 @@ import { Autopay } from "./autopay.js";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
 import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, readPublicText, scopedStore } from "./delivery.js";
 import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
+import { ParcelDesk } from "./parcels.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
 import { SellerDomains } from "./seller.js";
@@ -76,9 +77,11 @@ async function main(): Promise<void> {
     },
   };
   const bot = new TelegramBot(service, telegramOptions);
+  const storeKey = await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim());
+  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id));
   const delivery = new DeliveryEngine({
     store: invoices,
-    key: await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim()),
+    key: storeKey,
     readEvents: (from) => service.invoiceEvents(from),
     demoUrl: (id) => studioUrl(id),
     notifyChat: (chatId, news) => bot.notify(chatId, news),
@@ -98,7 +101,7 @@ async function main(): Promise<void> {
   });
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {
-    const [open] = await Promise.all([delivery.load(), demoStudio.load()]);
+    const [open] = await Promise.all([delivery.load(), demoStudio.load(), parcels.load()]);
     console.log(`[api] Webhook delivery: ${kind} store, ${open} invoices report to a studio's server`);
   } catch (e) {
     console.warn(`[api] webhook deliveries of earlier runs could not be loaded: ${errorMessage(e)}`);
@@ -134,6 +137,7 @@ async function main(): Promise<void> {
     webhooks: webhooks.hub,
     delivery,
     demoStudio,
+    parcels,
     proofs: deployment.proofs.map((p) => ({ step: p.step, title: p.title, txHash: p.txHash })),
     showcaseInvoices: deployment.invoices.map((i) => ({ invoiceId: i.invoiceId, reference: i.reference, expectedStatus: i.expectedStatus, payAsset: i.payAsset })),
   });
@@ -158,7 +162,14 @@ async function main(): Promise<void> {
   // PORT=0 picks a free ephemeral port; the log line reports the real one.
   const port = Number(process.env.PORT ?? 8788);
   const host = process.env.HOST ?? "0.0.0.0";
-  const server = app.listen(port, host, () => {
+  const server = app.listen(port, host, (error) => {
+    // Express 5 calls this function also when the port could not be opened.
+    if (error) {
+      const taken = (error as NodeJS.ErrnoException).code === "EADDRINUSE";
+      console.error(`[api] failed to start: ${taken ? `port ${port} is in use by another program. Set PORT to a free one.` : error.message}`);
+      void (startupReporter?.flush() ?? Promise.resolve()).finally(() => process.exit(1));
+      return;
+    }
     const actual = (server.address() as AddressInfo).port;
     console.log(`[api] Paidmark API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
   });

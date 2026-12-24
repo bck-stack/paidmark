@@ -4,6 +4,7 @@ import { api, type InvoiceView, type MilestoneReview, type Notifications } from 
 import { useMode } from "../mode";
 import { download, payLink } from "../receipts";
 import type { ReleaseSigner } from "../signer";
+import { DeliveredWork } from "./DeliveredWork";
 import { Badge, Button, ErrorNote } from "./ui";
 
 /** "6 days 23 hours", "3 hours", "12 minutes". */
@@ -160,9 +161,10 @@ export function ReviewCard({
       {preview && (
         <img src={`/api/invoices/${id}/studio/previews/${index}`} alt={`Preview of ${label}`} className="w-full max-w-[340px] rounded-lg border border-line bg-white" data-testid="review-preview" />
       )}
+      {delivered && !studio && <DeliveredWork id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} released={false} />}
       {delivered && review.file_hash && !plain && (
         <p className="mono text-[11px] break-all text-ink-faint" data-testid="review-hash">
-          mark_milestone_delivered, file SHA-256 {review.file_hash}
+          mark_milestone_delivered, SHA-256 {review.file_hash}
         </p>
       )}
 
@@ -223,9 +225,9 @@ export function ReviewCard({
       )}
       {(info?.follow || reviewOpen) && (
         <div className="rounded-lg border border-line bg-paper p-3" data-testid="keep-me-posted">
-          <p className="text-[13px] font-semibold">{delivered ? "Do not miss your answer" : "You can close this page"}</p>
+          <p className="text-[13px] font-semibold">{delivered && !disputed ? "Do not miss your answer" : "You can close this page"}</p>
           <p className="mt-0.5 text-[12px] text-ink-soft">
-            {delivered ? "The money goes to the studio if nobody answers in time." : "Get a message when the work arrives, and again whenever money moves."}
+            {disputed ? "The money stays locked while the arbiter decides. Get a message when it moves." : delivered ? "The money goes to the studio if nobody answers in time." : "Get a message when the work arrives, and again whenever money moves."}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {info?.follow && (

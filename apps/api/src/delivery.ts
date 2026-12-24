@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, signPayload, type WebhookEventType } from "./webhooks.js";
 
 /**
@@ -46,20 +46,30 @@ export interface LedgerEvent {
 export interface DeliveryStore {
   list(prefix: string): Promise<{ key: string; value: unknown }[]>;
   put(key: string, value: unknown): Promise<void>;
+  /** Bytes that are read back one at a time, apart from the records `list` returns. */
+  putBytes(key: string, bytes: Uint8Array): Promise<void>;
+  getBytes(key: string): Promise<Uint8Array | null>;
 }
 
 /** Keeps everything in this process; used by tests and when no store is configured. */
 export class MemoryStore implements DeliveryStore {
   protected readonly map = new Map<string, unknown>();
+  private readonly bytes = new Map<string, Uint8Array>();
   async list(prefix: string) {
     return [...this.map].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) }));
   }
   async put(key: string, value: unknown) {
     this.map.set(key, structuredClone(value));
   }
+  async putBytes(key: string, bytes: Uint8Array) {
+    this.bytes.set(key, bytes.slice());
+  }
+  async getBytes(key: string) {
+    return this.bytes.get(key) ?? null;
+  }
 }
 
-/** One JSON file, replaced as a whole on every write, so a crash leaves the old or the new one. */
+/** One JSON file, replaced as a whole on every write, so a crash leaves the old or the new one. Bytes go to files next to it. */
 export class FileStore extends MemoryStore {
   constructor(private readonly path: string) {
     super();
@@ -75,6 +85,23 @@ export class FileStore extends MemoryStore {
     writeFileSync(`${this.path}.tmp`, JSON.stringify(Object.fromEntries(this.map)));
     renameSync(`${this.path}.tmp`, this.path);
   }
+  private fileFor(key: string): string {
+    return join(`${this.path}.bytes`, createHash("sha256").update(key).digest("hex"));
+  }
+  override async putBytes(key: string, bytes: Uint8Array) {
+    const file = this.fileFor(key);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(`${file}.tmp`, bytes);
+    renameSync(`${file}.tmp`, file);
+  }
+  override async getBytes(key: string) {
+    try {
+      return new Uint8Array(readFileSync(this.fileFor(key)));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
+  }
 }
 
 /** The part of a store that belongs to one escrow contract; invoice numbers start again with the next one. */
@@ -83,10 +110,12 @@ export function scopedStore(store: DeliveryStore, scope: string): DeliveryStore 
   return {
     list: async (prefix) => (await store.list(at + prefix)).map((e) => ({ ...e, key: e.key.slice(at.length) })),
     put: (key, value) => store.put(at + key, value),
+    putBytes: (key, bytes) => store.putBytes(at + key, bytes),
+    getBytes: (key) => store.getBytes(at + key),
   };
 }
 
-/** Remote key-value store for a host without a disk: `GET ?prefix=` lists, `PUT ?key=` writes. */
+/** Remote key-value store for a host without a disk: `GET ?prefix=` lists, `PUT ?key=` writes, `?bytes=` does both for base64 text. */
 export class HttpStore implements DeliveryStore {
   constructor(
     private readonly url: string,
@@ -107,6 +136,13 @@ export class HttpStore implements DeliveryStore {
   }
   async put(key: string, value: unknown) {
     await this.call(`key=${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify(value) });
+  }
+  async putBytes(key: string, bytes: Uint8Array) {
+    await this.call(`bytes=${encodeURIComponent(key)}`, { method: "PUT", body: Buffer.from(bytes).toString("base64") });
+  }
+  async getBytes(key: string) {
+    const text = await (await this.call(`bytes=${encodeURIComponent(key)}`)).text();
+    return text ? new Uint8Array(Buffer.from(text, "base64")) : null;
   }
 }
 

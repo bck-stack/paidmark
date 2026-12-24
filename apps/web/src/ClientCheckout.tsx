@@ -11,6 +11,7 @@ import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
 import { RecoveryFileCard } from "./components/RecoveryFileCard";
+import { DeliveredWork } from "./components/DeliveredWork";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
 import { isTelegramMiniApp, openInBrowser } from "./telegramWebApp";
@@ -562,6 +563,9 @@ export function ClientCheckout({
               Your money stays in the escrow contract until you approve the work. If you object, {inv.arbiter ? <AddressLink address={inv.arbiter} head={5} tail={4} /> : "Paidmark's arbiter"} decides, and can only pay the studio or refund you.
               {inv.arbiter && " The seller chose this arbiter; pay only if you know them too."}
             </p>
+          )}
+          {detail.milestoneReview?.map(
+            (r, i) => r.released && r.file_hash && inv.splits[0]?.recipient !== state?.demoStudio.contractor && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} released />,
           )}
           {active && nextMilestone >= 0 && (
             <ReviewCard

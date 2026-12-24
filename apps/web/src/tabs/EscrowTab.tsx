@@ -8,7 +8,7 @@ import { useMode } from "../mode";
 import { HeldShares } from "../components/HeldShares";
 import { TaxSummaryCard } from "../components/TaxSummaryCard";
 import { EmbedSnippet } from "../components/Rails";
-import { sha256Hex } from "../fileHash";
+import { DeliverPanel } from "../components/DeliverPanel";
 import { cpu, currencyLabel, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
@@ -146,8 +146,8 @@ export function EscrowTab({
   // a milestone delivered, the payer may dispute for 7 days, then anyone can
   // claim it for the contractor. Refunds and cancels wait meanwhile.
   const isLeadContractor = !!wallet && !!inv && inv.splits[0]?.recipient === wallet.meta.accountAddress;
-  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim", file?: File) => {
-    if (!inv) return;
+  const reviewAction = async (idx: number, action: "deliver" | "dispute" | "claim", hash?: string): Promise<boolean> => {
+    if (!inv) return false;
     setBusy(`${action}-${idx}`);
     setError(null);
     try {
@@ -156,15 +156,17 @@ export function EscrowTab({
         tx = (await api.claimMilestone(Number(inv.id), idx)).tx;
         setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       } else {
-        const prep = await api.milestonePrepare(Number(inv.id), idx, action, file && (await sha256Hex(file)));
+        const prep = await api.milestonePrepare(Number(inv.id), idx, action, hash);
         tx = (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       }
       const what = action === "deliver" ? `Milestone ${idx} marked delivered` : action === "dispute" ? `Milestone ${idx} disputed` : `Milestone ${idx} claimed after review`;
       setLastTx({ ...tx, what });
       await load(Number(inv.id));
       onChanged();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -502,22 +504,6 @@ export function EscrowTab({
                           {plain ? "Pay contractor now" : "Claim after review"}
                         </Button>
                       )}
-                      {canDeliver && (
-                        <label className={`inline-flex cursor-pointer items-center rounded-lg border border-line bg-white px-3.5 py-2 text-[13px] font-semibold hover:border-ink ${busy ? "pointer-events-none opacity-50" : ""}`}>
-                          {busy === `deliver-${idx}` ? "Signing the delivery..." : plain ? "Deliver a file" : "Deliver (file SHA-256, Passkey)"}
-                          <input
-                            type="file"
-                            className="sr-only"
-                            disabled={busy !== null}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = "";
-                              if (file) void reviewAction(idx, "deliver", file);
-                            }}
-                            data-testid={`deliver-${idx}`}
-                          />
-                        </label>
-                      )}
                       {canDispute && (
                         <Button variant="ghost" onClick={() => reviewAction(idx, "dispute")} busy={busy === `dispute-${idx}`} disabled={busy !== null} testId={`dispute-${idx}`}>
                           {plain ? "Dispute delivery" : "Dispute with Passkey"}
@@ -532,6 +518,19 @@ export function EscrowTab({
                       ) : (
                         <Badge tone="ochre">Awaiting funding</Badge>
                       )}
+                      {isLeadContractor && (canDeliver || review?.file_hash) && (
+                        <DeliverPanel
+                          key={`${inv.id}-${idx}`}
+                          escrow={state!.deployment.contracts.escrow.contractId}
+                          id={Number(inv.id)}
+                          index={idx}
+                          creator={inv.creator}
+                          canSign={canDeliver}
+                          ledgerHash={review?.file_hash ?? null}
+                          busy={busy !== null}
+                          onDeliver={(hash) => reviewAction(idx, "deliver", hash)}
+                        />
+                      )}
                     </li>
                   );
                 })}
@@ -542,8 +541,8 @@ export function EscrowTab({
               {(inv.status === "Funded" || inv.status === "PartiallyReleased") && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="contractor-protection">
                   {plain
-                    ? "Contractor protection: the contractor picks the finished file, and its fingerprint goes on Stellar (the file stays on this device). After that the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
-                    : "Contractor protection: splits[0] calls mark_milestone_delivered with the SHA-256 of the file, one milestone at a time; the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
+                    ? "Contractor protection: the contractor hands in the finished file locked, with a marked preview, and its fingerprint goes on Stellar. After that the client has 7 days to dispute it. Without a dispute the milestone pays out, and the client cannot cancel or refund it in the meantime."
+                    : "Contractor protection: splits[0] calls mark_milestone_delivered with one hash over the file, its sealed form, the preview and the key, one milestone at a time; the payer may dispute_milestone within REVIEW_WINDOW_SECS (7 days), then claim_milestone_after_review is permissionless; disputes go to the escrow arbiter (resolve_dispute)."}
                 </p>
               )}
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (

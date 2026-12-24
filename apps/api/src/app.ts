@@ -8,6 +8,7 @@ import type { SellerDomains } from "./seller.js";
 import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
 import type { DemoStudio } from "./demo-studio.js";
+import { PARCEL_BODY_LIMIT, type ParcelDesk } from "./parcels.js";
 import { TELEGRAM_BOT_HANDLE, type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { type ErrorReporter, clientErrors, logRequests, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
@@ -111,6 +112,7 @@ export const schemas = {
   deliver: z.object({ fileHash: hex(32) }),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   resolve: z.object({ payStudio: z.boolean() }),
+  linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
   studioFile: z.coerce.number().int().min(0).max(4),
   fundPrepare: z.object({ payer: address }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
@@ -279,6 +281,8 @@ export interface AppOptions {
   delivery?: DeliveryEngine;
   /** The demo studio behind `webhookUrl: "demo-studio"`. */
   demoStudio?: DemoStudio;
+  /** Sealed deliveries of studios that bill through this server. */
+  parcels?: ParcelDesk;
   /** Payments signed before the money is there; its routes exist only with it. */
   autopay?: Autopay;
   /** Reads which website vouches for a seller. */
@@ -329,6 +333,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   };
   const delivery = opts.delivery;
   const studio = opts.demoStudio;
+  const parcels = opts.parcels;
   const autopay = opts.autopay;
   const sellers = opts.sellers;
   const wantDelivery = (url: string | undefined): void => {
@@ -636,6 +641,36 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       ),
     );
   }
+  // A delivery travels in two steps: its hash goes on the ledger, then the sealed file comes here.
+  const parcelDesk = () => {
+    if (!parcels) throw new HttpError(409, "this server keeps no files", "ParcelsOff");
+    return parcels;
+  };
+  const linkSecret = (req: Request) => schemas.linkSecret.parse(req.get("x-paidmark-link"));
+  app.post(
+    "/api/invoices/:id/milestones/:idx/parcel",
+    rateLimit(10, 60_000),
+    express.raw({ type: "application/octet-stream", limit: PARCEL_BODY_LIMIT }),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      if (!Buffer.isBuffer(req.body)) throw new HttpError(400, "send the delivery as application/octet-stream", "BadParcel");
+      return parcelDesk().accept(id, idx, req.body);
+    }),
+  );
+  app.get(
+    "/api/invoices/:id/parcels",
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "private, no-store");
+      return { parcels: (await parcels?.view(schemas.invoiceId.parse(req.params.id), linkSecret(req))) ?? [] };
+    }),
+  );
+  app.get("/api/invoices/:id/milestones/:idx/parcel", async (req, res) => {
+    const { sealed, keyHex } = await parcelDesk().open(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Paidmark-Key", keyHex);
+    res.type("application/octet-stream").send(sealed);
+  });
   app.post(
     "/api/invoices/:id/milestones/submit",
     writes,

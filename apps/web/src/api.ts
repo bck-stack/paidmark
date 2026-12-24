@@ -8,6 +8,7 @@ import type {
   FxQuoteJson,
   InvoiceJson,
   MilestoneReceiptJson,
+  ParcelSlip,
   PaySymbol,
   ReflectorSnapshot,
   SellerCheck,
@@ -15,6 +16,7 @@ import type {
   WebAuthnSigDataJson,
 } from "@paidmark/sdk/browser";
 import { PAY_SYMBOLS, errorMessage, payProblem } from "@paidmark/sdk/browser";
+import { linkSecret } from "./clientLink";
 
 export type { AuditReport };
 
@@ -407,18 +409,8 @@ const GET_RETRY_MS = [800, 2000];
 /** The proxy in front of the API answered for it, as during a restart: the API itself always answers in JSON. */
 const fromGateway = (res: Response) => [502, 503, 504].includes(res.status) && !(res.headers.get("content-type") ?? "").includes("json");
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-  let res: Response;
-  for (let attempt = 0; ; attempt++) {
-    res = await fetch(path, {
-      method,
-      headers: body !== undefined ? { "content-type": "application/json" } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    // Reads are idempotent, so a transient upstream failure is retried; writes never are.
-    if (method !== "GET" || !(res.status === 502 || fromGateway(res)) || attempt >= GET_RETRY_MS.length) break;
-    await new Promise((r) => setTimeout(r, GET_RETRY_MS[attempt]));
-  }
+/** The body of an answer, or the error it stands for. */
+async function answerOf<T>(res: Response): Promise<T> {
   if (fromGateway(res)) throw new ApiError("The server gave no answer, it may be restarting. Wait a few seconds and try again.", res.status, "NoAnswer");
   const json = (await res.json().catch(() => ({}))) as { error?: unknown; code?: string; issues?: { path: string; message: string }[] };
   if (!res.ok) {
@@ -427,6 +419,29 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     throw new ApiError(detail ? `${message}: ${detail}` : message, res.status, json.code ?? null);
   }
   return json as T;
+}
+
+const clientHeaders = (id: number): Record<string, string> => {
+  const secret = linkSecret(id);
+  return secret ? { "x-paidmark-link": secret } : {};
+};
+
+/** What the server shows of one delivery; `locked` when this browser does not hold the client's link. */
+export type ParcelView = { milestone: number; locked: true } | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; checkedAt: string };
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(path, {
+      method,
+      headers: { ...headers, ...(body !== undefined && { "content-type": "application/json" }) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    // Reads are idempotent, so a transient upstream failure is retried; writes never are.
+    if (method !== "GET" || !(res.status === 502 || fromGateway(res)) || attempt >= GET_RETRY_MS.length) break;
+    await new Promise((r) => setTimeout(r, GET_RETRY_MS[attempt]));
+  }
+  return answerOf<T>(res);
 }
 
 /**
@@ -555,6 +570,17 @@ export const api = {
   studioDeliver: (id: number) => call<{ delivered: { milestoneIndex: number; txHash: string } | null }>("POST", `/api/invoices/${id}/studio/deliver`),
   studioArbitrate: (id: number, milestoneIndex: number, payStudio: boolean) =>
     call<{ txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/studio/arbitrate`, { milestoneIndex, payStudio }),
+  /** The sealed file of a delivery whose hash is on the ledger. */
+  sendParcel: async (id: number, milestoneIndex: number, body: Uint8Array) => {
+    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(body) });
+    return answerOf<{ checkedAt: string }>(res);
+  },
+  parcels: (id: number) => call<{ parcels: ParcelView[] }>("GET", `/api/invoices/${id}/parcels`, undefined, clientHeaders(id)),
+  openParcel: async (id: number, milestoneIndex: number) => {
+    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel`, { headers: clientHeaders(id) });
+    if (!res.ok) return answerOf<never>(res);
+    return { sealed: new Uint8Array(await res.arrayBuffer()), keyHex: res.headers.get("x-paidmark-key") ?? "" };
+  },
   milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>

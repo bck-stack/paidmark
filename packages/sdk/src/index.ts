@@ -12,6 +12,7 @@ export * from "./fingerprint.js";
 export * from "./heartbeat.js";
 export * from "./recovery.js";
 export * from "./recovery-file.js";
+export * from "./parcel.js";
 export * from "./rescue.js";
 export * from "./errors.js";
 export * from "./cctp.js";

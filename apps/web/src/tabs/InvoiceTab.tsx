@@ -10,6 +10,7 @@ import { payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, usd } from "../format";
 import { SellerSiteSetup } from "../components/SellerSite";
+import { ensureLinkSecret } from "../clientLink";
 import { payLink } from "../receipts";
 import { PayrollBatch } from "./PayrollBatch";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -189,6 +190,7 @@ function SingleInvoice({
     setFunded(null);
     try {
       const r = await api.createInvoice({ ...invoiceBody(), webhookUrl: webhookUrl.trim() || DEMO_STUDIO });
+      ensureLinkSecret(r.invoiceId);
       setCreated({ ...r, pay, currency, amount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
       onCreated();
     } catch (e) {
@@ -211,6 +213,7 @@ function SingleInvoice({
       const prep = await api.prepareCreate({ ...invoiceBody(), creatorAccount: wallet.meta.accountAddress });
       const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
       const r = await api.submitCreate({ prepareId: prep.prepareId, webhookUrl: webhookUrl.trim() || DEMO_STUDIO, ...sigDataToJson(sig) });
+      ensureLinkSecret(r.invoiceId);
       setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
       onCreated();
     } catch (e) {

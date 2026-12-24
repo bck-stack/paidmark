@@ -19,5 +19,6 @@ export * from "./seller-domain.js";
 export * from "./embed.js";
 export * from "./proof-check.js";
 export * from "./recovery-file.js";
+export * from "./parcel.js";
 export type * from "./deployment.js";
 export type * from "./audit.js";
