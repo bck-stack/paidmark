@@ -10,7 +10,8 @@
  *   app runs in an iframe on Telegram Web.
  *
  * Only presentation events are sent (`web_app_ready`, `web_app_expand`,
- * `web_app_set_header_color`, `web_app_set_background_color`). The bridge
+ * `web_app_set_header_color`, `web_app_set_background_color`), and
+ * `web_app_open_link` when the visitor asks for their own browser. The bridge
  * never reads `initData` and never signs anything: payments still go through
  * the normal passkey flow of the page.
  */
@@ -27,6 +28,7 @@ interface TelegramWebAppObject {
   expand?: () => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
+  openLink?: (url: string) => void;
 }
 
 declare global {
@@ -36,7 +38,7 @@ declare global {
   }
 }
 
-type TelegramEvent = "web_app_ready" | "web_app_expand" | "web_app_set_header_color" | "web_app_set_background_color";
+type TelegramEvent = "web_app_ready" | "web_app_expand" | "web_app_set_header_color" | "web_app_set_background_color" | "web_app_open_link";
 
 let initialized = false;
 
@@ -116,6 +118,15 @@ export function initTelegramMiniApp(): boolean {
     postTelegramEvent("web_app_set_background_color", { color: TELEGRAM_SURFACE });
   }
   return true;
+}
+
+/** Opens this page, or `path` of this site, outside Telegram, where a page may ask for Face ID. */
+export function openInBrowser(path = window.location.pathname + window.location.search): void {
+  const url = new URL(path, window.location.origin);
+  url.searchParams.delete("tg");
+  const host = window.Telegram?.WebApp;
+  if (host?.openLink) host.openLink(url.href);
+  else if (!postTelegramEvent("web_app_open_link", { url: url.href })) window.open(url.href, "_blank", "noopener");
 }
 
 /** True once `initTelegramMiniApp` ran inside Telegram. */

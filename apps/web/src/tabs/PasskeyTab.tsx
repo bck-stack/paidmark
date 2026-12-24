@@ -7,6 +7,7 @@ import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV
 import { cpu, xlmFromStroops } from "../format";
 import { useMode } from "../mode";
 import { createPasskeyAccount } from "../passkeyAccount";
+import { isTelegramMiniApp, openInBrowser } from "../telegramWebApp";
 import {
   createInstantPasskey,
   forgetWallet,
@@ -159,44 +160,60 @@ export function PasskeyTab({
       <Card>
         <CardHeader
           title="Create a seed-free passkey wallet"
-          subtitle="No extension, no 24 words, no XLM. The sponsor relayer deploys your smart account in one fee-bumped transaction."
+          subtitle={
+            plain
+              ? "No extension, no 24 words, no fee. Your account is ready in seconds."
+              : "No extension, no 24 words, no XLM. The sponsor relayer deploys your smart account in one fee-bumped transaction."
+          }
         />
         <div className="space-y-4 p-5">
+          {biometric !== false && (
+            <div className="rounded-lg border border-line p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[14px] font-semibold" data-testid="biometric-title">
+                    {plain ? "FaceID / TouchID / Windows Hello" : "Biometric Passkey (WebAuthn ES256)"}
+                  </p>
+                  <p className="text-[13px] text-ink-faint">
+                    {plain
+                      ? "Sign in with your device's built-in biometrics. Your private key never leaves your device."
+                      : "FaceID, TouchID or Windows Hello. The private key never leaves your device."}
+                  </p>
+                </div>
+                <Button variant="cobalt" onClick={() => create("bio")} busy={busy === "bio"} disabled={!biometric || busy !== null} testId="create-biometric">
+                  Create Biometric Passkey
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="rounded-lg border border-line p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-[14px] font-semibold" data-testid="biometric-title">
-                  {plain ? "FaceID / TouchID / Windows Hello" : "Biometric Passkey (WebAuthn ES256)"}
-                </p>
+                <p className="text-[14px] font-semibold">{plain ? "A key kept on this device" : "Instant Browser P-256 Passkey"}</p>
                 <p className="text-[13px] text-ink-faint">
                   {plain
-                    ? "Sign in with your device's built-in biometrics. Your private key never leaves your device."
-                    : "FaceID, TouchID or Windows Hello. The private key never leaves your device."}
+                    ? "One tap and your account is ready. The key cannot be copied out of this browser."
+                    : "WebCrypto P-256 key, non-extractable, stored in this browser. Produces the same W3C assertion format."}
                 </p>
               </div>
-              <Button variant="cobalt" onClick={() => create("bio")} busy={busy === "bio"} disabled={!biometric || busy !== null} testId="create-biometric">
-                Create Biometric Passkey
-              </Button>
-            </div>
-            {biometric === false && (
-              <p className="mt-2 text-[12px] text-ochre">
-                No platform authenticator detected in this browser. WebAuthn also needs a domain such as localhost or an https origin. Use
-                the instant passkey below instead.
-              </p>
-            )}
-          </div>
-          <div className="rounded-lg border border-line p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[14px] font-semibold">Instant Browser P-256 Passkey</p>
-                <p className="text-[13px] text-ink-faint">
-                  WebCrypto P-256 key, non-extractable, stored in this browser. Produces the same W3C assertion format.
-                </p>
-              </div>
-              <Button variant="primary" onClick={() => create("soft")} busy={busy === "soft"} disabled={busy !== null} testId="create-instant">
+              <Button variant={biometric === false ? "cobalt" : "primary"} onClick={() => create("soft")} busy={busy === "soft"} disabled={busy !== null} testId="create-instant">
                 Create Instant Passkey
               </Button>
             </div>
+            {biometric === false && (
+              <div className="mt-3 border-t border-line pt-3 text-[13px] text-ink-faint" data-testid="no-biometric-note">
+                {isTelegramMiniApp() ? (
+                  <>
+                    <p>Prefer Face ID or a fingerprint? Telegram does not let a page inside it use them, but your browser does.</p>
+                    <Button variant="secondary" className="mt-2" onClick={() => openInBrowser("/?tab=passkey")} testId="open-in-browser">
+                      Open in My Browser
+                    </Button>
+                  </>
+                ) : (
+                  "This browser offers no face or fingerprint check, and this key does the same job."
+                )}
+              </div>
+            )}
           </div>
           <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line p-4" data-testid="guardian-option">
             <input

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
@@ -38,8 +38,18 @@ function renderTab(withWallet: boolean) {
 }
 
 describe("PasskeyTab Be the Client", () => {
-  it("without a passkey, prompts to create one here first", () => {
+  it("without a passkey, prompts to create one here first", async () => {
+    // Telegram: the key that works comes first, and Face ID is one tap away in the browser.
+    document.documentElement.dataset.tg = "1";
+    const postEvent = vi.fn();
+    window.TelegramWebviewProxy = { postEvent };
     renderTab(false);
+    fireEvent.click(await screen.findByTestId("open-in-browser"));
+    expect(postEvent).toHaveBeenCalledWith("web_app_open_link", JSON.stringify({ url: `${window.location.origin}/?tab=passkey` }));
+    expect(screen.queryByTestId("create-biometric")).toBeNull();
+    expect((screen.getByTestId("create-instant") as HTMLButtonElement).disabled).toBe(false);
+    delete document.documentElement.dataset.tg;
+    delete window.TelegramWebviewProxy;
     const hint = screen.getByTestId("be-the-client-hint");
     expect(hint.textContent).toContain("Try with your own Passkey (Be the Client):");
     expect(hint.textContent).toContain("Windows Hello");

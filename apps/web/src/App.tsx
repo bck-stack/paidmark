@@ -13,7 +13,7 @@ import { InvoiceTab } from "./tabs/InvoiceTab";
 import { PasskeyTab } from "./tabs/PasskeyTab";
 import { ProofsTab } from "./tabs/ProofsTab";
 import { useMode } from "./mode";
-import { initTelegramMiniApp } from "./telegramWebApp";
+import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp";
 import { loadWallet, type WalletRecord } from "./wallet";
 
 const TABS = ["passkey", "invoice", "escrow", "proofs"] as const;
@@ -31,7 +31,7 @@ function initialTab(search: string): TabId {
 initTelegramMiniApp();
 
 export function App() {
-  const { copy } = useMode();
+  const { copy, mode } = useMode();
   const [state, setState] = useState<AppState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>(() => initialTab(window.location.search));
@@ -154,7 +154,7 @@ export function App() {
                   : "border-line bg-white/60 text-ink-faint hover:text-ink md:border-transparent"
               }`}
             >
-              {copy.tabs[id]}
+              {id === "passkey" && mode === "plain" && isTelegramMiniApp() ? "1. Open Your Account" : copy.tabs[id]}
             </button>
           ))}
         </nav>

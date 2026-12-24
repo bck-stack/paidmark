@@ -12,7 +12,7 @@ import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
-import { isTelegramMiniApp } from "./telegramWebApp";
+import { isTelegramMiniApp, openInBrowser } from "./telegramWebApp";
 import { payInvoice } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
@@ -432,7 +432,7 @@ export function ClientCheckout({
                   onChange={setPayMode}
                   testIdPrefix="pay-mode"
                   options={[
-                    { value: "passkey", label: mode === "plain" ? "Face or Fingerprint" : "Passkey (gasless)" },
+                    { value: "passkey", label: mode !== "plain" ? "Passkey (gasless)" : isTelegramMiniApp() ? "Without a Wallet" : "Face or Fingerprint" },
                     { value: "external", label: "Any Stellar Wallet" },
                     { value: "bank", label: "Bank or Other Chain" },
                   ]}
@@ -450,9 +450,14 @@ export function ClientCheckout({
                           (biometric
                             ? "No app, no seed phrase, no fee. Your device asks twice: once to open your account, once to pay. On Testnet the account starts with test money."
                             : isTelegramMiniApp()
-                              ? "Telegram does not let a page ask for a face or fingerprint, so the key is kept here. Open this invoice in your browser to pay with Face ID. No fee; on Testnet the account starts with test money."
+                              ? "Telegram does not let a page ask for a face or fingerprint, so the key is kept here. No fee; on Testnet the account starts with test money."
                               : "This device offers no face or fingerprint check, so the key is kept in this browser. No fee; on Testnet the account starts with test money.")}
                       </p>
+                      {isTelegramMiniApp() && step === null && (
+                        <Button variant="secondary" className="mt-2 w-full" onClick={() => openInBrowser()} testId="open-in-browser">
+                          Pay with Face ID in My Browser
+                        </Button>
+                      )}
                     </div>
                   )}
                   {canWalletPay && (
