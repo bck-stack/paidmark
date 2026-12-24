@@ -34,6 +34,8 @@ function harness(state: { status?: string; payer?: string | null; expiry?: numbe
   const submitted: { method: string; signers: string[] }[] = [];
   const chain = svc.chain as unknown as Record<string, unknown>;
   chain.tokenBalance = async () => inv.balance;
+  // Topping up the demo wallet is not what these tests look at, and would ask the live network.
+  (svc as unknown as Record<string, unknown>).topUp = async () => undefined;
   chain.read = async (_c: string, method: string) => {
     if (method === "get_invoice") {
       return {

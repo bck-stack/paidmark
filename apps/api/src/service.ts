@@ -9,6 +9,7 @@
 import type { AutopayDraft, AutopayOrder } from "./autopay.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { horizonAccount, horizonGet } from "./horizon.js";
 import { readInvoiceEvents } from "./ledger-events.js";
 import {
   STATS_VERSION,
@@ -387,8 +388,7 @@ export class LiveService implements ApiService {
   }
 
   private async accountExists(pub: string): Promise<boolean> {
-    const res = await fetch(`${this.d.horizonUrl}/accounts/${pub}`);
-    return res.ok;
+    return (await horizonAccount(this.d.horizonUrl, pub)) !== null;
   }
 
   private async ensureDemoPayer(): Promise<{ account: string; passkey: SoftwarePasskey }> {
@@ -607,7 +607,7 @@ export class LiveService implements ApiService {
         destination_asset_issuer: TESTNET_USDC_ISSUER,
         destination_amount: destAmount,
       });
-      const res = await fetch(`${this.d.horizonUrl}/paths/strict-receive?${q}`);
+      const res = await horizonGet(`${this.d.horizonUrl}/paths/strict-receive?${q}`);
       if (!res.ok) throw new HttpError(502, `Horizon path search failed with HTTP ${res.status}`, "SdexNoPath");
       const body = (await res.json()) as { _embedded?: { records?: StrictReceivePath[] } };
       const best = cheapestXlmPath(body._embedded?.records ?? []);
@@ -708,10 +708,7 @@ export class LiveService implements ApiService {
 
   /** `home_domain` a classic account set on the ledger; null without one, or when it names no public host. */
   async homeDomain(account: string): Promise<string | null> {
-    const res = await fetch(`${this.d.horizonUrl}/accounts/${account}`);
-    if (res.status === 404) return null;
-    if (!res.ok) throw new HttpError(502, `Horizon answered HTTP ${res.status}`, "HorizonUnavailable");
-    const domain = ((await res.json()) as { home_domain?: string }).home_domain;
+    const domain = (await horizonAccount(this.d.horizonUrl, account))?.home_domain;
     return domain ? normalizeDomain(domain) : null;
   }
 
@@ -776,8 +773,7 @@ export class LiveService implements ApiService {
       (x): x is InvoiceView => x !== null,
     );
     const [sponsorBal, demoBal, demoEurc] = await Promise.all([
-      fetch(`${this.d.horizonUrl}/accounts/${this.sponsor.publicKey()}`)
-        .then(async (r) => (r.ok ? ((await r.json()) as { balances: { asset_type: string; balance: string }[] }) : null))
+      horizonAccount(this.d.horizonUrl, this.sponsor.publicKey())
         .then((j) => j?.balances.find((b) => b.asset_type === "native")?.balance ?? null)
         .catch(() => null),
       this.demo ? this.xlmBalance(this.demo.account).then(String).catch(() => null) : Promise.resolve(null),
@@ -1136,11 +1132,10 @@ export class LiveService implements ApiService {
    */
   async canReceive(recipient: string, code: string): Promise<boolean> {
     if (StrKey.isValidContract(recipient)) return true;
-    const res = await fetch(`${this.d.horizonUrl}/accounts/${recipient}`);
-    if (!res.ok) return false;
+    const j = await horizonAccount(this.d.horizonUrl, recipient);
+    if (!j) return false;
     if (code === "XLM") return true;
-    const j = (await res.json()) as { balances?: { asset_code?: string; asset_issuer?: string }[] };
-    return (j.balances ?? []).some((b) => b.asset_code === code && b.asset_issuer === testnetIssuerOf(code));
+    return j.balances.some((b) => b.asset_code === code && b.asset_issuer === testnetIssuerOf(code));
   }
 
   /** Validated `create_invoice` arguments with `creator` as the invoice's on-chain creator. */
@@ -2478,9 +2473,8 @@ export class LiveService implements ApiService {
     });
 
     await run("feebump", "Fee-bump sponsor readiness", async () => {
-      const res = await fetch(`${this.d.horizonUrl}/accounts/${this.sponsor.publicKey()}`);
-      if (!res.ok) throw new Error("sponsor account not found");
-      const j = (await res.json()) as { balances: { asset_type: string; balance: string }[] };
+      const j = await horizonAccount(this.d.horizonUrl, this.sponsor.publicKey());
+      if (!j) throw new Error("sponsor account not found");
       const bal = Number(j.balances.find((b) => b.asset_type === "native")?.balance ?? 0);
       if (bal < MIN_SPONSOR_XLM) throw new Error(`sponsor balance ${bal} XLM is too low`);
       const acct = await this.chain.server.getAccount(this.channel.publicKey());
