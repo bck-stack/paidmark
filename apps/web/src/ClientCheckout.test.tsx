@@ -555,6 +555,50 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
     window.history.replaceState(null, "", "/");
   });
 
+  it("recognises a seller that was paid from this browser, and a changed account", async () => {
+    localStorage.clear();
+    const inv = { ...draft(), creator: EXTERNAL };
+    let current: InvoiceView = inv;
+    let site: object = { account: EXTERNAL, domain: null, status: "none", reason: null };
+    mockFetch({
+      [`GET /api/invoices/${inv.id}`]: () => makeDetail(current, { liveQuote: quote(inv.pay_symbol) }),
+      "GET /api/quote\\?.*": () => quote(inv.pay_symbol),
+      "GET /api/seller-check\\?.*": () => site,
+    });
+    const show = () =>
+      render(
+        <ModeProvider>
+          <ClientCheckout invoiceId={Number(inv.id)} state={makeState([current])} wallet={makeWallet()} onWallet={onWallet} />
+        </ModeProvider>,
+      );
+    show();
+    await screen.findByTestId("seller-site");
+    expect(screen.queryByTestId("seller-history")).toBeNull();
+    cleanup();
+
+    // Paid with this browser's own passkey while the studio's website vouched for the account.
+    site = { account: EXTERNAL, domain: "studio.example", status: "verified", reason: null };
+    current = { ...makeInvoice({ id: "1030", creator: EXTERNAL }), status: "Funded", payer: makeWallet().meta.accountAddress };
+    mockFetch({ [`GET /api/invoices/${inv.id}`]: () => makeDetail(current), "GET /api/quote\\?.*": () => quote(), "GET /api/seller-check\\?.*": () => site });
+    show();
+    await waitFor(() => expect(localStorage.getItem("paidmark.paid-sellers")).toContain("studio.example"));
+    cleanup();
+
+    const next = async (creator: string, answer: object): Promise<string | null> => {
+      const d = { ...draft(), creator };
+      mockFetch({ [`GET /api/invoices/${d.id}`]: () => makeDetail(d, { liveQuote: quote(d.pay_symbol) }), "GET /api/quote\\?.*": () => quote(d.pay_symbol), "GET /api/seller-check\\?.*": () => answer });
+      show();
+      const text = (await screen.findByTestId("seller-history")).textContent;
+      cleanup();
+      return text;
+    };
+    expect(await next(EXTERNAL, site)).toContain("paid this account before (invoice #1030)");
+    const OTHER = "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M";
+    expect(await next(OTHER, { account: OTHER, domain: null, status: "none", reason: null })).toContain("ask before you pay");
+    expect(await next(OTHER, { account: OTHER, domain: "studio.example", status: "verified", reason: null })).toContain("You paid studio.example before, at another account (GB3KJ...JRMA");
+    localStorage.clear();
+  });
+
   it("says when only one price source answers", async () => {
     const inv = draft();
     const state = makeState([inv]);

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { normalizeDomain, sellerToml, type SellerCheck } from "@paidmark/sdk/browser";
 import { api } from "../api";
 import { useMode } from "../mode";
+import { sellerHistory } from "../paidSellers";
 import { rememberSellerSite, sellerSiteOf } from "../sellerSite";
 import { Badge, Button, CopyButton, ErrorNote, Field, inputClass } from "./ui";
 
@@ -51,6 +52,30 @@ export function SellerSiteLine({ check, onRetry }: { check: SellerCheck | null; 
     );
   }
   return null;
+}
+
+/** Next to the seller while an invoice is unpaid: whether this browser has paid the same account before. */
+export function SellerHistoryLine({ account, site }: { account: string; site: string | null }) {
+  const h = sellerHistory(account, site);
+  if (h.kind === "empty") return null;
+  if (h.kind === "known") {
+    return (
+      <p className="mt-1 text-[12px] text-forest" data-testid="seller-history">
+        You have paid this account before (invoice #{h.lastInvoice}).
+      </p>
+    );
+  }
+  return (
+    <p className="mt-1 text-[12px] text-ochre" data-testid="seller-history">
+      {h.kind === "moved" ? (
+        <>
+          You paid {site} before, at another account ({h.before.slice(0, 5)}...{h.before.slice(-4)}, invoice #{h.lastInvoice}). Its website now names this one. If nobody told you about the change, ask first.
+        </>
+      ) : (
+        "You have never paid this account from this browser. If you know this seller, the account has changed: ask before you pay."
+      )}
+    </p>
+  );
 }
 
 /** Replaces the ways to pay when the link names a website that does not know this account. */

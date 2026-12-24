@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   fromE7,
   plainE7,
@@ -18,7 +18,8 @@ import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
 import { HeldShares } from "./components/HeldShares";
-import { SellerMismatch, SellerSiteLine, useSellerCheck } from "./components/SellerSite";
+import { SellerHistoryLine, SellerMismatch, SellerSiteLine, useSellerCheck } from "./components/SellerSite";
+import { rememberPaidSeller } from "./paidSellers";
 import { namedSite } from "./sellerSite";
 import { ReturnDeposit } from "./components/ReturnDeposit";
 import { StudioServer } from "./components/StudioServer";
@@ -118,6 +119,23 @@ export function ClientCheckout({
 
   const [named] = useState(() => namedSite());
   const [sellerSite, recheckSeller] = useSellerCheck(inv?.creator ?? null, named);
+
+  // Remember who was paid from here: with this browser's passkey, or from any wallet while the page was open.
+  const sawUnpaid = useRef(false);
+  const ownAccount = wallet?.meta.accountAddress ?? null;
+  const apiCreator = state?.apiCreator ?? null;
+  useEffect(() => {
+    if (!inv || !apiCreator) return;
+    if (inv.status === "Draft") {
+      sawUnpaid.current = true;
+      return;
+    }
+    // The demo relayer issues for every visitor, so having paid it says nothing about the next invoice.
+    if (inv.creator === ownAccount || inv.creator === apiCreator) return;
+    if (sawUnpaid.current || (ownAccount !== null && inv.payer === ownAccount)) {
+      rememberPaidSeller(inv.creator, sellerSite?.status === "verified" ? sellerSite.domain : null, inv.id);
+    }
+  }, [inv, ownAccount, apiCreator, sellerSite]);
 
   if (!inv || !detail) {
     return (
@@ -408,6 +426,9 @@ export function ClientCheckout({
                 <AddressLink address={inv.creator} head={5} tail={4} />
               </p>
               <SellerSiteLine check={sellerSite} onRetry={recheckSeller} />
+              {isDraft && sellerSite && sellerSite.status !== "mismatch" && (seller.kind === "passkey" || seller.kind === "wallet") && (
+                <SellerHistoryLine account={inv.creator} site={sellerSite.status === "verified" ? sellerSite.domain : null} />
+              )}
             </div>
             <span data-testid="checkout-status">
               <Badge tone={STATUS_TONE[inv.status] ?? "muted"}>{STATUS_LABEL[inv.status] ?? inv.status}</Badge>
