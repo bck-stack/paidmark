@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { encodeMuxedContractLocal, fromE7, hexToBytes, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@paidmark/sdk/browser";
+import { encodeMuxedContractLocal, fromE7, hexToBytes, isAccountIdLocal, isContractIdLocal, sigDataToJson, toE7, validateBps, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { DEMO_STUDIO, api, payOptions, withinDemoFundingCap, demoPaysEurc, type PayAsset, type IssuedWebhook, type AppState, type TxInfo } from "../api";
 import { BeTheClient } from "../components/BeTheClient";
 import { Qr } from "../components/Qr";
@@ -80,8 +80,10 @@ function SingleInvoice({
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
   const [amount, setAmount] = useState("10");
-  // "Bill in euros. Get paid in USDC.": USDC is the default asset.
-  const [pay, setPay] = useState<PayAsset>("USDC");
+  // "Bill in euros. Get paid in digital euros.": EURC is the default asset, at face value.
+  const [pay, setPay] = useState<PayAsset>("EURC");
+  /** Who decides a dispute: null is the escrow's arbiter, a string an address both sides know. */
+  const [arbiter, setArbiter] = useState<string | null>(null);
   const [slippage, setSlippage] = useState(150);
   const [milestones, setMilestones] = useState<Row[]>([
     { label: "Delivery", bps: 5000 },
@@ -156,6 +158,13 @@ function SingleInvoice({
   const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
   const spError = useMemo(() => (splits ? (recipientProblem(splits) ?? validateBps(splits.map((s) => s.bps))) : "loading"), [splits]);
 
+  const arbiterProblem = useMemo(() => {
+    const a = arbiter?.trim();
+    if (a === undefined) return null;
+    if (!isAccountIdLocal(a) && !isContractIdLocal(a)) return "Enter their Stellar address (G... or C...)";
+    return a === own || (splits ?? []).some((s) => s.recipient.trim() === a) ? "The arbiter cannot be you or anyone this invoice pays" : null;
+  }, [arbiter, own, splits]);
+
   const invoiceBody = () => ({
     reference,
     currency,
@@ -166,6 +175,7 @@ function SingleInvoice({
     milestones,
     splits: (splits ?? []).map(({ recipient, bps }) => ({ recipient, bps })),
     payer: payerMode === "wallet" ? wallet?.meta.accountAddress : null,
+    arbiter: arbiter?.trim() || null,
   });
 
   /** Quick demo: the API's relayer is the on-chain creator; the browser keeps the invoice's cancel code. */
@@ -248,8 +258,8 @@ function SingleInvoice({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-forest-wash px-3 py-2">
             <span className="min-w-0 text-[12px] text-forest">
               {plain
-                ? "Bill in euros, get paid in USDC (digital dollars), in EURC (digital euros, one to one) or in XLM."
-                : "Default rail: EUR -> USDC (Reflector EUR/USD and USDC, cross-checked against Chainlink and RedStone, Circle Testnet USDC SAC). EUR -> EURC settles at face value without an oracle; EUR -> XLM is priced like USDC."}
+                ? "Bill in euros, get paid in EURC (digital euros, one to one), in USDC (digital dollars) or in XLM."
+                : "Default rail: EUR -> EURC at face value, without an oracle. EUR -> USDC and EUR -> XLM use Reflector EUR/USD and the asset price, cross-checked against Chainlink and RedStone."}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={usdcPreset} disabled={busy !== null} testId="usdc-preset">
@@ -340,6 +350,29 @@ function SingleInvoice({
             </span>
           </div>
 
+          <Field
+            label="Who decides a dispute"
+            hint={
+              arbiter === null
+                ? "If your client says that something is wrong, the arbiter of this service decides. Its key is on the Paidmark server."
+                : "Someone you and your client both trust. Only this address can decide then, not this service. It is fixed for the life of the invoice, and your client sees it before paying."
+            }
+          >
+            <Segmented
+              value={arbiter === null ? "service" : "own"}
+              onChange={(v) => setArbiter(v === "own" ? "" : null)}
+              testIdPrefix="arbiter"
+              options={[
+                { value: "service", label: "Paidmark" },
+                { value: "own", label: "Someone we choose" },
+              ]}
+            />
+            {arbiter !== null && (
+              <input className={`${inputClass} mt-2`} value={arbiter} onChange={(e) => setArbiter(e.target.value)} placeholder="Their Stellar address, G... or C..." aria-label="Address of the arbiter" data-testid="arbiter-address" />
+            )}
+            {arbiterProblem && <span className="mt-1 block text-[12px] text-brick">{arbiterProblem}</span>}
+          </Field>
+
           <Field label="Payer">
             <Segmented
               value={payerMode}
@@ -377,12 +410,12 @@ function SingleInvoice({
                   variant="cobalt"
                   onClick={createWithPasskey}
                   busy={busy === "create-passkey"}
-                  disabled={!!msError || !!spError || !quote || busy !== null}
+                  disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null}
                   testId="create-invoice-passkey"
                 >
                   Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)
                 </Button>
-                <Button variant="secondary" onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
+                <Button variant="secondary" onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null} testId="create-invoice">
                   Quick demo: issue via relayer
                 </Button>
               </div>
@@ -394,7 +427,7 @@ function SingleInvoice({
             </div>
           ) : (
             <div className="space-y-2">
-              <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !quote || busy !== null} testId="create-invoice">
+              <Button onClick={create} busy={busy === "create"} disabled={!!msError || !!spError || !!arbiterProblem || !quote || busy !== null} testId="create-invoice">
                 Create Invoice on Testnet
               </Button>
               <p className="text-[12px] text-ink-faint" data-testid="seller-identity-note">

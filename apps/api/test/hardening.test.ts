@@ -681,6 +681,24 @@ describe("LiveService contractor review window", () => {
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "dispute"))).toBe("InvalidInvoiceState");
   });
 
+  it("an invoice with its own arbiter is decided by that arbiter's signature and by nobody else", async () => {
+    const h = harness({ guardian: null });
+    h.s.isPasskeyAccount = async (a: string) => a === ACCOUNT;
+    const inv = funded([{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }], ESCROW);
+    h.s.readInvoice = async () => inv;
+    expect(await codeOf(h.svc.milestonePrepare(1011, 1, "resolve", undefined, true))).toBe("NoOwnArbiter");
+    h.s.readInvoice = async () => ({ ...inv, arbiter: ACCOUNT });
+    expect(await codeOf(h.svc.studioArbitrate(1011, 1, true))).toBe("ArbiterNotManaged");
+    let prepared: unknown;
+    (h.svc.chain as unknown as Record<string, unknown>).prepareInvoke = async (o: { method: string; args: xdr.ScVal[] }, signer: string) => {
+      prepared = { method: o.method, signer, args: o.args.map(scValToNative) };
+      return { payload: new Uint8Array(32), validUntil: 9 };
+    };
+    await h.svc.milestonePrepare(1011, 1, "resolve", undefined, false);
+    expect(prepared).toEqual({ method: "resolve_dispute", signer: ACCOUNT, args: [1011n, 1, false] });
+    expect(h.relayed).toHaveLength(0);
+  });
+
   it("prepares mark_milestone_delivered for the lead contractor passkey account", async () => {
     const h = harness({ guardian: null });
     h.s.readInvoice = async () => funded([{ recipient: ACCOUNT, bps: 10_000 }]);

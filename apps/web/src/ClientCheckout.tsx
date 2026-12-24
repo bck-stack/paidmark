@@ -6,7 +6,7 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@paidmark/sdk/browser";
-import { api, freshDemoInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
@@ -67,7 +67,7 @@ export function ClientCheckout({
   const [busy, setBusy] = useState<string | null>(null);
   const [lastTx, setLastTx] = useState<(TxInfo & { what: string }) | null>(null);
   const [sessionTxs, setSessionTxs] = useState<Record<number, string>>({});
-  const [payMode, setPayMode] = useState<"passkey" | "external">("passkey");
+  const [payMode, setPayMode] = useState<"passkey" | "external" | "bank">("passkey");
   const [lastDeposit, setLastDeposit] = useState<LockedDeposit | null>(null);
   const [biometric, setBiometric] = useState<boolean | null>(null);
   const [step, setStep] = useState<string | null>(null);
@@ -189,6 +189,17 @@ export function ClientCheckout({
       setBusy(null);
     }
   };
+  const openInUsdc = async () => {
+    setBusy("usdc");
+    setError(null);
+    try {
+      const id = await openClientInvoice(wallet?.meta.accountAddress ?? null, "USDC");
+      window.location.assign(withMode(`/?invoice=${id}`, mode));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    }
+  };
   const lockDeposit = async (what: string, fn: () => Promise<LockedDeposit>) => {
     setBusy(what);
     setError(null);
@@ -244,7 +255,11 @@ export function ClientCheckout({
     const idx = nextMilestone;
     return run(
       payStudio ? "decide-studio" : "decide-client",
-      async () => (await api.studioArbitrate(Number(inv.id), idx, payStudio)).tx,
+      async () => {
+        if (!inv.arbiter) return (await api.studioArbitrate(Number(inv.id), idx, payStudio)).tx;
+        const prep = await api.resolvePrepare(Number(inv.id), idx, payStudio);
+        return (await api.milestoneSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
+      },
       (tx) => payStudio && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
     );
   };
@@ -340,6 +355,7 @@ export function ClientCheckout({
                   options={[
                     { value: "passkey", label: mode === "plain" ? "Face or Fingerprint" : "Passkey (gasless)" },
                     { value: "external", label: "Any Stellar Wallet" },
+                    { value: "bank", label: "Bank or Other Chain" },
                   ]}
                 />
               </div>
@@ -379,6 +395,25 @@ export function ClientCheckout({
                     <p className="text-[13px] text-ochre">This invoice is bound to a payer that is not a passkey in this browser. Try the External Wallet option.</p>
                   )}
                 </div>
+              ) : payMode === "bank" ? (
+                <div className="space-y-3" data-testid="bank-pay">
+                  {inv.pay_symbol === "USDC" ? (
+                    <>
+                      {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
+                      <AnchorCard wallet={wallet} payStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
+                      <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
+                    </>
+                  ) : (
+                    <div className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid="bank-usdc-only">
+                      <p>The only test bank on Stellar Testnet sells USDC, and money from other chains arrives as USDC too. This invoice is paid in {inv.pay_symbol}.</p>
+                      {seller.kind === "relayer" && (
+                        <Button variant="secondary" className="mt-2" onClick={() => void openInUsdc()} busy={busy === "usdc"} disabled={busy !== null} testId="open-in-usdc">
+                          Open a 2 EUR invoice paid in USDC
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <ExternalWalletPay
                   inv={inv}
@@ -395,6 +430,12 @@ export function ClientCheckout({
               )}
             </div>
           )}
+          {isDraft && (
+            <p className="text-[12px] text-ink-faint" data-testid="who-decides">
+              Your money stays in the escrow contract until you approve the work. If you object, {inv.arbiter ? <AddressLink address={inv.arbiter} head={5} tail={4} /> : "Paidmark's arbiter"} decides, and can only pay the studio or refund you.
+              {inv.arbiter && " The seller chose this arbiter; pay only if you know them too."}
+            </p>
+          )}
           {active && nextMilestone >= 0 && (
             <ReviewCard
               inv={inv}
@@ -402,6 +443,7 @@ export function ClientCheckout({
               index={nextMilestone}
               demoStudio={!!state && inv.splits[0]?.recipient === state.demoStudio.contractor}
               signer={releaseSigner}
+              isArbiter={!!inv.arbiter && inv.arbiter === wallet?.meta.accountAddress}
               busy={busy}
               releaseLabel={releaseLabel(releaseSigner)}
               releaseNote={
@@ -623,13 +665,6 @@ export function ClientCheckout({
         </section>
 
         <section className="space-y-3 px-6 py-5">
-          {isDraft && inv.pay_symbol === "USDC" && (
-            <>
-              {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
-              <AnchorCard wallet={wallet} payStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
-              <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
-            </>
-          )}
           <ReturnDeposit inv={inv} />
         </section>
       </article>

@@ -44,6 +44,9 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
   const inv = showcaseInvoice(state);
   const rate = state ? Number(state.fx.eur_usd_e7) / Number(state.fx.usdc_usd_e7) : NaN;
   const bps = inv?.splits.map((s) => Number(s.bps)) ?? DEFAULT_SPLIT_BPS;
+  /** Euros first, as long as the demo client still has test EURC. */
+  const euros = demoPaysEurc(state);
+  const first: PayAsset = euros ? "EURC" : "USDC";
 
   const pay = async (asset: PayAsset) => {
     setBusy(asset);
@@ -65,20 +68,20 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
       </div>
       <p className="num mt-4 text-[44px] leading-none font-bold tracking-tight text-ink sm:text-[56px]">2.00 EUR</p>
       <p className="num mt-2 min-h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
-        {Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
+        {euros ? "Your client pays 2.00 EURC. One euro stays one euro." : Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
       </p>
-      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay("USDC")} busy={busy === "USDC"} disabled={busy !== null} testId="hero-pay">
-        {busy === "USDC" ? "Writing the invoice to Stellar..." : "Pay it as your client"}
+      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay(first)} busy={busy === first} disabled={busy !== null} testId="hero-pay">
+        {busy === first ? "Writing the invoice to Stellar..." : "Pay it as your client"}
       </Button>
-      {demoPaysEurc(state) && (
+      {euros && (
         <button
           type="button"
-          onClick={() => void pay("EURC")}
+          onClick={() => void pay("USDC")}
           disabled={busy !== null}
           className="mt-2.5 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline"
-          data-testid="hero-pay-eurc"
+          data-testid="hero-pay-usdc"
         >
-          {busy === "EURC" ? "Writing the invoice to Stellar..." : "or pay 2.00 EURC, without an exchange rate"}
+          {busy === "USDC" ? "Writing the invoice to Stellar..." : `or pay ${Number.isFinite(rate) ? `${(2 * rate).toFixed(2)} ` : ""}USDC at today's rate`}
         </button>
       )}
       <p className="mt-2 text-center text-[13px] text-ink-faint">Test money. No app, no wallet, no sign-up.</p>

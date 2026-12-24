@@ -100,12 +100,15 @@ export const schemas = {
       .min(1)
       .max(5),
     splits: z.array(z.object({ recipient: address, bps: z.number().int().min(1).max(10_000) })).min(1).max(5).optional(),
+    /** Who decides a dispute, fixed for the life of the invoice; the escrow's arbiter when absent. */
+    arbiter: address.nullable().optional(),
     payer: address.nullable().optional(),
     webhookUrl,
   }),
   studioSwitch: z.object({ online: z.boolean() }),
   deliver: z.object({ fileHash: hex(32) }),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
+  resolve: z.object({ payStudio: z.boolean() }),
   studioFile: z.coerce.number().int().min(0).max(4),
   fundPrepare: z.object({ payer: address }),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
@@ -587,8 +590,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   );
   // Contractor protection: the lead contractor marks a milestone delivered,
   // the payer may dispute inside the 7-day review window, and after it
-  // anyone can claim the milestone for the contractor.
-  for (const action of ["deliver", "dispute"] as const) {
+  // anyone can claim the milestone for the contractor. An invoice with an
+  // arbiter of its own is decided by that arbiter's signature (`resolve`).
+  for (const action of ["deliver", "dispute", "resolve"] as const) {
     app.post(
       `/api/invoices/:id/milestones/:idx/${action}/prepare`,
       writes,
@@ -598,6 +602,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
           schemas.milestoneIndex.parse(req.params.idx),
           action,
           action === "deliver" ? schemas.deliver.parse(req.body ?? {}).fileHash : undefined,
+          action === "resolve" ? schemas.resolve.parse(req.body ?? {}).payStudio : undefined,
         ),
       ),
     );

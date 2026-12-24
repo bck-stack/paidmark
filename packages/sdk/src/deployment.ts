@@ -224,6 +224,8 @@ export interface InvoiceJson {
   milestones: { label: string; bps: number }[];
   released: boolean[];
   splits: { recipient: string; bps: number }[];
+  /** The arbiter this invoice names; null leaves disputes to the arbiter of the escrow. */
+  arbiter?: string | null;
   status: "Draft" | "Funded" | "PartiallyReleased" | "Completed" | "Refunded";
   quoted_pay_amount_stroops: string;
   quoted_fx_rate_e7: string;

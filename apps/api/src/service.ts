@@ -1123,6 +1123,12 @@ export class LiveService implements ApiService {
         throw new HttpError(400, `splits: ${s.recipient} has no Circle Testnet ${input.pay} trustline, so a ${input.pay} release could not pay it; use a C... account or a G... account with a ${input.pay} trustline`, "RecipientNoTrustline");
       }
     }
+    if (input.arbiter) {
+      if ([creator, input.payer, ...splits.map((s) => s.recipient)].includes(input.arbiter)) {
+        throw new HttpError(400, "arbiter: must not be the seller, the client or anyone who gets paid by this invoice", "ArbiterIsParty");
+      }
+      if (!(await this.canSign(input.arbiter))) throw new HttpError(400, `arbiter: ${input.arbiter} is neither an open Stellar account nor a passkey account, so it could not decide a dispute`, "ArbiterCannotSign");
+    }
     const expiry = Math.floor(Date.now() / 1000) + input.expiryDays * 86_400;
     return [
       scv.address(creator),
@@ -1136,6 +1142,7 @@ export class LiveService implements ApiService {
       scv.u64(expiry),
       scv.vec(input.milestones.map((m) => scv.struct({ label: scv.string(m.label), bps: scv.u32(m.bps) }))),
       scv.vec(splits.map((s) => scv.struct({ recipient: scv.address(s.recipient), bps: scv.u32(s.bps) }))),
+      scv.option(input.arbiter ? scv.address(input.arbiter) : null),
     ];
   }
 
@@ -1387,9 +1394,11 @@ export class LiveService implements ApiService {
   /**
    * Contractor protection, signed in the browser by a passkey account or a wallet:
    * `deliver` is `mark_milestone_delivered` by the lead contractor (first
-   * split recipient), `dispute` is `dispute_milestone` by the payer.
+   * split recipient), `dispute` is `dispute_milestone` by the payer and
+   * `resolve` is `resolve_dispute` by the arbiter the invoice names.
    */
-  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string): Promise<PrepareInfo> {
+  async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string, payStudio?: boolean): Promise<PrepareInfo> {
+    if (action === "resolve" && payStudio === undefined) throw new HttpError(400, "a decision needs payStudio", "MissingDecision");
     if (action === "deliver" && !fileHash) throw new HttpError(400, "a delivery needs the SHA-256 of the delivered file", "MissingDeliveryHash");
     const inv = await this.readInvoice(id);
     if (inv.status !== "Funded" && inv.status !== "PartiallyReleased") {
@@ -1397,14 +1406,18 @@ export class LiveService implements ApiService {
     }
     if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
-    const signer = action === "deliver" ? inv.splits[0]?.recipient : inv.payer;
-    const role = action === "deliver" ? "lead contractor (first split recipient)" : "payer";
+    if (action === "resolve" && !inv.arbiter) throw new HttpError(409, `invoice ${id} names no arbiter of its own; the escrow arbiter decides it`, "NoOwnArbiter");
+    const { signer, role, method } = {
+      deliver: { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)", method: "mark_milestone_delivered" },
+      dispute: { signer: inv.payer, role: "payer", method: "dispute_milestone" },
+      resolve: { signer: inv.arbiter, role: "arbiter", method: "resolve_dispute" },
+    }[action];
     if (!signer || !(await this.canSign(signer))) {
-      throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone"} with its own wallet`, "Unauthorized");
+      throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${method} with its own wallet`, "Unauthorized");
     }
-    const method = action === "deliver" ? "mark_milestone_delivered" : "dispute_milestone";
     const args = [scv.u64(id), scv.u32(milestoneIndex)];
     if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)));
+    if (action === "resolve") args.push(scv.bool(payStudio!));
     return this.prepare(action, id, signer, method, args);
   }
 
@@ -1452,7 +1465,9 @@ export class LiveService implements ApiService {
   }
 
   async studioArbitrate(id: number, milestoneIndex: number, payStudio: boolean): Promise<{ txHash: string; tx: TxInfo }> {
-    this.requireDemoStudio(await this.readInvoice(id));
+    const inv = await this.readInvoice(id);
+    this.requireDemoStudio(inv);
+    if (inv.arbiter) throw new HttpError(409, `invoice ${id} names its own arbiter, ${inv.arbiter}; only that account can decide`, "ArbiterNotManaged");
     await this.requireManagedArbiter("decide a dispute", "resolve_dispute");
     const args = [scv.u64(id), scv.u32(milestoneIndex), scv.bool(payStudio)];
     try {
@@ -2370,6 +2385,7 @@ export class LiveService implements ApiService {
           scv.u64(Math.floor(Date.now() / 1000) + 86_400),
           scv.vec([scv.struct({ label: scv.string("All"), bps: scv.u32(10_000) })]),
           scv.vec([scv.struct({ recipient: scv.address(this.d.accounts.taxVault), bps: scv.u32(10_000) })]),
+          scv.option(null),
         ]);
       } catch (e) {
         const name = contractErrorName(e);

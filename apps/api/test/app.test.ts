@@ -632,13 +632,17 @@ describe("arbiter reconcile authorization", () => {
   });
 });
 describe("contractor review window endpoints", () => {
-  it("deliver and dispute prepare route to milestonePrepare with the action and validate the index", async () => {
+  it("deliver, dispute and resolve prepare route to milestonePrepare with the action and validate the index", async () => {
     const d = await post("/api/invoices/1003/milestones/1/deliver/prepare", { fileHash: "ab".repeat(32) });
     expect(d.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 1, "deliver", "ab".repeat(32)] });
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 1, "deliver", "ab".repeat(32), undefined] });
     const x = await post("/api/invoices/1003/milestones/0/dispute/prepare");
     expect(x.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "dispute", undefined] });
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "dispute", undefined, undefined] });
+    const r = await post("/api/invoices/1003/milestones/0/resolve/prepare", { payStudio: false });
+    expect(r.status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "resolve", undefined, false] });
+    expect((await post("/api/invoices/1003/milestones/0/resolve/prepare")).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/9/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/1/deliver/prepare")).status).toBe(400);
     expect((await post("/api/invoices/1001/milestones/0/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(409);

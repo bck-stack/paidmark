@@ -21,7 +21,8 @@
 //! party that can lock a plain SAC transfer to the shared `W...` address
 //! into an invoice (`reconcile_direct_muxed_deposit`, after checking the
 //! transfer event off chain) and the only party that can settle a disputed milestone
-//! (`resolve_dispute`). It can never send escrow anywhere except to the
+//! (`resolve_dispute`), unless the invoice names an arbiter of its own, who
+//! then decides instead. An arbiter can never send escrow anywhere except to the
 //! invoice's own split recipients or back to its payer.
 //! It can also return a deposit that never became part of any invoice
 //! (`refund_unallocated_deposit`), but only up to
@@ -108,6 +109,9 @@ pub struct Invoice {
     pub milestones: Vec<MilestoneSpec>,
     pub released: Vec<bool>,
     pub splits: Vec<SplitRule>,
+    /// Who settles a dispute, fixed when the invoice is created and visible
+    /// before it is paid. `None` is the arbiter of the escrow.
+    pub arbiter: Option<Address>,
     pub status: InvoiceStatus,
     pub quoted_pay_amount_stroops: i128,
     pub quoted_fx_rate_e7: i128,
@@ -628,6 +632,9 @@ fn prepare_funding(
     if env.ledger().timestamp() > invoice.expiry_ts {
         return Err(PaidmarkError::InvalidInvoiceState);
     }
+    if invoice.arbiter.as_ref() == Some(payer) {
+        return Err(PaidmarkError::Unauthorized);
+    }
     match &invoice.payer {
         Some(bound) if bound != payer => return Err(PaidmarkError::Unauthorized),
         Some(_) => {}
@@ -875,6 +882,7 @@ impl Escrow {
         expiry_ts: u64,
         milestones: Vec<MilestoneSpec>,
         splits: Vec<SplitRule>,
+        arbiter: Option<Address>,
     ) -> Result<u64, PaidmarkError> {
         creator.require_auth();
         let cfg = load_config(&env)?;
@@ -901,6 +909,15 @@ impl Escrow {
         }
         validate_milestones(&milestones)?;
         validate_splits(&splits)?;
+        // Nobody judges a dispute they gain from.
+        if let Some(a) = &arbiter {
+            if *a == creator
+                || payer.as_ref() == Some(a)
+                || splits.iter().any(|s| s.recipient == *a)
+            {
+                return Err(PaidmarkError::Unauthorized);
+            }
+        }
 
         let q = quote(
             &env,
@@ -935,6 +952,7 @@ impl Escrow {
             milestones,
             released,
             splits,
+            arbiter,
             status: InvoiceStatus::Draft,
             quoted_pay_amount_stroops: q.pay_amount_stroops,
             quoted_fx_rate_e7: q.fx_rate_e7,
@@ -1367,7 +1385,8 @@ impl Escrow {
         release_inner(&env, &mut invoice, milestone_index)
     }
 
-    /// Arbiter-only, for a disputed milestone. `release_to_contractor`
+    /// Only the arbiter of the invoice (its own, or the escrow's when it names
+    /// none), for a disputed milestone. `release_to_contractor`
     /// releases it to the splits. Otherwise the payer wins: everything the
     /// invoice still holds goes back to the payer in the same call and the
     /// invoice ends as `Refunded`. Milestones paid before stay paid.
@@ -1377,9 +1396,11 @@ impl Escrow {
         milestone_index: u32,
         release_to_contractor: bool,
     ) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
-        let cfg = load_config(&env)?;
-        cfg.arbiter.require_auth();
         let mut invoice = load_invoice(&env, invoice_id)?;
+        match &invoice.arbiter {
+            Some(own) => own.require_auth(),
+            None => load_config(&env)?.arbiter.require_auth(),
+        }
         check_open_milestone(&invoice, milestone_index)?;
         if !is_disputed(&env, invoice_id, milestone_index) {
             return Err(PaidmarkError::InvalidInvoiceState);

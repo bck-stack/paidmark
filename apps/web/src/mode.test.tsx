@@ -28,14 +28,15 @@ function Probe() {
 }
 
 describe("Plain and Technical copy", () => {
-  it("leads with the USDC settlement promise in Plain mode", () => {
-    expect(COPY.plain.heroTitle).toBe("Bill in euros. Get paid in USDC.");
+  it("leads with the one-to-one EURC settlement in both modes", () => {
+    expect(COPY.plain.heroTitle).toBe("Bill in euros. Get paid in digital euros.");
+    expect(COPY.plain.heroSubtitle).toMatch(/one euro is one EURC, or USDC at today's rate/);
     expect(COPY.plain.heroSubtitle).toMatch(/until the client approves your work/);
     expect(COPY.plain.invoiceBuilderSubtitle).toMatch(/USDC/);
-    expect(COPY.technical.invoiceBuilderSubtitle).toMatch(/USDC \(default\)/);
+    expect(COPY.technical.invoiceBuilderSubtitle).toMatch(/EURC \(EUR only, face value, the default\)/);
   });
 
-  it("never promises euro payouts: euros are what you bill, USDC or XLM is what settles", () => {
+  it("never promises bank euros: euros are what you bill, EURC, USDC or XLM is what settles", () => {
     for (const s of [...strings(COPY.plain), ...strings(COPY.technical)]) {
       expect(s).not.toMatch(/paid in euros/i);
     }
@@ -74,7 +75,7 @@ describe("ModeProvider", () => {
         <Probe />
       </ModeProvider>,
     );
-    expect(screen.getByTestId("title").textContent).toBe("Bill in euros. Get paid in USDC.");
+    expect(screen.getByTestId("title").textContent).toBe(COPY.plain.heroTitle);
     expect(document.documentElement.dataset.mode).toBe("plain");
     act(() => screen.getByRole("button", { name: "toggle" }).click());
     expect(screen.getByTestId("mode").textContent).toBe("technical");

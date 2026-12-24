@@ -5,7 +5,7 @@ import { deriveDepositBoxAddress } from "@paidmark/sdk/browser";
 import type { InvoiceView } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { invoicePayUri } from "./components/ExternalWalletPay";
-import { timeLeft } from "./components/ReviewCard";
+import { reviewReminder, timeLeft } from "./components/ReviewCard";
 import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
 import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
@@ -70,6 +70,7 @@ describe("the client's review", () => {
       "GET /api/quote\\?.*": () => quote(),
       [`GET /api/invoices/${inv.id}/notifications`]: () => ({ delivery: null, studio, follow: "https://t.me/a_bot?start=watch_1008" }),
       [`POST /api/invoices/${inv.id}/milestones/0/dispute/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "dispute_milestone", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/milestones/0/resolve/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.arbiter, action: "resolve_dispute", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
         review = reviewOf({ disputed: true, disputed_at: String(now()) });
         return { action: "dispute", txHash: TX, tx, result: null };
@@ -105,6 +106,27 @@ describe("the client's review", () => {
     const posts = calls.filter((c) => c.method === "POST");
     expect(posts.at(-1)!.body).toEqual({ milestoneIndex: 0, payStudio: false });
     expect(posts.at(-2)!.body).toMatchObject({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" });
+  });
+
+  it("leaves the decision to the arbiter the invoice names, who signs it with a key of their own", async () => {
+    const disputed = reviewOf({ disputed: true, disputed_at: String(now()) });
+    show(makeInvoice({ payer: MY_PASSKEY, arbiter: ESCROW }), disputed);
+    expect((await screen.findByTestId("review-note")).textContent).toContain("until the arbiter you both know");
+    expect(screen.queryByTestId("arbiter")).toBeNull();
+    cleanup();
+    const calls = show(makeInvoice({ arbiter: MY_PASSKEY }), disputed);
+    fireEvent.click(await screen.findByTestId("arbiter-client"));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/invoices/1008/milestones/submit")).toBe(true));
+    expect(calls.find((c) => c.path.endsWith("/resolve/prepare"))!.body).toEqual({ payStudio: false });
+    expect(calls.some((c) => c.path.endsWith("/studio/arbitrate"))).toBe(false);
+  });
+
+  it("writes a calendar entry with an alarm one day before the review ends", () => {
+    const ics = reviewReminder(1008, "Delivery; part 1, final", 1_800_000_000, "https://x.example/?invoice=1008");
+    expect(ics).toContain("DTEND:20270115T080000Z");
+    expect(ics).toContain("TRIGGER:-P1D");
+    expect(ics).toContain('SUMMARY:Last hour to answer: "Delivery\\; part 1\\, final"\\, invoice #1008');
+    expect(ics.split("\r\n").every((l) => !l.includes("\n"))).toBe(true);
   });
 
   it("offers no objection to someone who did not pay, and none after the time is over", async () => {

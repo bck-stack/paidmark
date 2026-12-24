@@ -42,22 +42,23 @@ describe("landing flow", () => {
     const onOpen = vi.fn();
     wrap(<LiveCheckoutBanner state={state} wallet={null} onOpenEscrow={onOpen} />);
     expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008&mode=plain");
-    expect(screen.getByTestId("hero-usdc").textContent).toMatch(/Your client pays \d\.\d\d USDC/);
+    expect(screen.getByTestId("hero-usdc").textContent).toBe("Your client pays 2.00 EURC. One euro stays one euro.");
     const split = screen.getByTestId("banner-split").textContent!;
     for (const share of ["80%", "15%", "5%"]) expect(split).toContain(share);
     fireEvent.click(screen.getByTestId("banner-open-escrow"));
     expect(onOpen).toHaveBeenCalledWith(1008);
   });
 
-  it("offers EURC only while the demo has enough test EURC to pay the invoice", () => {
+  it("leads with EURC while the demo has enough test EURC to pay the invoice, and with USDC after that", () => {
     const { rerender } = wrap(<LiveCheckoutBanner state={makeState()} wallet={null} onOpenEscrow={vi.fn()} />);
-    expect(screen.getByTestId("hero-pay-eurc").textContent).toContain("2.00 EURC");
+    expect(screen.getByTestId("hero-pay-usdc").textContent).toMatch(/or pay \d\.\d\d USDC at today's rate/);
     rerender(
       <ModeProvider>
         <LiveCheckoutBanner state={{ ...makeState(), demoEurcStroops: "19999999" }} wallet={null} onOpenEscrow={vi.fn()} />
       </ModeProvider>,
     );
-    expect(screen.queryByTestId("hero-pay-eurc")).toBeNull();
+    expect(screen.queryByTestId("hero-pay-usdc")).toBeNull();
+    expect(screen.getByTestId("hero-usdc").textContent).toMatch(/Your client pays \d\.\d\d USDC/);
     expect(screen.getByTestId("hero-pay")).toBeTruthy();
   });
 

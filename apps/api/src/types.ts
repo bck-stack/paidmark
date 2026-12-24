@@ -178,7 +178,7 @@ export interface MilestoneReviewJson {
 }
 
 /** Contractor (`deliver`) or payer (`dispute`) action that needs a passkey signature. */
-export type MilestoneAction = "deliver" | "dispute";
+export type MilestoneAction = "deliver" | "dispute" | "resolve";
 
 export interface CreateInvoiceInput {
   reference: string;
@@ -189,6 +189,7 @@ export interface CreateInvoiceInput {
   expiryDays: number;
   milestones: { label: string; bps: number }[];
   splits?: { recipient: string; bps: number }[];
+  arbiter?: string | null;
   payer?: string | null;
 }
 
@@ -586,7 +587,7 @@ export interface ApiService {
   refundBox(id: number, payer: string): Promise<RefundBoxResult>;
   reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult>;
   /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
-  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string): Promise<PrepareInfo>;
+  milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, fileHash?: string, payStudio?: boolean): Promise<PrepareInfo>;
   /** Demo studio invoices only: the studio delivers its next open milestone; null when there is nothing to deliver. */
   studioDeliver(id: number, fileHash: (milestoneIndex: number) => string): Promise<{ milestoneIndex: number; txHash: string; tx: TxInfo } | null>;
   /** Demo studio invoices only: the arbiter decides an open dispute. */

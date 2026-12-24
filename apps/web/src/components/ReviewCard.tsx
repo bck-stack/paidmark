@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fromE7, splitAmount } from "@paidmark/sdk/browser";
 import { api, type InvoiceView, type MilestoneReview, type Notifications } from "../api";
 import { useMode } from "../mode";
+import { download, payLink } from "../receipts";
 import type { ReleaseSigner } from "../signer";
 import { Badge, Button, ErrorNote } from "./ui";
 
@@ -14,6 +15,35 @@ export function timeLeft(seconds: number): string {
     return unit(Math.floor(s / 86_400), "day") + (hours ? ` ${unit(hours, "hour")}` : "");
   }
   return s >= 3_600 ? unit(Math.floor(s / 3_600), "hour") : unit(Math.max(1, Math.floor(s / 60)), "minute");
+}
+
+const LINK_BUTTON = "inline-flex items-center rounded-lg border border-line bg-white px-3 py-1.5 text-[13px] font-semibold text-ink hover:border-cobalt";
+
+/** A calendar entry (RFC 5545) for the last hour of the review with an alarm a day earlier, for a client without Telegram. */
+export function reviewReminder(id: number, label: string, endsAt: number, link: string): string {
+  const stamp = (s: number) => new Date(s * 1000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const text = (s: string) => s.replace(/[\\;,]/g, "\\$&").replace(/\r?\n/g, " ");
+  return [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Paidmark//Review deadline//EN",
+    "BEGIN:VEVENT",
+    `UID:invoice-${id}-${endsAt}@paidmark`,
+    `DTSTAMP:${stamp(Math.floor(Date.now() / 1000))}`,
+    `DTSTART:${stamp(endsAt - 3_600)}`,
+    `DTEND:${stamp(endsAt)}`,
+    `SUMMARY:${text(`Last hour to answer: "${label}", invoice #${id}`)}`,
+    `DESCRIPTION:${text(`Approve the work or say that something is wrong: ${link}`)}`,
+    `URL:${link}`,
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "DESCRIPTION:Paidmark review ends tomorrow",
+    "TRIGGER:-P1D",
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "",
+  ].join("\r\n");
 }
 
 /** How often the page looks for the demo studio's delivery, and when it offers to ask for it. */
@@ -33,6 +63,7 @@ export function ReviewCard({
   index,
   demoStudio,
   signer,
+  isArbiter,
   busy,
   releaseLabel,
   releaseNote,
@@ -47,6 +78,8 @@ export function ReviewCard({
   /** The demo studio is the contractor of this invoice. */
   demoStudio: boolean;
   signer: ReleaseSigner;
+  /** This browser holds the passkey of the arbiter the invoice names. */
+  isArbiter: boolean;
   busy: string | null;
   releaseLabel: string;
   releaseNote: string;
@@ -109,6 +142,8 @@ export function ReviewCard({
   const share = splitAmount(BigInt(inv.funded_amount), inv.milestones.map((m) => m.bps))[index] ?? 0n;
   const held = BigInt(inv.funded_amount) - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
   const money = (stroops: bigint) => `${fromE7(stroops, 2)} ${inv.pay_symbol}`;
+  // An arbiter with a classic account signs in the Freighter extension, so the page cannot know who is looking.
+  const mayDecide = inv.arbiter ? isArbiter || inv.arbiter.startsWith("G") : demoStudio;
   const ownKey = signer === "wallet" || signer === "stellar";
 
   return (
@@ -133,7 +168,7 @@ export function ReviewCard({
 
       <p className="text-[13px] text-ink-soft" data-testid="review-note">
         {disputed
-          ? `${money(held)} stays locked. Nobody can take it until the arbiter has decided.${demoStudio ? "" : " Without a decision within 14 days, a refund opens again when the invoice expires."}`
+          ? `${money(held)} stays locked. Nobody can take it until ${inv.arbiter ? `the arbiter you both know, ${inv.arbiter.slice(0, 5)}...${inv.arbiter.slice(-4)},` : "the arbiter"} has decided.${demoStudio && !inv.arbiter ? "" : " Without a decision within 14 days, a refund opens again when the invoice expires."}`
           : reviewOpen
             ? `Approve, and ${money(share)} goes out now. If something is wrong, say so within this time and the money stays locked. Without an answer the studio may collect it afterwards.`
             : delivered
@@ -144,9 +179,9 @@ export function ReviewCard({
       </p>
 
       {disputed ? (
-        demoStudio && (
+        mayDecide && (
           <div className="rounded-lg border border-line bg-paper p-3" data-testid="arbiter">
-            <p className="text-[13px] font-semibold">Now play the arbiter. How do you decide?</p>
+            <p className="text-[13px] font-semibold">{inv.arbiter ? "For the arbiter of this invoice" : "Now play the arbiter. How do you decide?"}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="cobalt" onClick={() => onDecide(false)} busy={busy === "decide-client"} disabled={busy !== null} testId="arbiter-client">
                 The client is right: refund {money(held)}
@@ -155,7 +190,7 @@ export function ReviewCard({
                 The studio is right: pay {money(share)}
               </Button>
             </div>
-            <p className="mt-2 text-[12px] text-ink-faint">On this demo the arbiter's test key signs what you choose. On a real invoice the client and the studio cannot press these.</p>
+            <p className="mt-2 text-[12px] text-ink-faint">{inv.arbiter ? "Only the signature of that address counts. Nobody else can decide, not even this service." : "On this demo the arbiter's test key signs what you choose. On a real invoice the client and the studio cannot press these."}</p>
           </div>
         )
       ) : (
@@ -186,12 +221,25 @@ export function ReviewCard({
           Ask the studio to deliver now
         </Button>
       )}
-      {info?.follow && (
-        <p className="text-[12px]">
-          <a className="font-semibold text-cobalt hover:underline" href={info.follow} target="_blank" rel="noreferrer" data-testid="follow-telegram">
-            Tell me in Telegram when something happens here
-          </a>
-        </p>
+      {(info?.follow || reviewOpen) && (
+        <div className="rounded-lg border border-line bg-paper p-3" data-testid="keep-me-posted">
+          <p className="text-[13px] font-semibold">{delivered ? "Do not miss your answer" : "You can close this page"}</p>
+          <p className="mt-0.5 text-[12px] text-ink-soft">
+            {delivered ? "The money goes to the studio if nobody answers in time." : "Get a message when the work arrives, and again whenever money moves."}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {info?.follow && (
+              <a className={LINK_BUTTON} href={info.follow} target="_blank" rel="noreferrer" data-testid="follow-telegram">
+                Tell me in Telegram
+              </a>
+            )}
+            {reviewOpen && (
+              <button type="button" className={LINK_BUTTON} onClick={() => download(`paidmark-invoice-${id}.ics`, "text/calendar", reviewReminder(id, label, endsAt, payLink(id)))} data-testid="review-calendar">
+                Put the deadline in my calendar
+              </button>
+            )}
+          </div>
+        </div>
       )}
       <ErrorNote error={error} />
     </div>

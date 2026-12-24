@@ -38,12 +38,14 @@ function renderTab(withWallet: boolean, openPasskeyTab = vi.fn()) {
 const splitRecipients = () => screen.getAllByLabelText(/^Recipient \d address$/).map((x) => (x as HTMLInputElement).value);
 
 describe("InvoiceTab defaults", () => {
-  it("settles in USDC by default and keeps XLM selectable, with presets for both rails", async () => {
+  it("settles in EURC by default and keeps USDC and XLM one click away", async () => {
     renderTab(false);
-    expect(screen.getByTestId("pay-USDC").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("pay-EURC").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("pay-XLM").getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByTestId("usdc-preset").textContent).toBe("EUR -> USDC demo");
     expect(screen.getByTestId("xlm-preset").textContent).toBe("EUR -> XLM demo");
+    fireEvent.click(screen.getByTestId("usdc-preset"));
+    expect(screen.getByTestId("pay-USDC").getAttribute("aria-pressed")).toBe("true");
     await waitFor(() => expect(screen.getByTestId("quote-box").textContent).toContain("USDC"));
     fireEvent.click(screen.getByTestId("xlm-preset"));
     expect(screen.getByTestId("pay-XLM").getAttribute("aria-pressed")).toBe("true");
@@ -89,7 +91,7 @@ describe("InvoiceTab passkey seller identity", () => {
     const seller = await screen.findByTestId("created-seller");
     expect(seller.textContent).toContain("Your passkey smart account");
     const prep = calls.find((c) => c.path === "/api/invoices/prepare-create")!;
-    expect(prep.body).toMatchObject({ creatorAccount: MY_PASSKEY, pay: "USDC", currency: "EUR", amount: "10" });
+    expect(prep.body).toMatchObject({ creatorAccount: MY_PASSKEY, pay: "EURC", currency: "EUR", amount: "10", arbiter: null });
     expect((prep.body as { splits: unknown }).splits).toEqual([{ recipient: MY_PASSKEY, bps: 10_000 }]);
     const submit = calls.find((c) => c.path === "/api/invoices/submit-create")!;
     expect(submit.body).toMatchObject({ prepareId: PREPARE_ID });
@@ -98,6 +100,22 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(screen.queryByTestId("cancel-code")).toBeNull();
     expect(screen.getByTestId("muxed-address").textContent).toBe("WPASSKEY");
     expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("lets the seller name an arbiter, but not one who is paid by the invoice", async () => {
+    const { calls } = renderTab(true);
+    const button = screen.getByTestId("create-invoice-passkey") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("arbiter-own"));
+    expect(button.disabled).toBe(true);
+    const type = (value: string) => fireEvent.change(screen.getByTestId("arbiter-address"), { target: { value } });
+    type(MY_PASSKEY);
+    expect(screen.getByText("The arbiter cannot be you or anyone this invoice pays")).toBeTruthy();
+    expect(button.disabled).toBe(true);
+    type(USDC_TAX_VAULT);
+    fireEvent.click(button);
+    await screen.findByTestId("created-seller");
+    expect(calls.find((c) => c.path === "/api/invoices/prepare-create")!.body).toMatchObject({ arbiter: USDC_TAX_VAULT });
   });
 
   it("lets the seller name every recipient and refuses an address or a share that cannot work", async () => {

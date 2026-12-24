@@ -22,11 +22,11 @@ function readInitialMode(): Mode {
 
 export const COPY = {
   plain: {
-    headerTagline: "Get paid in USDC in about 5 seconds",
+    headerTagline: "Get paid in about 5 seconds",
     testnetBadge: "Test money only",
-    heroTitle: "Bill in euros. Get paid in USDC.",
+    heroTitle: "Bill in euros. Get paid in digital euros.",
     heroSubtitle:
-      "Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
+      "Send one link. Your client pays with Face ID, without a wallet and without fees: one euro is one EURC, or USDC at today's rate. The money waits in escrow until the client approves your work, then reaches you in seconds.",
     heroPoints: [
       ["An address made for one client and one invoice.", "It can be paid from any wallet, with no memo to forget. Whoever sends too much gets the rest back."],
       ["Fair to both sides.", "The client sees the work before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
@@ -43,7 +43,7 @@ export const COPY = {
     ],
     telemetry: { network: "Stellar test network", eurUsd: "EUR/USD", sponsorOn: "Fees covered (clients pay $0)", sponsorLow: "Fee sponsor low" },
     liveStats: "Live Stats",
-    invoiceBuilderSubtitle: "Bill in EUR or USD. Your client pays in USDC (digital dollars) by default, or in XLM, at today's live rate. An invoice in euros can also be paid in EURC, one to one.",
+    invoiceBuilderSubtitle: "Bill in EUR or USD. An invoice in euros is paid in EURC (digital euros), one to one. USDC (digital dollars) and XLM are paid at today's live rate.",
     quoteTitle: "Live exchange rate",
     quoteSubtitle: "Today's rate from the Reflector price feed, locked when your client pays",
     depositLabel: "This invoice's address on chain",
@@ -77,12 +77,12 @@ export const COPY = {
   technical: {
     headerTagline: "Stablecoin invoicing and milestone escrow",
     testnetBadge: "Testnet only",
-    heroTitle: "Bill in euros. Settle in USDC, without gas or seeds.",
+    heroTitle: "Bill in euros. Settle 1:1 in EURC, or in USDC at a live rate.",
     heroSubtitle:
       "Passkey smart accounts (CAP-51) as payer and seller, one CAP-84 W... address per invoice, a Reflector rate cross-checked by Chainlink and RedStone, sponsored fee bumps, and milestone escrow with atomic splits.",
     heroPoints: [
       ["deposit_box(invoice, payer):", "a contract address derived from both, so a plain transfer without a memo or a signature funds the invoice, and any excess can only go back to that payer."],
-      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim; an arbiter decides disputes."],
+      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. create_invoice(arbiter) fixes who decides a dispute; the escrow's arbiter does when none is named."],
     ],
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
     selfTestTitle: "5-second self-test",
@@ -96,7 +96,7 @@ export const COPY = {
     ],
     telemetry: { network: "Stellar Testnet Protocol", eurUsd: "Reflector EUR/USD", sponsorOn: "Gas Sponsor Active (0 XLM User Fee)", sponsorLow: "Gas Sponsor Low" },
     liveStats: "Live Stats",
-    invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in USDC (default), EURC (EUR only, face value) or XLM, priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
+    invoiceBuilderSubtitle: "Denominate in EUR or USD, settle in EURC (EUR only, face value, the default), USDC or XLM, the last two priced live by the Reflector SEP-40 fiat and crypto feeds and cross-checked against Chainlink (EUR) and RedStone (XLM, USDC).",
     quoteTitle: "Live Reflector FX quote",
     quoteSubtitle: "paidmark-fx-guard.quote_settlement simulation, rounded up by 1 stroop",
     depositLabel: "CAP-84 W... invoice address",

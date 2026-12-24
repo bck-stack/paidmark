@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, wasm-build]
   pull_request:
 
 jobs:
@@ -31,6 +31,10 @@ jobs:
           rustc --version
           stellar contract build
           sha256sum target/wasm32v1-none/release/*.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: target/wasm32v1-none/release/*.wasm
       - uses: pnpm/action-setup@v4
         with:
           version: 10.28.0
@@ -39,12 +43,14 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: The code on the ledger is the code in this repository
+        if: github.ref_name != 'wasm-build'
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @paidmark/sdk --filter @paidmark/cli build
           pnpm paidmark verify-deployment --wasm-dir target/wasm32v1-none/release
 
   typescript:
+    if: github.ref_name != 'wasm-build'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

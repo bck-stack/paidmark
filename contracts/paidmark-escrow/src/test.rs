@@ -178,6 +178,7 @@ impl T {
             &(NOW + 7 * DAY),
             &self.milestones(ms),
             &self.splits(),
+            &None,
         )
     }
 
@@ -253,20 +254,21 @@ fn create_invoice_validation_errors() {
     let e = &t.escrow;
     assert_eq!(
         e.try_create_invoice(
-            &t.creator, &none, &reference, &eur, &0, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp
+            &t.creator, &none, &reference, &eur, &0, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp, &None
         ),
         Err(Ok(PaidmarkError::AmountTooLow))
     );
     assert_eq!(
         e.try_create_invoice(
             &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &1_001, &exp, &ms,
-            &sp
+            &sp, &None
         ),
         Err(Ok(PaidmarkError::SlippageExceeded))
     );
     assert_eq!(
         e.try_create_invoice(
-            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &NOW, &ms, &sp
+            &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &NOW, &ms,
+            &sp, &None
         ),
         Err(Ok(PaidmarkError::InvalidExpiry))
     );
@@ -282,14 +284,15 @@ fn create_invoice_validation_errors() {
             &150,
             &(NOW + 400 * DAY),
             &ms,
-            &sp
+            &sp,
+            &None
         ),
         Err(Ok(PaidmarkError::InvalidExpiry))
     );
     assert_eq!(
         e.try_create_invoice(
             &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.usdc, &xlm_sym, &150, &exp, &ms,
-            &sp
+            &sp, &None
         ),
         Err(Ok(PaidmarkError::WrongContractAddress))
     );
@@ -297,7 +300,7 @@ fn create_invoice_validation_errors() {
     assert_eq!(
         e.try_create_invoice(
             &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &bad_ms,
-            &sp
+            &sp, &None
         ),
         Err(Ok(PaidmarkError::InvalidMilestoneBps))
     );
@@ -311,14 +314,15 @@ fn create_invoice_validation_errors() {
     assert_eq!(
         e.try_create_invoice(
             &t.creator, &none, &reference, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &ms,
-            &bad_sp
+            &bad_sp, &None
         ),
         Err(Ok(PaidmarkError::InvalidSplitBps))
     );
     let empty = String::from_str(&t.env, "");
     assert_eq!(
         e.try_create_invoice(
-            &t.creator, &none, &empty, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp
+            &t.creator, &none, &empty, &eur, &AMOUNT_E7, &t.xlm, &xlm_sym, &150, &exp, &ms, &sp,
+            &None
         ),
         Err(Ok(PaidmarkError::InvalidInvoiceState))
     );
@@ -341,6 +345,7 @@ fn create_invoice_propagates_depeg_from_fx_guard() {
         &(NOW + DAY),
         &t.milestones(&[10_000]),
         &t.splits(),
+        &None,
     );
     assert_eq!(r, Err(Ok(PaidmarkError::StablecoinDepegged)));
 }
@@ -798,9 +803,10 @@ fn mallory_cannot_steal_victim_direct_deposit_via_self_bound_invoice() {
         &(NOW + 7 * DAY),
         &t.milestones(&[10_000]),
         &t.splits(),
+        &None,
     );
 
-    // The honest victim pays their own W... address with a plain transfer.
+    // The victim pays their own W... address with a plain transfer.
     t.send_direct(&victim, victim_invoice, amount);
     assert_eq!(t.bal(&t.escrow.address), amount);
 
@@ -1094,6 +1100,88 @@ fn dispute_blocks_claim_and_refund_until_arbiter_releases_to_contractor() {
     );
 }
 
+fn create_with_arbiter(
+    t: &T,
+    payer: &Option<Address>,
+    arbiter: &Address,
+) -> Result<u64, PaidmarkError> {
+    t.escrow
+        .try_create_invoice(
+            &t.creator,
+            payer,
+            &String::from_str(&t.env, "Own arbiter"),
+            &symbol_short!("EUR"),
+            &AMOUNT_E7,
+            &t.xlm,
+            &symbol_short!("XLM"),
+            &150,
+            &(NOW + 7 * DAY),
+            &t.milestones(&[10_000]),
+            &t.splits(),
+            &Some(arbiter.clone()),
+        )
+        .map(|ok| ok.unwrap())
+        .map_err(|e| e.unwrap())
+}
+
+#[test]
+fn an_invoice_can_name_its_own_arbiter_and_only_that_one_decides() {
+    let t = T::new();
+    let chosen = Address::generate(&t.env);
+    let id = create_with_arbiter(&t, &None, &chosen).unwrap();
+    assert_eq!(t.escrow.get_invoice(&id).arbiter, Some(chosen.clone()));
+    let funded = t.fund(id);
+    t.escrow.mark_milestone_delivered(&id, &0, &t.file(1));
+    t.escrow.dispute_milestone(&id, &0);
+
+    let invoke = MockAuthInvoke {
+        contract: &t.escrow.address,
+        fn_name: "resolve_dispute",
+        args: (id, 0u32, false).into_val(&t.env),
+        sub_invokes: &[],
+    };
+    // Not even the arbiter of the escrow, whose key is on the server.
+    for who in [&t.arbiter, &t.payer, &t.creator] {
+        t.env.mock_auths(&[MockAuth {
+            address: who,
+            invoke: &invoke,
+        }]);
+        assert!(matches!(
+            t.escrow.try_resolve_dispute(&id, &0, &false),
+            Err(Err(_))
+        ));
+    }
+    t.env.mock_auths(&[MockAuth {
+        address: &chosen,
+        invoke: &invoke,
+    }]);
+    t.escrow.resolve_dispute(&id, &0, &false);
+    assert_eq!(t.escrow.get_invoice(&id).refunded_amount, funded);
+}
+
+#[test]
+fn nobody_can_be_the_arbiter_of_an_invoice_they_gain_from() {
+    let t = T::new();
+    for party in [&t.creator, &t.contractor, &t.tax] {
+        assert_eq!(
+            create_with_arbiter(&t, &None, party),
+            Err(PaidmarkError::Unauthorized)
+        );
+    }
+    assert_eq!(
+        create_with_arbiter(&t, &Some(t.payer.clone()), &t.payer),
+        Err(PaidmarkError::Unauthorized)
+    );
+    // An arbiter who pays an open invoice would decide about their own refund.
+    let id = create_with_arbiter(&t, &None, &t.payer).unwrap();
+    let amount = t.quoted(id);
+    assert_eq!(
+        t.escrow
+            .try_deposit_for_invoice(&t.payer, t.muxed(id), &amount),
+        Err(Ok(PaidmarkError::Unauthorized))
+    );
+}
+
 #[test]
 fn payer_who_wins_a_dispute_gets_the_money_back_at_once() {
     let t = T::new();
@@ -1203,6 +1291,7 @@ fn eur_invoice_is_paid_one_to_one_in_eurc_without_any_oracle() {
         &(NOW + 7 * DAY),
         &t.milestones(&[5_000, 5_000]),
         &t.splits(),
+        &None,
     );
     assert_eq!(t.quoted(id), AMOUNT_E7);
     t.escrow
@@ -1438,6 +1527,7 @@ fn usdc_invoice_settles_in_usdc() {
         &(NOW + DAY),
         &t.milestones(&[10_000]),
         &t.splits(),
+        &None,
     );
     assert_eq!(t.quoted(id), 1_000_000_000);
     t.escrow
@@ -1841,6 +1931,7 @@ fn escrow_propagates_oracle_divergence() {
             &(NOW + DAY),
             &t.milestones(&[10_000]),
             &t.splits(),
+            &None
         ),
         Err(Ok(PaidmarkError::OracleDivergence))
     );

@@ -525,6 +525,9 @@ export const api = {
     call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release/submit`, body),
   releaseDemo: (id: number, milestoneIndex: number) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
+  /** The decision of an arbiter the invoice names, to be signed by that arbiter. */
+  resolvePrepare: (id: number, milestoneIndex: number, payStudio: boolean) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/resolve/prepare`, { payStudio }),
   /** `fileHash` (SHA-256 hex of the delivered file) goes with `deliver`. */
   milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", fileHash?: string) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, fileHash ? { fileHash } : undefined),
