@@ -64,7 +64,7 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
         <span>Logo design, final files</span>
       </div>
       <p className="num mt-4 text-[44px] leading-none font-bold tracking-tight text-ink sm:text-[56px]">2.00 EUR</p>
-      <p className="num mt-2 h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
+      <p className="num mt-2 min-h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
         {Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
       </p>
       <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay("USDC")} busy={busy === "USDC"} disabled={busy !== null} testId="hero-pay">

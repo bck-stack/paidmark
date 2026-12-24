@@ -819,6 +819,90 @@
           "txHash": "7644d6535c1cbd1f8a9d2f4f5b3124e89506013b6364c74d79e601f406ef7591"
         }
       ]
+    },
+    {
+      "step": 22,
+      "title": "paidmark-escrow.deposit_for_invoice #1022: a 2.00 EUR invoice paid with exactly 2.0000000 Circle Testnet EURC, no exchange rate, passkey-signed, fee-bumped",
+      "txHash": "45802dc182e25e45ae8c89a41a49133a4711150a0d672db5d5730dce5c16b350",
+      "ledger": 6412314,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/45802dc182e25e45ae8c89a41a49133a4711150a0d672db5d5730dce5c16b350",
+      "cpuInstructions": 9653868,
+      "checkAuthCpuInstructions": 3271867,
+      "feeChargedStroops": 33747,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "passkeyAuthEntries": 1,
+      "contract": "paidmark-escrow",
+      "invoiceId": 1022,
+      "settlementAsset": "EURC",
+      "payAssetSac": "CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ",
+      "muxedAddress": "WDE6XDR4CTFS6EPMLPK2XLLVEKXX62NCIP56RDEC3KHESR7ZD2LGWAAAAAAAAAAD72ADO",
+      "amountStroops": "20000000",
+      "relatedTxs": [
+        {
+          "label": "create_invoice",
+          "txHash": "2384b3780c947601c131d7ee33830d8a423de9fd101603207af5bb406d47f2ff"
+        },
+        {
+          "label": "EURC SAC transfer to the payer",
+          "txHash": "8126854d410bc01d5eb566e09e282dc72407650d28fcec8931534df3f7fb9fc7"
+        }
+      ]
+    },
+    {
+      "step": 23,
+      "title": "paidmark-escrow.release_milestone #1022 final milestone: EURC invoice Completed, 80/15/5 split of exactly 2.0000000 EURC with 0 stroop dust",
+      "txHash": "65b99fcefbff0de81a26e16699978f8360d561c24e6837ee0d4798c70157bb12",
+      "ledger": 6412316,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/65b99fcefbff0de81a26e16699978f8360d561c24e6837ee0d4798c70157bb12",
+      "cpuInstructions": 6346360,
+      "checkAuthCpuInstructions": 3240882,
+      "feeChargedStroops": 104539,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "passkeyAuthEntries": 1,
+      "contract": "paidmark-escrow",
+      "invoiceId": 1022,
+      "settlementAsset": "EURC",
+      "payAssetSac": "CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ",
+      "status": "Completed",
+      "fundedStroops": "20000000",
+      "paidOutStroops": "20000000",
+      "receipt": {
+        "invoice_id": "1022",
+        "label": "Sign-off",
+        "locked_fx_rate_e7": "10000000",
+        "milestone_index": 1,
+        "payout_amount": "10000000",
+        "payout_usd_e7": "10683607",
+        "payouts": [
+          {
+            "amount": "8000000",
+            "bps": 8000,
+            "recipient": "GBLP57VELNR3F6QCR6FQJFM242TGN43BC4RI3WJM3KSCYNGRZTQDHTZV"
+          },
+          {
+            "amount": "1500000",
+            "bps": 1500,
+            "recipient": "GDMPVC5MIF3WGJ6ZDWRI3Y5ISESLWGHTU7RMB7OQJAEMKZDEV5PXKFBO"
+          },
+          {
+            "amount": "500000",
+            "bps": 500,
+            "recipient": "GA5PX7FUN5E4CQOO3WK5OKOPHOXNBIGCCHNAMI6X7RUEK4PILSPTRBQ4"
+          }
+        ],
+        "released_at": "1798085239",
+        "released_ledger": 6412316
+      },
+      "relatedTxs": [
+        {
+          "label": "release_milestone 0",
+          "txHash": "205a70383c99ab94dcd957a11c3a33736b44b434384f13e8d48dfc5fa9e3ee64"
+        }
+      ]
     }
   ],
   "setupTransactions": [

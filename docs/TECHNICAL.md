@@ -22,7 +22,7 @@ After the payment the page becomes a review: what was delivered and when, the SH
 
 ### USDC and EURC settlement
 
-Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflector fiat feed, not with the market price of a euro stablecoin, and settle in Circle Testnet USDC (SAC `CBIEL...DAMA`) or XLM. In Circle Testnet EURC (SAC `CCUUD...MCGZ`) an EUR invoice settles at face value: the guard reads no price, 2 EUR are exactly 2 EURC (contract tests of the guard and the escrow), and USD invoices cannot choose it. The demo payer's EURC comes from a stock filled at Circle's faucet, because Testnet EURC has no market on the SDEX. Contract accounts (`C...`) hold USDC without a trustline; classic `G...` recipients need one, so USDC invoices split to USDC-capable vaults by default, and the API refuses (400 `RecipientNoUsdcTrustline`) a USDC split to a classic account without a USDC trustline, before anything is signed. `fund-demo` buys the demo payer's missing USDC on the Testnet SDEX (`pathPaymentStrictReceive`, bounded `sendMax`, at most 25 USDC per funding) and sends it by SAC transfer. Invoice **#1009** (5.00 EUR billed, 5.3396114 USDC locked, milestones 50/50, split 80/15/5 to the contractor passkey account and two USDC trustline vaults) is left `Funded` for live testing (Proof #16); Proofs #12 and #13 are an earlier USDC invoice settled end to end.
+Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflector fiat feed, not with the market price of a euro stablecoin, and settle in Circle Testnet USDC (SAC `CBIEL...DAMA`) or XLM. In Circle Testnet EURC (SAC `CCUUD...MCGZ`) an EUR invoice settles at face value: the guard reads no price, 2 EUR are exactly 2 EURC (Proofs 22 and 23), and USD invoices cannot choose it. The demo payer's EURC comes from a stock filled at Circle's faucet, because Testnet EURC has no market on the SDEX. Contract accounts (`C...`) hold USDC without a trustline; classic `G...` recipients need one, so USDC invoices split to USDC-capable vaults by default, and the API refuses (400 `RecipientNoUsdcTrustline`) a USDC split to a classic account without a USDC trustline, before anything is signed. `fund-demo` buys the demo payer's missing USDC on the Testnet SDEX (`pathPaymentStrictReceive`, bounded `sendMax`, at most 25 USDC per funding) and sends it by SAC transfer. Invoice **#1009** (5.00 EUR billed, 5.3396114 USDC locked, milestones 50/50, split 80/15/5 to the contractor passkey account and two USDC trustline vaults) is left `Funded` for live testing (Proof #16); Proofs #12 and #13 are an earlier USDC invoice settled end to end.
 
 ### Getting USDC in and out
 
@@ -111,18 +111,18 @@ The header carries the **Plain | Technical** toggle (persisted, mirrored in `?mo
 1. **Passkey Wallet.** Create a biometric or instant passkey; the account is deployed with 0 XLM user fee, pinned to the page's RP ID, and receives 300 Testnet XLM of settlement funds. **Attach CAP-71 Recovery Guardian** is checked by default and returns a recovery code. **Sign & Verify On-Chain** shows a real assertion verified by the deployed account. **Lost Device? Recover Account (CAP-71 Guardian Rotation)** rotates to a fresh key on the same `C...` address.
 2. **Issue & Fund Invoice.** The **Cross-Border Fee & FX Savings Calculator** compares a bank wire ($35 + 3.5% FX spread), a card processor (2.9% + $0.30 + 1.5% FX markup) and Paidmark ($0.00 payer gas, 0% protocol FX markup (excludes third-party fiat on/off-ramp fees)) at live Reflector rates; the wire and card figures are typical published retail benchmarks, not quotes. *Single Invoice* defaults to 10 EUR settled in USDC; issue it with your passkey or the relayer, then pay its `W...` address with the demo payer (which buys its missing USDC on the SDEX first) or your own passkey. *Payroll Batch* creates one invoice, `W...` address and Pay Link per contractor.
 3. **Milestones & Escrow.** A strip of live showcase invoices (#1003 in XLM, #1011 in USDC) sits above the list, which opens on #1003. Automated test runs (`Smoke...`, `QA...`) sit behind **Show automated test runs (N)**. The **Tax & Split Summary** totals every funded invoice from on-chain receipts with a **0 stroops stranded** badge. Approve milestones with a passkey, mark delivered, dispute or claim after review, and cancel: **Cancel Invoice with my Passkey (0 XLM Fee)** for invoices your passkey issued, or **Cancel unreleased invoice** with the stored `cancelCode` for relayer-issued ones. The same creators can refresh the rate of an unpaid draft. Export bookkeeping CSV, receipts as JSON or CSV, print, share a verified receipt or download the offline recovery HTML.
-4. **On-Chain Proofs.** Contracts, the 21 proof transactions (with their related transactions), RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
+4. **On-Chain Proofs.** Contracts, the 23 proof transactions (with their related transactions), RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
 
 ## CLI
 
 ```text
 $ pnpm paidmark status
-Stellar Testnet  protocol 30  ledger 6411862
-Reflector        EUR/USD $1.0684  USDC $0.9998  XLM $0.1142
-Chainlink        EUR/USD $1.0682  (2 bps apart)
+Stellar Testnet  protocol 30  ledger 6412361
+Reflector        EUR/USD $1.0683  USDC $0.9998  XLM $0.1141
+Chainlink        EUR/USD $1.0682  (1 bps apart)
 RedStone         XLM $0.1144  USDC $0.9997  (within 200 bps)
 Oracle guard     fresh  USDC peg healthy
-Escrow           11 invoices, 8 funded, 2 completed, 1 direct reconciliations, next id 1012
+Escrow           22 invoices, 16 funded, 7 completed, 1 direct reconciliations, next id 1023
 
 $ pnpm paidmark quote --currency EUR --amount 250 --pay XLM
 250.00 EUR = 2,337.9988096 XLM
@@ -136,9 +136,9 @@ wrong-origin assertion (rpId paidmark-login.evil, same key): rejected with RpIdM
 
 $ pnpm paidmark audit
 XLM   owed to invoices 701.3729006  tracked 701.3729006  held by the contract 701.3729006
-USDC  owed to invoices 5.3431574  tracked 5.3431574  held by the contract 5.3431574
-EURC  owed to invoices 0.0000000  tracked 0.0000000  held by the contract 0.0000000
-The books add up: 11 invoices, 51 comparisons at ledger 6411868
+USDC  owed to invoices 9.6175770  tracked 9.6175770  held by the contract 9.6175770
+EURC  owed to invoices 2.0000000  tracked 2.0000000  held by the contract 2.0000000
+The books add up: 22 invoices, 108 comparisons at ledger 6412361
 ```
 
 Also `pnpm paidmark invoice <id>` for live invoice, milestone and receipt data, `audit` and `verify-deployment`. Output above is from a real run; prices move.
@@ -159,7 +159,7 @@ References: Reflector crypto feed `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB
 
 ### Proof transactions
 
-Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17 to 21), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15) and `scripts/create-usdc-showcase.mjs` (16). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
+Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11, 14, 17 to 21), `scripts/prove-usdc-invoice.mjs` (12, 13), `scripts/prove-passkey-seller.mjs` (15), `scripts/create-usdc-showcase.mjs` (16) and `scripts/prove-eurc-invoice.mjs` (22, 23). CPU is the enforcing-mode simulation of the submitted transaction; `__check_auth` is the difference between the enforcing pass (with the passkey signature) and the recording pass (without), so it approximates the cost of WebAuthn verification.
 
 | # | What it proves | Tx | CPU instructions | `__check_auth` | Fee bump |
 | --- | --- | --- | --- | --- | --- |
@@ -184,8 +184,10 @@ Recorded in `deployments/testnet.json` by `scripts/deploy-testnet.mjs` (1 to 11,
 | 19 | `escrow.fund_from_box` #1006: a plain transfer from an outside wallet to the payer's deposit address ([ef404751910c...](https://stellar.expert/explorer/testnet/tx/ef404751910c3a3acf85ee66dd173395373805c98e36360f05a1cc5f81c4b73f)) locked into the invoice by an unrelated account; no arbiter, no payer signature | [2df8ae699067...](https://stellar.expert/explorer/testnet/tx/2df8ae69906704ae0928a5f17171acf24bec2677bcd71b8467154d275f3fa317) | 8,897,676 |  | yes |
 | 20 | `escrow.refund_box` #1006: a second transfer that came after funding ([9d2b7ae41c0d...](https://stellar.expert/explorer/testnet/tx/9d2b7ae41c0dd6d111326dd928592655ae876dffbce4fa896a8935887e9914e6), 3 XLM) returned in full to the payer, again submitted by an unrelated account | [5ab30c4ed926...](https://stellar.expert/explorer/testnet/tx/5ab30c4ed926173410655182e9f17eaf1b566680e5485e77b6caa6b1a5ed076f) | 1,547,463 |  | yes |
 | 21 | `escrow.resolve_dispute` #1007: the contractor delivered a file by its SHA-256, the client disputed it with its passkey, and the arbiter's decision returned all 233.8126704 XLM to the client in one transaction; the invoice is `Refunded` | [4495d064940f...](https://stellar.expert/explorer/testnet/tx/4495d064940fff1b63cd2c0037c08efe4886358074508b7b3d86eab383cef841) | 2,949,244 |  | no |
+| 22 | `escrow.deposit_for_invoice` #1022: a 2.00 EUR invoice paid with exactly 2.0000000 Circle Testnet **EURC**, no exchange rate, passkey-signed | [45802dc182e2...](https://stellar.expert/explorer/testnet/tx/45802dc182e25e45ae8c89a41a49133a4711150a0d672db5d5730dce5c16b350) | 9,653,868 | 3,271,867 | yes |
+| 23 | `escrow.release_milestone` #1022 final milestone: **EURC** invoice `Completed`, 80/15/5 split of exactly 2.0000000 EURC with 0 stroop dust | [65b99fcefbff...](https://stellar.expert/explorer/testnet/tx/65b99fcefbff0de81a26e16699978f8360d561c24e6837ee0d4798c70157bb12) | 6,346,360 | 3,240,882 | yes |
 
-In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,325,585,448 stroops with 0 dust. Before #1011 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs), #1006 (Funded from a deposit box), #1007 (Refunded after a dispute) and #1011 (Funded, USDC showcase).
+In tx 6 the fee-bump fee source is the sponsor, the inner source is the relayer `GCTE...NCJO`, and the passkey account's XLM balance did not change. Tx 7 paid out exactly the funded 2,325,585,448 stroops with 0 dust. Before #1011 was recorded, `create-usdc-showcase.mjs` simulated both releases and checked that all 3 recipients can be paid. The recorded invoices are #1001 (Completed), #1002 (Funded by direct transfer), #1003 (Funded, XLM showcase), #1004 and #1005 (Draft, refund and requote proofs), #1006 (Funded from a deposit box), #1007 (Refunded after a dispute), #1011 (Funded, USDC showcase) and #1022 (Completed, EURC).
 
 ## API
 

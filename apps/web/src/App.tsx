@@ -96,7 +96,7 @@ export function App() {
       </HeaderBar>
 
       <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pb-16`}>
-        <section className="grid items-start gap-x-14 gap-y-8 pt-8 pb-10 sm:pt-14 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)]" data-tg-hero>
+        <section className="grid items-start gap-x-14 gap-y-6 pt-8 pb-10 sm:pt-14 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] lg:grid-rows-[auto_1fr]" data-tg-hero>
           <div className="min-w-0 lg:pt-8">
             <h1 className="text-[40px] leading-[1.05] font-bold tracking-tight text-balance text-ink sm:text-[60px]" data-testid="hero-title">
               {copy.heroTitle.split(/(?<=\.) /).map((sentence) => (
@@ -108,10 +108,16 @@ export function App() {
             <p className="mt-5 max-w-[540px] text-[17px] leading-relaxed text-ink-soft sm:text-[19px]" data-testid="hero-subtitle">
               {copy.heroSubtitle}
             </p>
+          </div>
+          {/* On a phone the invoice comes right after the promise; from 1024 px it stands beside both text blocks. */}
+          <div className="min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+            <LiveCheckoutBanner state={state} wallet={wallet} onOpenEscrow={openInvoice} />
+          </div>
+          <div className="min-w-0">
             <button
               type="button"
               onClick={() => showTab("invoice")}
-              className="mt-6 rounded-xl border border-line bg-white px-5 py-3 text-[15px] font-semibold text-ink hover:border-ink"
+              className="rounded-xl border border-line bg-white px-5 py-3 text-[15px] font-semibold text-ink hover:border-ink"
               data-testid="hero-bill"
             >
               Bill a client of your own
@@ -124,7 +130,6 @@ export function App() {
               ))}
             </dl>
           </div>
-          <LiveCheckoutBanner state={state} wallet={wallet} onOpenEscrow={openInvoice} />
         </section>
 
         <SelfTest />
