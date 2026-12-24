@@ -184,7 +184,7 @@ async function main() {
     feeBump: deployer,
     contractId: escrowId,
     method: "release_milestone",
-    args: [scv.u64(invoiceId), scv.u32(0)],
+    args: [scv.u64(invoiceId), scv.u32(0), scv.option(null)],
     signers: { [payerAccount]: payerSigner },
   });
   console.log(`[usdc] milestone 0 released! tx=${rel0.hash}`);
@@ -195,7 +195,7 @@ async function main() {
     feeBump: deployer,
     contractId: escrowId,
     method: "release_milestone",
-    args: [scv.u64(invoiceId), scv.u32(1)],
+    args: [scv.u64(invoiceId), scv.u32(1), scv.option(null)],
     signers: { [payerAccount]: payerSigner },
   });
   const inv = (await chain.read(escrowId, "get_invoice", [scv.u64(invoiceId)])).value;

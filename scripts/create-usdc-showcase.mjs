@@ -45,6 +45,8 @@ async function main() {
       webhookUrl: "demo-studio",
     });
     const id = created.invoiceId;
+    // The studio's server stays off until the simulations below are done: after a delivery a release has to carry the key to its file.
+    await call(api.base, "POST", `/api/invoices/${id}/studio`, { online: false });
     log(`created #${id} at ${created.muxedAddress} (tx ${created.txHash}); live quote ${fromE7(created.quote.pay_amount_stroops)} USDC`);
 
     const funded = await call(api.base, "POST", `/api/invoices/${id}/fund-demo`);
@@ -61,7 +63,7 @@ async function main() {
     const escrow = dep.contracts.escrow.contractId;
     let simulatedPaid = 0n;
     for (const idx of [0, 1]) {
-      const r = await chain.read(escrow, "release_milestone", [scv.u64(id), scv.u32(idx)]);
+      const r = await chain.read(escrow, "release_milestone", [scv.u64(id), scv.u32(idx), scv.option(null)]);
       const paid = r.value.payouts.reduce((a, p) => a + BigInt(p.amount), 0n);
       if (paid !== BigInt(r.value.payout_amount)) throw new Error(`milestone ${idx} split leaves dust: ${paid} vs ${r.value.payout_amount}`);
       simulatedPaid += paid;
@@ -71,6 +73,15 @@ async function main() {
     // last release takes the exact remaining balance, which is at most one stroop per milestone more.
     const remainder = BigInt(inv.funded_amount) - simulatedPaid;
     if (remainder < 0n || remainder >= BigInt(inv.milestones.length)) throw new Error(`simulated payouts ${simulatedPaid} differ from funded ${inv.funded_amount}`);
+
+    await call(api.base, "POST", `/api/invoices/${id}/studio`, { online: true });
+    let review;
+    for (let i = 0; i < 30 && !review?.key_hash; i++) {
+      await new Promise((r) => setTimeout(r, 1_500));
+      review = (await call(api.base, "GET", `/api/invoices/${id}`)).milestoneReview[0];
+    }
+    if (!review?.key_hash) throw new Error(`the demo studio delivered nothing on #${id}`);
+    log(`the demo studio is back and delivered the first milestone, file ${review.file_hash}, key hash ${review.key_hash}`);
 
     const after = readDeployment();
     after.invoices = [

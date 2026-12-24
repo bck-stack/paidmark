@@ -526,7 +526,7 @@ async function main() {
       feeBump: deployer,
       contractId: escrow.contractId,
       method: "release_milestone",
-      args: [scv.u64(id), scv.u32(idx)],
+      args: [scv.u64(id), scv.u32(idx), scv.option(null)],
       signers: { [payerAccount]: payerSigner },
     });
   const payerXlmBefore = await chain.tokenBalance(TESTNET.nativeSac, payerAccount);
@@ -816,17 +816,23 @@ async function main() {
   });
   if (box !== boxLocal) throw new Error(`deposit_box is ${box}, the SDK derived ${boxLocal}`);
   const amount6 = await liveQuote(id6);
-  const boxTransfer = await chain.transfer(TESTNET.nativeSac, externalPayer, box, amount6);
-  setup(`Plain SAC transfer of ${fromE7(amount6, 7)} XLM from the external wallet to its deposit box ${box} (invoice #${id6}), no memo`, boxTransfer, { invoiceId: id6, amountStroops: amount6.toString() });
+  // The payer sends 3 XLM too much; the contract keeps the price and sends the rest back in the same transaction.
+  const extra = toE7("3");
+  const boxTransfer = await chain.transfer(TESTNET.nativeSac, externalPayer, box, amount6 + extra);
+  setup(`Plain SAC transfer of ${fromE7(amount6 + extra, 7)} XLM, 3 more than the price, from the external wallet to its deposit box ${box} (invoice #${id6}), no memo`, boxTransfer, { invoiceId: id6, amountStroops: (amount6 + extra).toString() });
+  const beforeFund = await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey());
   const boxFund = await chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method: "fund_from_box", args: [...boxArgs, scv.symbol("XLM")] });
   if (boxFund.returnValue.status !== "Funded" || boxFund.returnValue.payer !== externalPayer.publicKey()) throw new Error("fund_from_box did not bind and fund the invoice");
-  record(19, `paidmark-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature`, boxFund, {
+  const cameBack = (await chain.tokenBalance(TESTNET.nativeSac, externalPayer.publicKey())) - beforeFund;
+  if (cameBack + BigInt(boxFund.returnValue.funded_amount) !== amount6 + extra || cameBack <= 0n) throw new Error(`fund_from_box returned ${cameBack} of ${amount6 + extra} stroops`);
+  record(19, `paidmark-escrow.fund_from_box #${id6}: a plain transfer to the payer's deposit address ${box} locked into the escrow by an unrelated account, without the arbiter and without a payer signature; the ${fromE7(cameBack, 7)} XLM paid too much went back in the same transaction`, boxFund, {
     contract: "paidmark-escrow",
     invoiceId: id6,
     depositBox: box,
     payer: externalPayer.publicKey(),
     submittedBy: relayer.publicKey(),
     transferTx: boxTransfer.hash,
+    returnedStroops: cameBack.toString(),
     fundedStroops: boxFund.returnValue.funded_amount,
     fundingMethod: boxFund.returnValue.funding_method,
   });
@@ -859,7 +865,7 @@ async function main() {
   const fileHash = createHash("sha256").update("Paidmark demo delivery").digest("hex");
   const step7 = (method, args, signers) => chain.invoke({ source: relayer, feeBump: sponsor, contractId: escrow.contractId, method, args, signers });
   const contractorSigner = { kind: "passkey", sign: (payload) => signWithSoftwarePasskey(contractorKey, payload) };
-  const delivered7 = await step7("mark_milestone_delivered", [scv.u64(id7), scv.u32(0), scv.bytes(hexToBytes(fileHash))], { [contractorAccount]: contractorSigner });
+  const delivered7 = await step7("mark_milestone_delivered", [scv.u64(id7), scv.u32(0), scv.bytes(hexToBytes(fileHash)), scv.option(null)], { [contractorAccount]: contractorSigner });
   const review7 = (await chain.read(escrow.contractId, "get_milestone_review", [scv.u64(id7)])).value[0];
   if (review7.file_hash !== fileHash) throw new Error(`the review names file ${review7.file_hash}, expected ${fileHash}`);
   const disputed7 = await step7("dispute_milestone", [scv.u64(id7), scv.u32(0)], { [payerAccount]: payerSigner });
