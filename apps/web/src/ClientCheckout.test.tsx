@@ -226,9 +226,11 @@ describe("ClientCheckout", () => {
   });
 
   it("states the 0-stroops-stranded scope precisely", async () => {
+    window.localStorage.setItem("paidmark-mode", "technical");
     renderCheckout(makeInvoice());
     await screen.findByTestId("checkout-view");
     expect(screen.getByText(/no stroop of the locked escrow is stranded \(funded = released \+ held \+ refunded\)/)).toBeTruthy();
+    window.localStorage.removeItem("paidmark-mode");
   });
 
   it("offers both payment paths on a Draft XLM invoice", async () => {

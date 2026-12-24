@@ -132,7 +132,7 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(screen.getByText("Each address can appear only once")).toBeTruthy();
     type("Recipient 2 address", USDC_TAX_VAULT);
     type("Recipient 2 share in percent", "12.5");
-    expect(screen.getByText(/shares must sum to 10,000 bps/)).toBeTruthy();
+    expect(screen.getByText("The shares must add up to 100%")).toBeTruthy();
     type("Recipient 1 share in percent", "87.5");
     expect(button.disabled).toBe(false);
     fireEvent.click(button);

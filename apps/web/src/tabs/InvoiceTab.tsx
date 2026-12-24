@@ -77,6 +77,8 @@ function SingleInvoice({
 }) {
   const { copy, mode } = useMode();
   const plain = mode === "plain";
+  /** Shares and limits are basis points on chain; plain wording shows percent. */
+  const unit = plain ? 100 : 1;
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
   const [amount, setAmount] = useState("10");
@@ -156,7 +158,7 @@ function SingleInvoice({
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
 
   const msError = useMemo(() => validateBps(milestones.map((m) => m.bps)), [milestones]);
-  const spError = useMemo(() => (splits ? (recipientProblem(splits) ?? validateBps(splits.map((s) => s.bps))) : "loading"), [splits]);
+  const spError = useMemo(() => (splits ? (recipientProblem(splits) ?? (validateBps(splits.map((s) => s.bps)) && plain ? "The shares must add up to 100%" : validateBps(splits.map((s) => s.bps)))) : "loading"), [splits, plain]);
 
   const arbiterProblem = useMemo(() => {
     const a = arbiter?.trim();
@@ -297,14 +299,18 @@ function SingleInvoice({
             <Field label={`Amount (${currency})`}>
               <input className={inputClass} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value.trim())} />
             </Field>
-            <Field label="Slippage guard (bps)" hint="Rejects funding if live FX moves more than this since creation.">
+            <Field
+              label={plain ? "Largest rate change (%)" : "Slippage guard (bps)"}
+              hint={plain ? "If the exchange rate moves more than this, the client is asked again before paying." : "Rejects funding if live FX moves more than this since creation."}
+            >
               <input
                 className={inputClass}
                 type="number"
                 min={0}
-                max={1000}
-                value={slippage}
-                onChange={(e) => setSlippage(Math.max(0, Math.min(1000, Number(e.target.value))))}
+                max={1000 / unit}
+                step="any"
+                value={slippage / unit}
+                onChange={(e) => setSlippage(Math.max(0, Math.min(1000, Math.round(Number(e.target.value) * unit))))}
               />
             </Field>
           </div>
@@ -323,14 +329,17 @@ function SingleInvoice({
                   <input
                     className={`${inputBase} w-24 shrink-0 text-right`}
                     type="number"
-                    value={m.bps}
-                    onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, bps: Number(e.target.value) } : x)))}
+                    step="any"
+                    aria-label={`Milestone ${i + 1} share in ${plain ? "percent" : "basis points"}`}
+                    value={m.bps / unit}
+                    onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, bps: Math.round(Number(e.target.value) * unit) } : x)))}
                   />
+                  {plain && <span className="self-center text-[13px] text-ink-faint">%</span>}
                 </div>
               ))}
             </div>
             <div className="mt-2 flex items-center justify-between">
-              <span className={`text-[12px] ${msError ? "text-brick" : "text-ink-faint"}`}>{msError ?? "Sums to 10,000 bps"}</span>
+              <span className={`text-[12px] ${msError ? "text-brick" : "text-ink-faint"}`}>{plain ? (msError ? "The shares must add up to 100%" : "Adds up to 100%") : (msError ?? "Sums to 10,000 bps")}</span>
               <div className="flex gap-1">
                 <Button variant="ghost" disabled={milestones.length >= 5} onClick={() => setMilestones([...milestones, { label: `Milestone ${milestones.length + 1}`, bps: 0 }])}>
                   Add

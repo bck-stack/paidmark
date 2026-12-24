@@ -38,7 +38,7 @@ Freelancers, agencies and remote payroll teams want 5-second stablecoin settleme
 | --- | --- | --- |
 | Seed phrases and gas | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) inside `CustomAccountInterface::__check_auth`, delegated recovery signers (CAP-71), `FeeBumpTransaction` sponsorship | `paidmark-passkey-account`, `paidmark-account-factory` |
 | Memos | CAP-84 muxed contract addresses: `W... = (escrow contract, invoice id)`; for wallets that only send plain transfers, **a deposit address that belongs to one invoice and one payer**, computed by the browser itself | `paidmark-escrow`, `paidmark-deposit-box` |
-| FX risk | Reflector fiat feed for the real EUR/USD rate, cross-checked against Chainlink (EUR) and RedStone (XLM, USDC), staleness, depeg and slippage guards | `paidmark-fx-guard` |
+| FX risk | Reflector fiat feed for the real EUR/USD rate, cross-checked against Chainlink (EUR) and RedStone (XLM, USDC) whenever their price is fresh, staleness, depeg and slippage guards | `paidmark-fx-guard` |
 
 ### How it compares
 
@@ -89,7 +89,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 `pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
 
-Tests: `pnpm test` (576 TypeScript), `cargo test --workspace` (164 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (577 TypeScript), `cargo test --workspace` (164 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 

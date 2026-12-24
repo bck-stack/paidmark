@@ -28,7 +28,7 @@ export const COPY = {
     heroSubtitle:
       "Send one link. Your client pays with Face ID, without a wallet and without fees: one euro is one EURC, or USDC at today's rate. The money waits in escrow until the client approves your work, then reaches you in seconds.",
     heroPoints: [
-      ["An address made for one client and one invoice.", "It can be paid from any wallet, with no memo to forget. Whoever sends too much gets the rest back."],
+      ["An address made for one client and one invoice.", "It can be paid from any wallet, with no memo to forget. Anything over the amount goes back to the paying account named on the invoice."],
       ["Fair to both sides.", "The client sees the work before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
     ],
     tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },

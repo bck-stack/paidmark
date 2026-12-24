@@ -108,6 +108,7 @@ async function main(): Promise<void> {
     recoveryHtml: process.env.PAIDMARK_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "paidmark-refund-exit.html"),
     telegram: telegramOptions,
     reporter,
+    logRequests: true,
     stateCache,
     webhooks: webhooks.hub,
     delivery,

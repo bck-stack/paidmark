@@ -1,10 +1,12 @@
+import { createHmac, randomBytes } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
 /**
  * Optional error reporting to Sentry (`SENTRY_DSN`), off when the variable is not set.
  *
  * Reported: crashes, every `console.warn` and `console.error` line, every API answer of 400 and
- * above, and the errors the browser sends to `POST /api/client-errors`. Request bodies, headers, IP
+ * above, and the errors the browser sends to `POST /api/client-errors`. A failed answer
+ * also names the client, the country and a daily visitor code. Request bodies, other headers, IP
  * addresses and query strings are never sent, and secrets are masked before an event leaves the
  * process. The same problem is sent at most once per 10 minutes; the next event carries the count.
  */
@@ -151,6 +153,34 @@ export function routeName(req: Request): string {
   return `${req.method} ${route.replace(/\/(?:\d+|[A-Z0-9]{40,}|[0-9a-f-]{32,})(?=\/|$)/g, "/:id").slice(0, 160)}`;
 }
 
+const VISITOR_KEY = randomBytes(16);
+
+/** Who sent a request: client, country, the site it came from, and a visitor code that changes every day and at every restart. */
+export function requestOrigin(req: Request, now = Date.now()): { visitor: string; client: string; country?: string; from?: string } {
+  const header = (name: string, max: number) => String(req.headers[name] ?? "").slice(0, max);
+  const visitor = createHmac("sha256", VISITOR_KEY).update(`${new Date(now).toISOString().slice(0, 10)}|${req.ip ?? ""}`).digest("hex").slice(0, 10);
+  const country = header("cf-ipcountry", 2);
+  const from = /^https?:\/\/[^/?#]+/.exec(header("origin", 200) || header("referer", 200))?.[0];
+  return { visitor, client: header("user-agent", 180) || "none", ...(country ? { country } : {}), ...(from ? { from } : {}) };
+}
+
+/**
+ * Prints one JSON line for every page view and API call: time, method, path, status, duration and
+ * `requestOrigin`. Never the IP address, the query string or a body. Assets and healthy health checks are left out.
+ */
+export function logRequests(print: (line: string) => void = (line) => void process.stdout.write(`${line}\n`)): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const started = Date.now();
+    const path = req.originalUrl.split("?")[0]!.slice(0, 200);
+    const origin = requestOrigin(req, started);
+    res.on("finish", () => {
+      if (path.startsWith("/assets/") || (path === "/api/health" && res.statusCode < 400)) return;
+      print(JSON.stringify({ log: "request", at: new Date(started).toISOString(), method: req.method, path, status: res.statusCode, ms: Date.now() - started, ...origin }));
+    });
+    next();
+  };
+}
+
 /** Reports every answer of 400 and above. A 402 is a price quote, so it counts only when a payment was attached. */
 export function reportFailedResponses(reporter: ErrorReporter): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -171,7 +201,7 @@ export function reportFailedResponses(reporter: ErrorReporter): RequestHandler {
         message: `HTTP ${status}${reason}`,
         error: res.locals.error,
         where: routeName(req),
-        tags: { source: "response", status: String(status), ...(body?.code ? { code: String(body.code) } : {}) },
+        tags: { source: "response", status: String(status), ...requestOrigin(req), ...(body?.code ? { code: String(body.code) } : {}) },
       });
     });
     next();

@@ -7,7 +7,7 @@ import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
 import type { DemoStudio } from "./demo-studio.js";
 import { TELEGRAM_BOT_HANDLE, type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
-import { type ErrorReporter, clientErrors, reportFailedResponses } from "./monitoring.js";
+import { type ErrorReporter, clientErrors, logRequests, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
 import { HttpError, type ApiService, type FundFromBoxResult, type RequoteResult, type StateInfo } from "./types.js";
 import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WebhookHub, type EmitInput } from "./webhooks.js";
@@ -245,6 +245,8 @@ export const depositFundedEvent = (r: FundFromBoxResult): EmitInput => ({
 export interface AppOptions {
   /** Error reporting; the live server passes one when `SENTRY_DSN` is set. */
   reporter?: ErrorReporter;
+  /** Prints one line per request (`logRequests`). */
+  logRequests?: boolean;
   webDist?: string;
   /** Path of `recovery/paidmark-refund-exit.html`, served at `GET /recovery`. */
   recoveryHtml?: string;
@@ -280,6 +282,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
+  if (opts.logRequests) app.use(logRequests());
   if (opts.reporter) app.use(reportFailedResponses(opts.reporter));
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");

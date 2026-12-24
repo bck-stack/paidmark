@@ -19,7 +19,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Rust tests | `cargo test --workspace` | 164 passed |
 | Wasm | `stellar contract build` | 5 files in `target/wasm32v1-none/release/`, hashes match `deployments/testnet.json` byte-for-byte |
 | TS typecheck | `pnpm typecheck` | 0 errors |
-| TS tests | `pnpm test` | 576 passed (sdk 165, cli 11, api 294, web 106; web runs in jsdom, no browser); 740 in total with the Rust tests |
+| TS tests | `pnpm test` | 577 passed (sdk 165, cli 11, api 295, web 106; web runs in jsdom, no browser); 741 in total with the Rust tests |
 | Build | `pnpm build` | SDK, CLI, API, web `dist/`, then `recovery/paidmark-refund-exit.html` |
 | E2E | `pnpm test:e2e` | 27/27 pass (built API on an ephemeral port vs live Testnet, read-only, 0 XLM) |
 | Run | `pnpm start` | API and web on `http://127.0.0.1:8788`, offline refund exit at `/recovery` |

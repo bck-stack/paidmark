@@ -278,6 +278,9 @@ export function ClientCheckout({
   };
   const onOpenAccount = !wallet && !inv.payer ? () => void openAccount() : undefined;
 
+  const studioServer = (
+    <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} fileHashes={detail.milestoneReview?.map((r) => r.file_hash)} />
+  );
   const rateAndAddress = (
     <>
       <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -299,9 +302,11 @@ export function ClientCheckout({
           )}
           {!oneToOne && <div className="mt-2 flex flex-wrap gap-1.5">
             <Badge tone={withinGuard ? "forest" : "brick"}>
-              Slippage guard {inv.max_slippage_bps} bps{drift !== null ? `, drift ${drift} bps` : ""}
+              {mode === "plain"
+                ? `Paid only while the rate stays within ${pct(inv.max_slippage_bps)}`
+                : `Slippage guard ${inv.max_slippage_bps} bps${drift !== null ? `, drift ${drift} bps` : ""}`}
             </Badge>
-            <Badge tone="muted">Staleness and depeg guarded</Badge>
+            {mode !== "plain" && <Badge tone="muted">Staleness and depeg guarded</Badge>}
           </div>}
           {!withinGuard && (
             <p className="mt-2 text-[12px] text-brick">Live FX moved beyond this invoice's guard; the contract would reject funding right now.</p>
@@ -626,7 +631,7 @@ export function ClientCheckout({
           <ErrorNote error={error} />
         </section>
 
-        <StudioServer invoiceId={Number(inv.id)} milestones={inv.milestones} refreshKey={`${inv.status}:${inv.released_amount}`} fileHashes={detail.milestoneReview?.map((r) => r.file_hash)} />
+        {mode !== "plain" && studioServer}
 
         <section className="grid gap-5 border-b border-line px-6 py-5 sm:grid-cols-2">
           <div className="min-w-0">
@@ -669,11 +674,19 @@ export function ClientCheckout({
               ))}
             </ul>
             <p className="mt-2 text-[11px] text-ink-faint">
-              Split atomically by the escrow contract; the last recipient absorbs rounding, so no stroop of the locked escrow is stranded (funded = released + held + refunded).
+              {mode === "plain"
+                ? "The contract pays everyone at the same moment, and nobody can change the shares."
+                : "Split atomically by the escrow contract; the last recipient absorbs rounding, so no stroop of the locked escrow is stranded (funded = released + held + refunded)."}
             </p>
           </div>}
         </section>
 
+        {mode === "plain" && (
+          <details className="border-b border-line" data-testid="checkout-studio">
+            <summary className="cursor-pointer px-6 py-4 text-[13px] font-semibold">For studios: what your own server hears, even after an outage</summary>
+            {studioServer}
+          </details>
+        )}
         {isDraft || mode !== "plain" ? rateAndAddress : (
           <details className="border-b border-line" data-testid="checkout-more">
             <summary className="cursor-pointer px-6 py-4 text-[13px] font-semibold">Exchange rate and address on chain</summary>
