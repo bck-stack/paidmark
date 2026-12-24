@@ -20,7 +20,7 @@
                                                                                    RedStone adapter (XLM, USDC cross-check)
 ```
 
-- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 34, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 37, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
@@ -109,7 +109,7 @@ Requote: `requote_invoice(invoice_id)` needs the creator's auth and a `Draft` be
 
 ## FX guard: Reflector, Chainlink and RedStone
 
-Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed. Each price has a second source: the Chainlink EURC/USD feed for `EUR`, RedStone for `XLM` and `USDC`. When both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale second price skips the comparison, so an outage of a second source does not stop payments.
+Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed. Each price has a second source: the Chainlink EURC/USD feed for `EUR`, RedStone for `XLM` and `USDC`. When both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale second price skips the comparison, so an outage of a second source does not stop small payments; without it the guard refuses invoices above 1,000 USD with `SecondPriceMissing` (#37).
 
 `EURC` is accepted for EUR invoices only and has no price at all: the quote is the face value, one to one, and neither the slippage guard nor an oracle outage touches it. This assumes that the client and the studio both take one EURC for one euro, which is what they agree to when the invoice names EURC.
 
@@ -125,6 +125,7 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 ## USDC rails outside the escrow
 
 - **Anchor.** `apps/api/src/anchor.ts` reads the SDF Test Anchor's `stellar.toml`, requests a SEP-45 challenge for the `C...` account, returns its auth payload as a WebAuthn challenge and exchanges the signed entry for the anchor's token; the anchor verifies it by running the account's `__check_auth`. The token opens SEP-24 interactive deposit and withdrawal sessions.
+- **Paying from a bank.** `apps/api/src/autopay.ts` keeps an authorization that the client signed before the money was there: one SAC transfer of the amount due from the passkey account to the deposit box of this invoice and payer, valid for about a day. While the order is open, the API reads the account's balance. When it covers the amount, the API submits the transfer and calls `fund_from_box`. An order that is already in the box, paid another way, too old or refused by a contract is closed with its reason. The API could at worst not send it; it cannot change amount, target or invoice, because the box can pay nothing but that invoice or that payer.
 - **CCTP V2.** `packages/sdk/src/cctp.ts` builds the burn parameters for domain 27: `mintRecipient` and `destinationCaller` are the `CctpForwarder`, and the hook data names the buyer's `C...` account. `POST /api/cctp/receive` decodes the message, refuses any other route, simulates `mint_and_forward` and relays it fee-bumped. The forwarder does not take `W...` addresses, so the USDC lands in the passkey account and `deposit_for_invoice` pays the invoice.
 
 ## Milestones and splits
@@ -132,6 +133,7 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 - `release_milestone(id, index)` requires `payer.require_auth()`.
 - Payout is `funded * bps / 10_000` floored, except when this is the last unreleased milestone, which takes `funded - released` exactly (release order does not matter).
 - Each split share is `payout * bps / 10_000` floored, except the last recipient, which takes `payout - distributed`.
+- Recipients are paid one by one with `try_transfer`. A share that cannot be delivered (no USDC trustline, or frozen by the issuer) is recorded under `HeldShare(recipient, token)`, stays part of `tracked` and is announced by a `ShareHeld` event. `claim_held_share(recipient, token)` pays it later. Anyone may call it, and it can pay nobody else. An XLM share never waits for a closed account, because the transfer opens it again (CAP-73).
 - The result is stored as a `MilestoneReceipt` (payouts, USD value, locked rate, ledger, time).
 
 ## Contractor review window
@@ -157,7 +159,7 @@ any unreleased --release_milestone (payer)--> Released
 
 1. `sum(milestone bps) == 10_000` and `sum(split bps) == 10_000`, 1 to 5 entries each, every entry `> 0`, no duplicate recipients.
 2. For every invoice: `released_amount + refunded_amount <= funded_amount`, and after completion `released_amount == funded_amount`.
-3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token.
+3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token, plus the shares that wait for a recipient (`HeldTotal(token)`).
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
 5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or disputed less than 14 days ago.
 6. A deposit box pays only its own invoice or its own payer. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
@@ -169,6 +171,8 @@ any unreleased --release_milestone (payer)--> Released
 `create_invoice` authenticates `creator` and `cancel_invoice` authenticates `invoice.creator`. A studio with a passkey account issues invoices as their creator: `POST /api/invoices/prepare-create` (`creatorAccount`) simulates the call and returns the auth payload, the browser signs it with WebAuthn, and `POST /api/invoices/submit-create` submits it fee-bumped; `prepare-cancel` / `submit-cancel` cancel and `prepare-requote` / `submit-requote` refresh the quote the same way. Pending prepares are bound to their action and invoice.
 
 For quick-demo invoices made through `POST /api/invoices/create` the creator is the API's relayer channel. `POST /api/invoices/create` therefore returns a per-invoice `cancelCode = HMAC-SHA256(channel seed, "paidmark-invoice-cancel-v1|" || invoice id)` (32 hex characters, `apps/api/src/guardian.ts`), and `POST /api/invoices/:id/cancel` (and `/refund` with `execute: true`) (like `/requote`) relays the creator call only with that code, otherwise 403 `InvalidCancelCode`. No state is stored server side; the web app keeps codes in `localStorage` under `paidmark.cancelCodes` and shows the cancel button only for invoices it has a code for.
+
+**Whose invoice is it?** An account number says little to a client. A seller can name a website, and its payment links then carry `&from=studio.example`. `apps/api/src/seller.ts` reads `https://studio.example/.well-known/stellar.toml` and looks for the invoice's `creator` in `ACCOUNTS` (SEP-1). For a classic account without a named site the `home_domain` on the ledger counts. A site that answers and does not list the account gives `mismatch`, and the checkout then shows a warning in place of the ways to pay. A site that is down gives `unreachable`, which is said but does not block.
 
 ## Storage and TTL
 

@@ -10,7 +10,7 @@
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/75beb90897a4e18ffefccdfc63409dede2d371302dbdff1ef113e8045a59d886) and [approves](https://stellar.expert/explorer/testnet/tx/f2e920f550a2cd79df97929920920b05ce02ab6927bca1235dfb4ab9685f4448).</em></p>
 
-**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1009) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
+**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1011) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try it in one minute
 
@@ -21,8 +21,9 @@ No wallet, no sign-up, no install. Everything uses test money.
 3. The studio hears about the payment and delivers: you see a watermarked preview, and the file's SHA-256 is on the ledger. Press **Approve & Release** and the first milestone goes to the contractor, the tax account and the studio in one transaction.
 4. The next milestone arrives. This time press **Something is wrong**. The money stays locked, and when the arbiter agrees with you, everything that is left comes back in one transaction.
 5. Pay it wrong on purpose. Open another invoice, choose **Any Stellar Wallet** and press **Let it pay 0.50 too much**. The transfer has no memo and the wrong amount. The invoice is paid anyway and the 0.50 comes back.
-6. Now be the seller: **Bill a client of your own** makes an invoice, a QR code and a link. Under **Who decides a dispute** you can name an account that you and your client both trust; then nobody else can decide, this server included.
-7. Take **the studio's server** offline and approve a milestone. The money still goes out, the server hears about it when it is back, and only then does it hand over the file.
+6. Now be the seller: **Bill a client of your own** makes an invoice, a QR code and a link. Name your website, and your client sees whether it vouches for the invoice. Under **Who decides a dispute** you can name an account that you and your client both trust; then nobody else can decide, this server included.
+7. Only money in the bank? Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. Fill in the Test Anchor's form, which plays the bank, and watch the invoice pay itself.
+8. Take **the studio's server** offline and approve a milestone. The money still goes out, the server hears about it when it is back, and only then does it hand over the file.
 
 ## The problem
 
@@ -42,16 +43,20 @@ Freelancers, agencies and remote payroll teams want 5-second stablecoin settleme
 
 ### How it compares
 
-| | Paidmark | [Trustless Work](https://docs.trustlesswork.com/) (Stellar escrow API) | Bank wire or card invoice |
-| --- | --- | --- | --- |
-| Price | billed in EUR or USD, settled in USDC or XLM at an on-chain oracle rate, or euros in EURC one to one | escrow amount set in a Stellar asset such as USDC | billed in fiat, FX spread set by the bank or processor |
-| Client signs with | a passkey (FaceID, TouchID, Windows Hello); the fee is sponsored | a Stellar wallet that signs the API's unsigned transaction | bank app or card |
-| Deposit address | one address per invoice and payer that takes a plain transfer from any wallet, plus one `W...` address per invoice for passkey payments | the escrow contract's address | IBAN plus a reference text |
-| Release | each milestone splits to up to 5 recipients in one call | single release or multi release, each payout to its own receiver | no escrow |
-| Work is not right | the client disputes within 7 days of delivery; if the arbiter agrees, all unreleased money returns at once. The arbiter is Paidmark or an account both sides chose | dispute resolver role decides | chargeback or court |
-| Client goes silent | contractor claims after a 7-day review window; unreleased funds refund after expiry | release signer and dispute resolver roles decide | collections |
+| | Paidmark | [Trustless Work](https://docs.trustlesswork.com/) (escrow API on Stellar) | [SEPA Instant](https://www.ecb.europa.eu/paym/integration/retail/instant_payments/html/index.en.html) | [Wise](https://wise.com/) |
+| --- | --- | --- | --- | --- |
+| The client needs | a phone with Face ID, or any wallet, or a bank account through an exchange | a Stellar wallet that signs the API's transaction | a euro bank account | a Wise or bank account |
+| Money waits until the work is approved | yes, in a contract | yes, in a contract | no | no |
+| The invoice is in | euros or dollars, paid in EURC one to one, or in USDC or XLM at a rate the contract checks | the escrow is set in a Stellar asset such as USDC | euros | many currencies |
+| Work is not right | the client disputes within 7 days of delivery and gets everything back that is left, if the arbiter agrees. Both sides can name that arbiter | the dispute resolver role decides | outside the payment | outside the payment |
+| Client goes silent | the contractor claims after 7 days | release signer and dispute resolver roles decide | nothing to claim | nothing to claim |
+| A payment without a reference | finds its invoice, because each invoice and payer have an address of their own | goes to the escrow's address | matched by the reference text | matched by the reference text |
+| Speed | about 5 seconds | about 5 seconds | about 10 seconds | seconds to 2 days |
+| Fee | 0% on Testnet, network fee sponsored | see their pricing | often free | 0.57% for 2,500 USD to EUR (24 December 2026) |
 
-The Trustless Work column follows its public docs as read on 23 December 2026.
+The Trustless Work column follows its public docs as read on 23 December 2026. If you and your client both have euro accounts and trust each other, SEPA Instant is the better choice, and the calculator in tab 3 says so. Paidmark is for the case where you do not know each other yet.
+
+**What is not new here.** Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. **What I have not found elsewhere** is the combination that lets a client pay an invoice in the wrong way and still be right: an address per invoice and payer that takes a plain transfer, returns what is too much or too late without anybody's permission, and can be paid by a signature the client gives before the bank transfer has arrived.
 
 ## Where the money is protected
 
@@ -60,7 +65,10 @@ The Trustless Work column follows its public docs as read on 23 December 2026.
 - **For both.** The invoice says euros. What that costs in USDC or XLM is worked out at the moment of payment, from Reflector compared with Chainlink and RedStone, and a payment outside the agreed drift is refused. In EURC there is no exchange rate at all: a 2 euro invoice costs exactly 2 EURC.
 - **Sent from any wallet.** A plain transfer without a memo still finds its invoice, because the address is derived from the invoice and the payer. Too much, and the rest goes back by itself. Too little, or too late, and it goes back in full.
 - **Your own arbiter.** The invoice can name who decides a dispute. That account signs the decision with its own passkey, and Paidmark's server is refused.
-- **Only euros in the bank?** For a USDC invoice the checkout opens a deposit at the SDF Test Anchor, signed in with the client's passkey account, and pays the invoice when the USDC arrives.
+- **Money in the bank?** For a USDC invoice the client signs the payment first and makes the bank transfer after that. The signature covers one amount to this invoice's address and nothing else. When the money arrives, the invoice is paid without the client coming back ([Proof 26](docs/TECHNICAL.md#proof-transactions), through the SDF Test Anchor).
+- **One recipient who cannot be paid does not stop the others.** If a contractor has no USDC trustline when the client approves, the other shares still go out. The contract keeps the missing share, and only that recipient can receive it later ([Proof 25](docs/TECHNICAL.md#proof-transactions)).
+- **Is this really the studio?** A seller can name its website. The checkout reads the accounts that site lists in its `stellar.toml` and says whether the invoice comes from one of them. If the site does not list it, the pay buttons stay closed.
+- **No second opinion, no large amount.** Without a fresh second price the contract refuses invoices above 1,000 USD, and the checkout says that only one source was available.
 - **Your server can be down.** Give an invoice your `https` address and every step of it arrives there as a signed message. The queue is Stellar itself: after an outage on either side the missed events are read again from the contract and delivered in order.
 - **The books can be checked.** `pnpm paidmark audit` recomputes every invoice from its receipts and compares the sum with the money the contract holds. **Check the books** in tab 4 does the same.
 
@@ -75,7 +83,7 @@ Both are short files without dependencies, and the test suite runs them against 
 
 **What is live and what is a demo convenience.** Every contract call, FX quote, passkey check and settlement described here runs live on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`; nothing is deployed on Mainnet. One part is a convenience for visitors: the one-click showcase demo payer signs with a server-held Testnet software P-256 key, so anyone without a biometric device can try gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey (FaceID, TouchID, Windows Hello, or a non-extractable WebCrypto key) that you control.
 
-Main contracts on Stellar Testnet: escrow [`CDXSPG...QO3X`](https://stellar.expert/explorer/testnet/contract/CDXSPGHPHQVS3TPI5XPQQUK5EWQD4WD3PQJUIRZRRINZMFNMIA3PQO3X), passkey account factory [`CDQ35L...5OUQ`](https://stellar.expert/explorer/testnet/contract/CDQ35L6IH3TAN423BMGOTDKR7LN35YYX2SUIU346NLWGEYHPBEZ65OUQ), exchange-rate guard [`CAJAT2...PMSK`](https://stellar.expert/explorer/testnet/contract/CAJAT2DMZNCIA5PTYNRANA2SGDSEDR4ZJU4IYEKXOB4KXI64XS2WPMSK). Selected transactions: [USDC invoice paid with a passkey](https://stellar.expert/explorer/testnet/tx/6941435c69c304fce15fef5e8648c69fbd076d66c6c72c311ef71b770dd57e72), [milestone released and split](https://stellar.expert/explorer/testnet/tx/b5a4a8d2034e2beda1fd7d7987dc051aa4a92a180b2c5a8dc40b7c399884a779), [lost passkey replaced](https://stellar.expert/explorer/testnet/tx/e9ef8402717708c535aaa9ef8e9b423de08c0a7d48eb66fbf9337389c07b8091), [plain transfer locked into its invoice](https://stellar.expert/explorer/testnet/tx/8288a833750028127715aec795a24e04f1353f525f917ac7c55baa652ada7abc), [late transfer returned](https://stellar.expert/explorer/testnet/tx/121ce1011b4f4c09ff9ecbff2b142d66c7db04a1b51446b89425b566f48e0914), [dispute decided for the client, everything returned](https://stellar.expert/explorer/testnet/tx/37f38d3ceb7350e2ae646f06bb79091a367ad95da6ec048ca8e850a00b13b3c4). All contracts and the 24 proofs: [evidence](docs/TECHNICAL.md#live-testnet-deployment).
+Main contracts on Stellar Testnet: escrow [`CD2FGK...ZZHY`](https://stellar.expert/explorer/testnet/contract/CD2FGK2IVDOR677BXUFLMSQDHPIU6V67ZSUJNNUFAZ2RXV2LMNXOZZHY), passkey account factory [`CD4J27...MSJR`](https://stellar.expert/explorer/testnet/contract/CD4J27LH5TLAAFNQ6NMGTNU5QO6CZD44SLAQNHKNSONSUXZE4EKUMSJR), exchange-rate guard [`CAO5AI...HDEP`](https://stellar.expert/explorer/testnet/contract/CAO5AI3JKDW53KXDR775MRUMBZT77FZEYP3NMMOST6ITVVBNKCBSHDEP). Selected transactions: [USDC invoice paid with a passkey](https://stellar.expert/explorer/testnet/tx/5d184123f06a74f962afcdea5146c721a98c554381d9d64a62f2a752c7cb07a4), [milestone released and split](https://stellar.expert/explorer/testnet/tx/277049394097693e9c6bbb64206a891ad61c965980a8fe029ec18fb28e335ae8), [lost passkey replaced](https://stellar.expert/explorer/testnet/tx/63d2a5dd1e4e8bbcee0894ceea09fa9b85300f7790c471ab5f2a16caab6eb828), [plain transfer locked into its invoice](https://stellar.expert/explorer/testnet/tx/f86bfd1fabd111dd6f6416d3329c48fb9954f3ed5682dc4a2bbc6dde8c35c64c), [late transfer returned](https://stellar.expert/explorer/testnet/tx/6a32afc1dd25f28e0891f69271ff1b9325a9651e72ee325c76640f6b5c719cec), [dispute decided for the client, everything returned](https://stellar.expert/explorer/testnet/tx/e5e2269f65de9e027835733a1af284ad179083e60ca1162c2d9f700c5dc6003f). All contracts and the 24 proofs: [evidence](docs/TECHNICAL.md#live-testnet-deployment).
 
 ## How to run
 
@@ -89,7 +97,9 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 
 `pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
 
-Tests: `pnpm test` (578 TypeScript), `cargo test --workspace` (164 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+**Check the claims yourself:** `pnpm paidmark proofs` reads all 48 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
+
+Tests: `pnpm test` (611 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ## Scope and limits
 

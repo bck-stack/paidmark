@@ -141,3 +141,11 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 **Who watches the arbiter?** After those two rules one party could still decide everything: the arbiter key on my server. Now an invoice can name an account that both sides trust, and the contract asks that account and nobody else (finding 46). The unit tests were green, but the first real run was not: the server prepared the arbiter's decision and then refused the signed answer, because the submit route did not know the new action (finding 47).
 
 **A euro token without a price.** For EURC I first looked for a rate, found no usable market on Testnet, and wrote that EURC had to wait. The question was wrong. A euro invoice paid in a euro token needs no rate, so the guard returns the face value and reads no oracle for it (finding 43). It also makes the difference visible: in USDC the invoice is exposed to EUR/USD until it is paid, in EURC it is not.
+
+## 15. Money that arrives later, and money that cannot arrive
+
+**Paying before you have it.** A client with euros in a bank first needs USDC, and that took two visits: buy it, come back, pay. The passkey signature does not care about the balance, so the client now signs first. The authorization names one amount and the invoice's own deposit address, and waits on the server until the exchange has sent the money. The first complete run also showed what the anchor keeps for itself: 2.42 paid in, 2.18 arrived. The checkout therefore asks for enough to cover the fee before the client sends anything.
+
+**The recipient who could not be paid.** The contract paid all recipients in one step, and a unit test with one blocked recipient turned red as it should: nobody got anything. Now each share stands alone and an undeliverable one waits. For the proof on Testnet I closed the contractor's account, expected a held share, and found none. Since CAP-73 a transfer of XLM to an account that does not exist creates it, so the money had arrived. The case is real only for tokens with a trustline, and Proof #25 shows it with USDC.
+
+**One failed request at the start.** While recording these proofs the network dropped for a moment and the API did not come up at all: the very first account lookup had no second try, unlike every call to the RPC node. The same lookup also read a 503 as "no such account" (finding 53).
