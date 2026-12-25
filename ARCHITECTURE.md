@@ -32,7 +32,7 @@
 ```text
  Telegram client                      apps/api (src/telegram.ts)               apps/web (Mini App)
  ---------------                      --------------------------               -------------------
- /quote, /invoice, ...  --update-->   parse, run read-only handler
+ /quote, /invoice, ...  --update-->   parse, run fixed handler
  callback button        --update-->   answerCallbackQuery, same handler
                         <--card----   sendMessage: HTML + inline_keyboard
  web_app button  ---------------------- opens <origin>/?invoice=<id>&tg=1 -->  telegramWebApp.ts: ready, expand,
@@ -40,7 +40,7 @@
                                                                                passkey checkout as on the web
 ```
 
-- The bot only reads (`quote`, `getInvoice`, `stats`, `state`). Callback data (`cb:quote:<amt>:<cur>:<pay>`, `cb:invoice:<id>`, `cb:stats`, `cb:proofs`, `cb:help`) is matched against fixed patterns and mapped to the same commands; nothing else runs.
+- The bot reads (`quote`, `getInvoice`, `stats`, `state`) and signs nothing. `/watch <id>` and `/stop` keep the chats that follow an invoice, which hear about it from the same ledger events as the webhooks. Callback data (`cb:quote:<amt>:<cur>:<pay>`, `cb:invoice:<id>`, `cb:stats`, `cb:proofs`, `cb:help`) is matched against fixed patterns and mapped to the same commands; nothing else runs.
 - Cards are built from escaped strings (`escapeHtml`) and returned as `ButtonSpec` rows (Mini App path or callback). `inlineKeyboard` binds them to the public origin (`PAIDMARK_PUBLIC_ORIGIN`, else the request origin) and drops `web_app` buttons when that origin is not `https://`, as Telegram requires.
 - The Mini App bridge is local code: it posts `web_app_ready`, `web_app_expand`, `web_app_set_header_color` and `web_app_set_background_color` through `TelegramWebviewProxy.postEvent` (mobile and desktop) or `window.parent.postMessage` to `https://web.telegram.org`. `?tab=passkey|invoice|escrow|audit` selects the first tab.
 - Framing: SPA responses send `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` without `X-Frame-Options`; `/api/*` and `/recovery` keep `X-Frame-Options: DENY` and `frame-ancestors 'none'`.

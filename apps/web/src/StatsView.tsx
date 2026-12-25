@@ -86,7 +86,7 @@ export function StatsView() {
   const s = info.snapshot;
   const runs = [...info.heartbeat.runs].reverse();
   const metrics: { label: string; value: string; note: string; testId: string }[] = [
-    { label: mode === "plain" ? "FaceID wallets created" : "Passkey accounts deployed", value: String(s.passkeyAccounts), note: "paidmark-account-factory.total_accounts", testId: "stat-passkeys" },
+    { label: mode === "plain" ? "Face ID accounts opened" : "Passkey accounts deployed", value: String(s.passkeyAccounts), note: "paidmark-account-factory.total_accounts", testId: "stat-passkeys" },
     { label: "Invoices", value: String(s.invoices.total), note: `${s.invoices.funded} funded, ${s.invoices.completed} completed`, testId: "stat-invoices" },
     { label: mode === "plain" ? "Total paid in" : "Total USD settled", value: usd2(s.totalSettledUsdE7), note: "USD locked at funding (get_stats)", testId: "stat-usd" },
     { label: "Milestones released", value: String(s.invoices.milestonesReleased), note: `${s.invoices.directReconciliations} memo-less direct reconciliations`, testId: "stat-milestones" },

@@ -73,6 +73,20 @@ const skipLifecycle = args.includes("--skip-lifecycle");
 const DEMO_PAYER_MIN = 500n * 10_000_000n;
 const DEMO_PAYER_TARGET = 600n * 10_000_000n;
 
+/** All scripts of the page: the first one and the ones it loads when a visitor opens a tab or another page. */
+async function pageScripts(origin, html) {
+  const entry = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+  if (!entry) throw new Error("no JS bundle referenced");
+  const read = async (path) => {
+    const res = await fetch(origin + path);
+    if (!res.ok || !/javascript/.test(res.headers.get("content-type") ?? "")) throw new Error(`${path} is not served as a script`);
+    return res.text();
+  };
+  const first = await read(entry);
+  const later = [...new Set([...first.matchAll(/["'`](?:\.\/|assets\/)([\w.-]+\.js)["'`]/g)].map((m) => `/assets/${m[1]}`))].filter((p) => p !== entry);
+  return { entry, count: later.length + 1, js: [first, ...(await Promise.all(later.map(read)))].join("\n") };
+}
+
 /** KEY=VALUE pairs from .env (real env vars win); values never printed. */
 function localEnv() {
   const out = {};
@@ -286,9 +300,7 @@ async function main() {
     const res = await fetch(`${base}/?invoice=${open.invoiceId}`);
     const html = await res.text();
     assert(res.ok && html.includes('<div id="root">'), "checkout route did not serve index.html");
-    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
-    assert(asset, "no JS bundle referenced");
-    const js = await (await fetch(base + asset)).text();
+    const { js } = await pageScripts(base, html);
     for (const needle of [
       "checkout-view",
       "No memo required (CAP-84)",
@@ -412,8 +424,7 @@ async function main() {
     const html = await (await fetch(`${base}/?view=stats`)).text();
     const receiptHtml = await (await fetch(`${base}/?receipt=${state.deployment.invoices[0].invoiceId}`)).text();
     assert(html.includes('<div id="root">') && receiptHtml.includes('<div id="root">'), "SPA not served");
-    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
-    const js = await (await fetch(base + asset)).text();
+    const { js } = await pageScripts(base, html);
     for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Your client pays.", "The file opens."]) {
       assert(js.includes(needle), `bundle is missing "${needle}"`);
     }
@@ -771,11 +782,8 @@ async function main() {
     const html = await res.text();
     assert(res.ok && html.includes('<div id="root">'), "index.html not served");
     assert(res.headers.get("content-security-policy")?.includes("default-src 'self'"), "missing CSP");
-    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
-    assert(asset, "no JS bundle referenced");
-    const js = await fetch(base + asset);
-    assert(js.ok, "bundle not served");
-    return asset;
+    const { entry, count } = await pageScripts(base, html);
+    return `${entry} and ${count - 1} more`;
   });
 
   console.log(`\n${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ""}`);

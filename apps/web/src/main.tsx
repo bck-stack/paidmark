@@ -7,6 +7,7 @@ import "./index.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { PageGuard } from "./components/PageGuard";
 import { ModeProvider } from "./mode";
 import { installErrorReporting } from "./monitoring";
 
@@ -15,7 +16,9 @@ installErrorReporting();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ModeProvider>
-      <App />
+      <PageGuard>
+        <App />
+      </PageGuard>
     </ModeProvider>
   </StrictMode>,
 );

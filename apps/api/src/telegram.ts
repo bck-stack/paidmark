@@ -420,6 +420,14 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
   );
 }
 
+/** The first statement of a proof's title, so that all of them fit into one message. */
+export function headline(title: string, max = 96): string {
+  title = title.replace(/^paidmark-/, "");
+  if (title.length <= max) return title;
+  const cut = title.slice(0, max + 1).search(/[:;,.]? \S*$/);
+  return `${title.slice(0, cut > 0 ? cut : max)}...`;
+}
+
 async function proofsCard(service: ApiService): Promise<Omit<BotCard, "command">> {
   const st = await service.state();
   const proofs = st.deployment.proofs;
@@ -428,17 +436,17 @@ async function proofsCard(service: ApiService): Promise<Omit<BotCard, "command">
     `${proofs.length} recorded Stellar Testnet transaction${proofs.length === 1 ? "" : "s"}, now at ledger ${escapeHtml(st.ledger.sequence)}`,
     "",
   ];
-  for (const p of proofs) lines.push(`${escapeHtml(p.step)}. ${escapeHtml(p.title)} - ${link(safeHref(p.explorerUrl, p.txHash), "Explorer")}`);
+  for (const p of proofs) lines.push(`${escapeHtml(p.step)}. ${link(safeHref(p.explorerUrl, p.txHash), headline(p.title))}`);
   if (!proofs.length) lines.push("No proofs recorded in deployments/testnet.json.");
   return card(lines.join("\n"), [[webApp("Open Proof Ledger", "/?tg=1&tab=audit")]]);
 }
 
 /**
- * Clamps a reply to Telegram's 4096 character limit. HTML cards are cut at a
- * line break so no tag is split; a single oversized line is cut by length.
+ * Clamps a reply to Telegram's 4096 character limit, which does not count tags. HTML cards are cut
+ * at a line break so no tag is split; a single oversized line is cut by length.
  */
 export function clampTelegramText(text: string): string {
-  if (text.length <= TELEGRAM_MAX_TEXT) return text;
+  if (text.replace(/<[^>]+>/g, "").length <= TELEGRAM_MAX_TEXT) return text;
   const room = TELEGRAM_MAX_TEXT - 4;
   const cut = text.lastIndexOf("\n", room);
   return `${cut > 0 ? text.slice(0, cut) : text.slice(0, room)}\n...`;

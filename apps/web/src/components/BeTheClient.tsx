@@ -51,7 +51,7 @@ export function BeTheClient({
     }
   };
 
-  const keyName = plain ? "face unlock, fingerprint or Windows Hello passkey (or an instant browser key)" : "FaceID / Windows Hello / WebCrypto passkey";
+  const keyName = plain ? "face unlock, fingerprint or Windows Hello passkey (or an instant browser key)" : "Face ID / Windows Hello / WebCrypto passkey";
   const linkClass =
     "inline-flex items-center justify-center rounded-lg border border-cobalt bg-cobalt px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-blue-800";
 

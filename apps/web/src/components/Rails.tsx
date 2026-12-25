@@ -260,7 +260,7 @@ export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecor
               ? "You confirm twice with your face or fingerprint: once for this payment, once to sign in at the exchange. Then you make a bank transfer, and the invoice pays itself when the money arrives."
               : "One SAC transfer to the invoice's deposit address, signed now and valid for a day, plus SEP-45 sign-in and a SEP-24 deposit. The transfer is submitted when the USDC is there."
             : mode === "plain"
-              ? "Move test dollars in and out through Stellar's reference anchor. You sign in with the same FaceID passkey."
+              ? "Move test dollars in and out through Stellar's reference anchor. You sign in with the same Face ID passkey."
               : "SEP-45 web auth for the C... passkey account (web_auth_verify runs its __check_auth), then SEP-24 interactive USDC deposit and withdraw on testanchor.stellar.org."
         }
         right={<Badge tone={info ? "forest" : "muted"}>{info ? "testanchor.stellar.org" : "Connecting"}</Badge>}
@@ -497,7 +497,7 @@ export function CctpPanel({ account, dueStroops, onArrived, onOpenAccount }: { a
         title={mode === "plain" ? "Pay with USDC from another chain" : "Pay from Ethereum / Base / Arbitrum USDC (Circle CCTP -> Passkey Account)"}
         subtitle={
           mode === "plain"
-            ? "Have USDC on another chain? Circle moves it to your Paidmark account on Stellar; then one FaceID tap pays the invoice."
+            ? "Have USDC on another chain? Circle moves it to your Paidmark account on Stellar; then one Face ID tap pays the invoice."
             : "CCTP V2 depositForBurnWithHook to domain 27: mintRecipient and destinationCaller are the CctpForwarder, hookData names your C... passkey account as forwardRecipient."
         }
         right={<Badge tone={cfg?.live.reachable ? "forest" : "muted"}>{cfg ? (cfg.live.reachable ? "Domain 27 live" : "Checking") : "Connecting"}</Badge>}

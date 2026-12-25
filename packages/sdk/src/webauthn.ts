@@ -407,7 +407,7 @@ export async function withUserVerificationFallback<T>(run: (uv: UserVerification
   }
 }
 
-/** Registers a real platform passkey (FaceID, TouchID, Windows Hello). */
+/** Registers a real platform passkey (Face ID, Touch ID, Windows Hello). */
 export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Promise<PasskeyPublicInfo> {
   const rpId = opts.rpId ?? globalThis.location.hostname;
   const userName = opts.userName ?? "paidmark-user";

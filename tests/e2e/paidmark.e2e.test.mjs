@@ -100,6 +100,20 @@ const post = (path, body) =>
 before(startApi, { timeout: 120_000 });
 after(() => child?.kill());
 
+/** All scripts of the page: the first one and the ones it loads when a visitor opens a tab or another page. */
+async function pageScripts(origin, html) {
+  const entry = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+  if (!entry) throw new Error("no JS bundle referenced");
+  const read = async (path) => {
+    const res = await fetch(origin + path);
+    if (!res.ok || !/javascript/.test(res.headers.get("content-type") ?? "")) throw new Error(`${path} is not served as a script`);
+    return res.text();
+  };
+  const first = await read(entry);
+  const later = [...new Set([...first.matchAll(/["'`](?:\.\/|assets\/)([\w.-]+\.js)["'`]/g)].map((m) => `/assets/${m[1]}`))].filter((p) => p !== entry);
+  return { entry, count: later.length + 1, js: [first, ...(await Promise.all(later.map(read)))].join("\n") };
+}
+
 describe("API on an ephemeral port", () => {
   let state;
 
@@ -151,9 +165,7 @@ describe("API on an ephemeral port", () => {
     assert.equal(res.status, 200);
     assert.ok(html.includes('<div id="root">'));
     assert.match(res.headers.get("content-security-policy") ?? "", /default-src 'self'/);
-    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
-    assert.ok(asset, "no JS bundle referenced");
-    const js = await (await fetch(base + asset)).text();
+    const { js } = await pageScripts(base, html);
     for (const needle of [
       "checkout-view",
       "Any Stellar Wallet",
@@ -498,8 +510,7 @@ describe("verified receipts, live stats and heartbeat", () => {
       assert.ok((await res.text()).includes('<div id="root">'));
     }
     const html = await (await fetch(`${base}/?receipt=${COMPLETED_INVOICE}`)).text();
-    const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
-    const js = await (await fetch(base + asset)).text();
+    const { js } = await pageScripts(base, html);
     for (const needle of [
       "Verify SHA-256 in Browser",
       "RECEIPT INTEGRITY VERIFIED",

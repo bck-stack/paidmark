@@ -189,12 +189,12 @@ export function PasskeyTab({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[14px] font-semibold" data-testid="biometric-title">
-                    {plain ? "FaceID / TouchID / Windows Hello" : "Biometric Passkey (WebAuthn ES256)"}
+                    {plain ? "Face ID / Touch ID / Windows Hello" : "Biometric Passkey (WebAuthn ES256)"}
                   </p>
                   <p className="text-[13px] text-ink-faint">
                     {plain
                       ? "Sign in with your device's built-in biometrics. Your private key never leaves your device."
-                      : "FaceID, TouchID or Windows Hello. The private key never leaves your device."}
+                      : "Face ID, Touch ID or Windows Hello. The private key never leaves your device."}
                   </p>
                 </div>
                 <Button variant="cobalt" onClick={() => create("bio")} busy={busy === "bio"} disabled={!biometric || busy !== null} testId="create-biometric">
@@ -428,7 +428,7 @@ export function PasskeyTab({
           <div className="p-5 text-[13px] text-ink-faint">
             <p>No wallet in this browser yet. Create one on the left; it becomes the payer you can approve milestone releases with.</p>
             <p className="mt-3 rounded-lg border border-cobalt/25 bg-cobalt-wash px-3 py-2 text-cobalt" data-testid="be-the-client-hint">
-              <span className="font-semibold">{BE_THE_CLIENT_TITLE}:</span> create your {plain ? "face unlock, fingerprint or Windows Hello passkey (or an instant browser key)" : "FaceID / Windows Hello / WebCrypto passkey"} on the left, then
+              <span className="font-semibold">{BE_THE_CLIENT_TITLE}:</span> create your {plain ? "face unlock, fingerprint or Windows Hello passkey (or an instant browser key)" : "Face ID / Windows Hello / WebCrypto passkey"} on the left, then
               open a 2 EUR invoice from here that only your own key pays and approves.
             </p>
           </div>

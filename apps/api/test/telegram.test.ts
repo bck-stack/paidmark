@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import {
   TelegramBot,
   callbackToCommand,
   clampTelegramText,
+  headline,
   escapeHtml,
   inlineKeyboard,
   isMiniAppOrigin,
@@ -192,9 +194,9 @@ describe("telegram HTML escaping", () => {
 
   it("escapes proof titles and replaces a non-https explorer URL with the derived link", async () => {
     const r = await reply("/proofs");
-    expect(r).toContain("14. guardian &lt;rotate_passkey&gt; &amp; CAP-71");
+    expect(r).toContain(">guardian &lt;rotate_passkey&gt; &amp; CAP-71</a>");
     expect(r).not.toContain("javascript:");
-    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"9e".repeat(32)}">Explorer</a>`);
+    expect(r).toContain(`14. <a href="https://stellar.expert/explorer/testnet/tx/${"9e".repeat(32)}">`);
   });
 
   it("only uses tags Telegram HTML supports and contains no em or en dashes", async () => {
@@ -421,9 +423,9 @@ describe("telegram commands", () => {
     const r = await reply("/proofs");
     expect(calls).toEqual([{ name: "state", args: [] }]);
     expect(r.startsWith("<b>Paidmark Proof Ledger</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
-    expect(r).toContain(`1. fx-guard.quote_settlement - <a href="https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}">Explorer</a>`);
+    expect(r).toContain(`1. <a href="https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}">fx-guard.quote_settlement</a>`);
     // Empty explorerUrl falls back to the derived link.
-    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}">Explorer</a>`);
+    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}">`);
   });
 
   it("unknown commands and plain text point to /help", async () => {
@@ -435,10 +437,24 @@ describe("telegram commands", () => {
   it("clamps replies to Telegram's 4096 character limit at a line break", () => {
     expect(clampTelegramText("x".repeat(5000))).toHaveLength(TELEGRAM_MAX_TEXT);
     expect(clampTelegramText("short")).toBe("short");
-    const lines = Array.from({ length: 400 }, (_, i) => `<b>line ${i}</b>`).join("\n");
+    // A link counts with its text only, so a card full of links is sent whole.
+    const links = Array.from({ length: 60 }, (_, i) => `<a href="https://stellar.expert/explorer/testnet/tx/${"a".repeat(64)}">proof ${i}</a>`).join("\n");
+    expect(links.length).toBeGreaterThan(TELEGRAM_MAX_TEXT);
+    expect(clampTelegramText(links)).toBe(links);
+    const lines = Array.from({ length: 800 }, (_, i) => `<b>line ${i}</b>`).join("\n");
     const clamped = clampTelegramText(lines);
     expect(clamped.length).toBeLessThanOrEqual(TELEGRAM_MAX_TEXT);
     expect(clamped.endsWith("</b>\n...")).toBe(true);
+  });
+});
+
+describe("the proof card", () => {
+  it("holds every recorded proof of this deployment", () => {
+    const recorded = JSON.parse(readFileSync(new URL("../../../deployments/testnet.json", import.meta.url), "utf8")).proofs as { title: string }[];
+    const shown = recorded.map((p, i) => `${i + 1}. ${headline(p.title)}`);
+    expect(shown.join("\n").length).toBeLessThan(TELEGRAM_MAX_TEXT - 200);
+    for (const line of shown) expect(line).not.toMatch(/ \.\.\.$/);
+    expect(headline("short title")).toBe("short title");
   });
 });
 

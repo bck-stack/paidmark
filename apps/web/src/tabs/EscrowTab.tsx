@@ -602,7 +602,7 @@ export function EscrowTab({
               {signerKind === "demo" && inv.status !== "Completed" && inv.status !== "Refunded" && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
                   {plain
-                    ? "Demo client: this invoice was paid by a Paidmark test key that lives on the server, so the server signs the approval, not your device. Reviewers without a device can try it right away; create an invoice for your own passkey in tab 2 to approve with your own device."
+                    ? "Demo client: this invoice was paid by a Paidmark test key that lives on the server, so the server signs the approval, not your device. Visitors without a device can try it right away; create an invoice for your own passkey in tab 2 to approve with your own device."
                     : inv.payer === externalAccount
                       ? "Payer is the server-held Testnet external wallet (G...); the API signs release_milestone with that test key."
                       : "Payer is the demo payer passkey account; the API signs its WebAuthn assertion with the server-held Testnet P-256 key, not your device."}

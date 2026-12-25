@@ -469,7 +469,7 @@ export function ClientCheckout({
         <div className="mb-4 rounded-xl border border-line bg-paper p-4 text-[13px] text-ink-soft" data-testid="showcase-note">
           {mode === "plain"
             ? `Invoice #${inv.id} is a showcase invoice paid by Paidmark's Testnet demo key, which lives on the server, so you can try a gas-free approval right away without a wallet. To approve with your own fingerprint or face unlock instead, use "Be the Client" below. Once every milestone is paid out, this page offers a fresh live demo invoice.`
-            : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so reviewers without a device can test gasless approval immediately. "Be the Client" below creates an invoice bound to your own browser WebAuthn passkey account, so you fund and release it with your own key. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
+            : `Invoice #${inv.id} is a showcase invoice funded and signed by the Testnet demo payer passkey (server-held software P-256 key), so visitors without a device can test gasless approval immediately. "Be the Client" below creates an invoice bound to your own browser WebAuthn passkey account, so you fund and release it with your own key. Completed or Refunded demo invoices offer "Open a fresh live demo invoice ->".`}
         </div>
       )}
       {inv.payer !== null && inv.payer === demoAccount && (

@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { API_ROUTES } from "../src/discovery.js";
 import { WebhookHub } from "../src/webhooks.js";
 import { health, listen, makeService, rawGet } from "./helpers.js";
 
@@ -119,6 +120,17 @@ describe("agent and integrator discovery", () => {
     expect(r.status).toBe(200);
     expect(r.body).not.toContain("<script>");
     expect(r.body).toContain("Origin: http://127.0.0.1:8788");
+  });
+
+  it("names every route the server answers", () => {
+    const stack = (createApp(makeService()) as unknown as { router: { stack: { route?: { path: unknown; methods: Record<string, boolean> } }[] } }).router.stack;
+    const served = stack
+      .flatMap(({ route }) => (route && typeof route.path === "string" ? Object.keys(route.methods).map((m) => `${m.toUpperCase()} ${route.path as string}`) : []))
+      // Error reports of the app's own pages, and the page itself.
+      .filter((r) => r.includes("/api/") && !r.startsWith("OPTIONS ") && !r.endsWith("/api/client-errors"));
+    const listed = new Set(API_ROUTES.map((r) => `${r.method} ${r.path.split("?")[0]}`));
+    expect(served.length).toBeGreaterThan(60);
+    expect(served.filter((r) => !listed.has(r))).toEqual([]);
   });
 
   it("trusts exactly one proxy hop for the client IP", async () => {

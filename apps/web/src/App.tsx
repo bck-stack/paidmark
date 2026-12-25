@@ -2,20 +2,12 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { parseInvoiceParam } from "@paidmark/sdk/browser";
 import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
-import { CheckView } from "./CheckView";
-import { ProofView } from "./ProofView";
-import { ReceiptView } from "./ReceiptView";
-import { RecoverView } from "./RecoverView";
-import { StatsView } from "./StatsView";
 import { WorkView } from "./WorkView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
 import { LiveCheckoutBanner } from "./components/Rails";
 import { SelfTest } from "./components/SelfTest";
 import { Telemetry } from "./components/Telemetry";
-import { EscrowTab } from "./tabs/EscrowTab";
-import { InvoiceTab } from "./tabs/InvoiceTab";
 import { PasskeyTab } from "./tabs/PasskeyTab";
-import { ProofsTab } from "./tabs/ProofsTab";
 import { useMode, withMode } from "./mode";
 import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp";
 import { loadWallet, type WalletRecord } from "./wallet";
@@ -23,7 +15,18 @@ import { loadWallet, type WalletRecord } from "./wallet";
 /** A survey of 600 self-employed people by the bank Knab. */
 const LATE_PAYMENT_SOURCE = "https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments";
 
-/** The proof code is large and only this page needs it. */
+// The first screen, the locked work and the payment page load at once; everything else when it is opened.
+const CheckView = lazy(() => import("./CheckView").then((m) => ({ default: m.CheckView })));
+const ProofView = lazy(() => import("./ProofView").then((m) => ({ default: m.ProofView })));
+const ReceiptView = lazy(() => import("./ReceiptView").then((m) => ({ default: m.ReceiptView })));
+const RecoverView = lazy(() => import("./RecoverView").then((m) => ({ default: m.RecoverView })));
+const StatsView = lazy(() => import("./StatsView").then((m) => ({ default: m.StatsView })));
+const escrowTab = () => import("./tabs/EscrowTab").then((m) => ({ default: m.EscrowTab }));
+const invoiceTab = () => import("./tabs/InvoiceTab").then((m) => ({ default: m.InvoiceTab }));
+const proofsTab = () => import("./tabs/ProofsTab").then((m) => ({ default: m.ProofsTab }));
+const EscrowTab = lazy(escrowTab);
+const InvoiceTab = lazy(invoiceTab);
+const ProofsTab = lazy(proofsTab);
 const IncomeView = lazy(() => import("./IncomeView").then((m) => ({ default: m.IncomeView })));
 
 const TABS = ["passkey", "invoice", "escrow", "proofs"] as const;
@@ -41,6 +44,14 @@ function initialTab(search: string): TabId {
 initTelegramMiniApp();
 
 export function App() {
+  return (
+    <Suspense>
+      <Page />
+    </Suspense>
+  );
+}
+
+function Page() {
   const { copy, mode } = useMode();
   const [state, setState] = useState<AppState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
@@ -70,6 +81,14 @@ export function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  // The other tabs arrive while the visitor reads, so a click opens them at once, also when a new
+  // version went live in between. One that fails here is asked for again when its tab is opened.
+  useEffect(() => {
+    if (/[?&](view|invoice|receipt)=/.test(window.location.search)) return;
+    const t = setTimeout(() => void Promise.allSettled([invoiceTab(), escrowTab(), proofsTab()]), 3_000);
+    return () => clearTimeout(t);
+  }, []);
+
   const showTab = (id: TabId) => {
     setTab(id);
     document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView({ behavior: "smooth" });
@@ -92,11 +111,7 @@ export function App() {
   if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
   if (view === "work") return <WorkView onWallet={setWallet} />;
   if (view === "income") {
-    return (
-      <Suspense>
-        <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />
-      </Suspense>
-    );
+    return <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />;
   }
   if (view === "proof") return <ProofView id={parseInvoiceParam(search, "id")} />;
   if (view === "check") return <CheckView state={state} error={stateError} />;
@@ -187,13 +202,16 @@ export function App() {
           ))}
         </nav>
 
-        <div className="pt-6">
+        {/* The tab keeps its height while its code arrives, so the page does not jump. */}
+        <div className="min-h-[60vh] pt-6">
+          <Suspense>
           {tab === "passkey" && <PasskeyTab wallet={wallet} onWallet={setWallet} onDone={refresh} />}
           {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={refresh} openInvoice={openInvoice} openPasskeyTab={() => setTab("passkey")} />}
           {tab === "escrow" && (
             <EscrowTab state={state} wallet={wallet} selected={selectedInvoice} onSelect={setSelectedInvoice} onChanged={refresh} />
           )}
           {tab === "proofs" && <ProofsTab state={state} />}
+          </Suspense>
         </div>
       </main>
 

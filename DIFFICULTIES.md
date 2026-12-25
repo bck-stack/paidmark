@@ -14,7 +14,7 @@ Engineering problems I hit while building Paidmark against live Stellar Testnet 
 - In stellar-sdk 17.5, `xdr.ContractDataDurability.persistent` is a property, not a function.
 - `TransactionBuilder.build()` advances the in-memory account sequence, so building once for simulation and again for submission produced `tx_bad_seq`. The script reloads the account after simulating.
 
-Result: code of all 4 contracts (fx-guard 12,226 XLM, passkey-account 12,163 XLM, factory 9,266 XLM, escrow 26,521 XLM), plus instances, factory salts, invoices #1001 to #1005 and the tracked balance (8 classic transactions, 2,028 XLM), all live until ledger 7,085,297 or later, about 1 February 2027. Total rent was 62,204 Testnet XLM, funded by merging 6 Friendbot accounts. Each entry's `liveUntilLedger` and tx hash is under `ttl` in `deployments/testnet.json`.
+Result: code of all 4 contracts (fx-guard 12,226 XLM, passkey-account 12,163 XLM, factory 9,266 XLM, escrow 26,521 XLM), plus instances, factory salts, invoices #1001 to #1005 and the tracked balance (8 classic transactions, 2,028 XLM), all live until ledger 7,085,297 or later, about 1 February 2027. Total rent was 62,204 Testnet XLM, funded by merging 6 Friendbot accounts. That was the first deployment. On 24 December the price had come down again, and the same step for the current contracts cost 44 XLM; their lifetimes and transactions are under `ttl` in `deployments/testnet.json`.
 
 A related deploy failure: the escrow upload simulated 5,399 XLM and failed with `TxInsufficientBalance` because the deploy script topped up only once at start. `deploy-testnet.mjs` now tops up before every upload based on Wasm size.
 
@@ -22,7 +22,7 @@ A related deploy failure: the escrow upload simulated 5,399 XLM and failed with 
 
 **Low-S.** The Soroban host's `secp256r1_verify` accepts only a 64-byte `r || s` signature with `s <= n / 2`. Browser authenticators return ASN.1 DER, and WebCrypto returns raw `r || s` that is high-S about half the time. A high-S signature is mathematically valid but traps the host call, so it fails with an opaque error. Every signature goes through `derToCompactLowS` or `normalizeLowS` in `packages/sdk/src/webauthn.ts`, which replace `s` with `n - s` when needed (an equivalent ECDSA signature). The Rust verifier tests a high-S input (`should_panic`), and `precheck_webauthn_assertion` returns explicit error codes for every malformed case before the host call (finding 10).
 
-**RP ID pinning.** The initial verifier did not check the RP ID hash, so an assertion a phishing origin obtained from the user's authenticator would have verified. I added `PaidmarkError::RpIdMismatch` (#26) and an optional `rp_id_hash` stored per passkey account and checked against `authenticator_data[0..32]` in `__check_auth` (finding 13). Live proof 11 (tx `04e8fea1...`) shows the demo payer, pinned to `paidmark.local`, verifying its own assertion and rejecting the same key signing for `paidmark-login.evil`.
+**RP ID pinning.** The initial verifier did not check the RP ID hash, so an assertion a phishing origin obtained from the user's authenticator would have verified. I added `PaidmarkError::RpIdMismatch` (#26) and an optional `rp_id_hash` stored per passkey account and checked against `authenticator_data[0..32]` in `__check_auth` (finding 13). Live proof 11 (tx `135b6772b0...`) shows the demo payer, pinned to `paidmark.local`, verifying its own assertion and rejecting the same key signing for `paidmark-login.evil`.
 
 Tradeoffs I accepted:
 
@@ -46,7 +46,7 @@ Two details took longer than the idea. A refund that anyone may trigger would le
 
 ## 4. Zero-dust milestone and split math
 
-Each release splits a milestone across up to 5 recipients by basis points, and each invoice has up to 5 milestones. Flooring every share leaves stroops behind. The escrow gives the last recipient `payout - distributed` and the last unreleased milestone `funded - released`, whatever order milestones are released in (finding 7, tests `full_release_splits_exactly_with_zero_dust` and `out_of_order_release_still_has_zero_dust`). Live proof 7: #1001 funded 2,345,028,720 stroops and paid out exactly 2,345,028,720.
+Each release splits a milestone across up to 5 recipients by basis points, and each invoice has up to 5 milestones. Flooring every share leaves stroops behind. The escrow gives the last recipient `payout - distributed` and the last unreleased milestone `funded - released`, whatever order milestones are released in (finding 7, tests `full_release_splits_exactly_with_zero_dust` and `out_of_order_release_still_has_zero_dust`). Live proof 7: #1001 funded 2,264,261,561 stroops and paid out exactly 2,264,261,561.
 
 FX rounding had the same issue. Converting to USD and then to the pay asset rounded twice and could under-pay by a stroop, so the guard now uses a single `ceil(amount * invoice_price / pay_price)` (finding 6).
 
@@ -122,7 +122,7 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 
 **A wallet that cannot type a `W...` address.** Most wallets accept `G...` and `C...` destinations only, and a plain transfer to the shared escrow needs an arbiter to say who paid (finding 33). The escrow now derives a `C...` address from the invoice and the payer. The address exists before its contract does, so the client can pay it like any other account, and whoever calls `fund_from_box` can only move the money into that invoice or back to that payer.
 
-**One signature step for two kinds of keys.** A passkey answers a WebAuthn challenge, a wallet extension signs a `HashIdPreimage`. Both turn out to cover the same 32 bytes, so the API prepares one authorization entry and accepts either answer. A client with Freighter pays and approves with a signature and no network fee, and nothing in the contract had to change.
+**One signature step for two kinds of keys.** A passkey answers a WebAuthn challenge, a wallet extension signs a `HashIdPreimage`. Both turn out to cover the same 32 bytes, so the API prepares one authorization entry and accepts either answer. A client with the Varial (Freighter) extension pays and approves with a signature and no network fee, and nothing in the contract had to change.
 
 ## 13. Telling the studio's server
 
@@ -158,7 +158,7 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 
 **What does the client sign?** If the signature covered the key, the client would have to know the key before paying, and could simply use it. So `release_milestone` asks for a signature over the invoice and the milestone only (`require_auth_for_args`), and the key stands beside it. A wrong key cannot cost the client anything, because the call fails as a whole.
 
-**The error text knew too much.** When a simulated call fails, the network's answer repeats its arguments. One of them was the key of a file nobody had paid for, and my API passed error texts on.. Such texts now end at the server (finding 57).
+**The error text knew too much.** When a simulated call fails, the network's answer repeats its arguments. One of them was the key of a file nobody had paid for, and my API passed error texts on. Such texts now end at the server (finding 57).
 
 **A locked file can be rubbish.** A hash proves that a file did not change, not that it is a logo. For pictures the client may open five squares of its own choice, and all squares are fixed on the ledger before that choice. It is a sample and not a proof, and [`SECURITY.md`](SECURITY.md#locked-files) gives the odds.
 
@@ -175,3 +175,13 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 ## 18. Starting with finished work
 
 A visitor should see the locked file at once, and a new invoice needs three transactions before there is one. So a few invoices are paid and delivered in advance. But then the server would hold the key that approves, and the button on the page would prove nothing. The way out was already in the account contract: the visitor's first touch replaces the server's key with their own through `rotate_passkey`, and the second touch approves with it. Both transactions are linked on the page.
+
+## 19. An income without the clients behind it
+
+**One leaf per invoice is the wrong tree.** The obvious design puts every paid invoice into a Merkle tree and lets the proof add some of them up. The circuit then has to show that no invoice was used twice, and every payment costs a full path through the tree. Now each earner has one hash chain, the contract appends every payment once, and only the head of the chain is a leaf. One path and 32 payments fit into 15,006 constraints, and the proof takes about a second in a browser.
+
+**Two byte orders.** A point of the second BN254 group has coordinates with two parts. snarkjs writes the real part first, the ledger expects the imaginary part first. Bytes in the wrong order only fail, and no error says why. `encodeProof` swaps them, and the contract tests use a proof made by snarkjs, so that the order cannot drift apart.
+
+**The same proof for somebody else.** Without a purpose, whoever receives a proof could show it as their own. The hash of the words "who this is for" is a public input of the circuit now. The words travel behind the `#` of the link, which browsers do not send to the server.
+
+**A page that must not compile code.** The security policy of the app forbids WebAssembly, and the prover is WebAssembly. Allowing it everywhere would have weakened every page for one button. The prover runs in a worker whose file has a policy of its own; the pages keep theirs.
