@@ -5,8 +5,7 @@
  */
 import { poseidon1 } from "poseidon-lite/poseidon1";
 import { poseidon2 } from "poseidon-lite/poseidon2";
-import { poseidon4 } from "poseidon-lite/poseidon4";
-import { poseidon5 } from "poseidon-lite/poseidon5";
+import { poseidon3 } from "poseidon-lite/poseidon3";
 import { sha256 } from "./bytes.js";
 
 /** Order of the BN254 scalar field. */
@@ -24,8 +23,8 @@ export interface CountedPayment {
   usdE7: bigint;
   /** Unix seconds. */
   paidAt: bigint;
-  /** The paying account as the contract writes it into the chain. */
-  payer: bigint;
+  /** Number the contract gave the paying account among the payers of this earner. */
+  payer: number;
 }
 
 /** `get_opening` of the contract. */
@@ -54,7 +53,7 @@ const toField = (bytes: Uint8Array): bigint => BigInt(`0x${Array.from(bytes, (b)
 export const newIncomeSecret = (): bigint => toField(crypto.getRandomValues(new Uint8Array(32)));
 /** What the contract sees of a secret. */
 export const incomeOwner = (secret: bigint): bigint => poseidon1([secret]);
-export const chainHead = (before: bigint, p: CountedPayment): bigint => poseidon4([before, p.usdE7, p.paidAt, p.payer]);
+export const chainHead = (before: bigint, p: CountedPayment): bigint => poseidon3([before, p.usdE7, p.paidAt + (BigInt(p.payer) << 34n)]);
 export const incomeLeaf = (owner: bigint, head: bigint): bigint => poseidon2([owner, head]);
 export const incomeNode = (left: bigint, right: bigint): bigint => poseidon2([left, right]);
 export const purposeHash = (text: string): Promise<Uint8Array> => sha256(new TextEncoder().encode(text.trim()));
@@ -67,7 +66,7 @@ export const incomeSince = (payments: CountedPayment[], since: bigint): bigint =
 export const payersSince = (payments: CountedPayment[], since: bigint): number => new Set(payments.filter((p) => p.paidAt >= since).map((p) => p.payer)).size;
 
 /** The same for the same statement of the same earner. The contract keeps one record per nullifier. */
-export const incomeNullifier = (secret: bigint, s: IncomeStatement): bigint => poseidon5([secret, s.minUsdE7, s.since, BigInt(s.minPayers), toField(s.purpose)]);
+export const incomeNullifier = (secret: bigint, s: IncomeStatement): bigint => poseidon3([secret, s.minUsdE7 + (s.since << 64n) + (BigInt(s.minPayers) << 98n), toField(s.purpose)]);
 
 /** The inputs of the circuit. Refuses what the circuit would refuse, with a reason. */
 export function incomeInputs(secret: bigint, opening: IncomeOpening, statement: IncomeStatement): Record<string, string | string[]> {
@@ -78,7 +77,7 @@ export function incomeInputs(secret: bigint, opening: IncomeOpening, statement: 
   if (incomeSince(payments, statement.since) < statement.minUsdE7) throw new Error("the counted payments since that date are less than this amount");
   if (!Number.isInteger(statement.minPayers) || statement.minPayers < 1) throw new Error("the number of payers must be at least one");
   if (payersSince(payments, statement.since) < statement.minPayers) throw new Error("fewer different accounts paid since that date");
-  const seen = new Set<bigint>();
+  const seen = new Set<number>();
   const fresh = payments.map((p) => (p.paidAt >= statement.since && !seen.has(p.payer) && seen.add(p.payer) ? 1n : 0n));
   const pad = <T>(list: T[], fill: T): T[] => [...list, ...Array<T>(INCOME_PAYMENTS - list.length).fill(fill)];
   const text = (list: bigint[]): string[] => list.map(String);
@@ -95,7 +94,7 @@ export function incomeInputs(secret: bigint, opening: IncomeOpening, statement: 
     counted: text(pad(payments.map((p) => (p.paidAt >= statement.since ? 1n : 0n)), 0n)),
     usd: text(pad(payments.map((p) => p.usdE7), 0n)),
     paidAt: text(pad(payments.map((p) => p.paidAt), 0n)),
-    payer: text(pad(payments.map((p) => p.payer), 0n)),
+    payer: text(pad(payments.map((p) => BigInt(p.payer)), 0n)),
     fresh: text(pad(fresh, 0n)),
     siblings: text(siblings),
     right: text(siblings.map((_, level) => BigInt((opening.index >> level) & 1))),

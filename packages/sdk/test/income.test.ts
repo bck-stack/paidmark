@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { FIELD, INCOME_DEPTH, INCOME_PAYMENTS, bytesToHex, chainHead, encodeProof, incomeInputs, incomeOwner, incomeSince, newIncomeSecret, purposeHash, type IncomeOpening } from "../src/index.js";
+import { FIELD, INCOME_DEPTH, INCOME_PAYMENTS, bytesToHex, chainHead, encodeProof, incomeInputs, incomeNullifier, incomeOwner, incomeSince, newIncomeSecret, payersSince, purposeHash, type IncomeOpening } from "../src/index.js";
 
-const pay = (usd: number, paidAt: number) => ({ usdE7: BigInt(usd) * 10_000_000n, paidAt: BigInt(paidAt) });
-const opening = (over: Partial<IncomeOpening> = {}): IncomeOpening => ({ root: 5n, index: 6, siblings: Array<bigint>(INCOME_DEPTH).fill(9n), start: 0n, payments: [pay(10, 100), pay(20, 200), pay(30, 300)], ...over });
-const claim = (usd: number, since: number) => ({ minUsdE7: BigInt(usd) * 10_000_000n, since: BigInt(since), purpose: new Uint8Array(32).fill(255) });
+const pay = (usd: number, paidAt: number, payer = 1) => ({ usdE7: BigInt(usd) * 10_000_000n, paidAt: BigInt(paidAt), payer });
+const opening = (over: Partial<IncomeOpening> = {}): IncomeOpening => ({ root: 5n, index: 6, siblings: Array<bigint>(INCOME_DEPTH).fill(9n), start: 0n, payments: [pay(10, 100), pay(20, 200), pay(30, 300, 2)], ...over });
+const claim = (usd: number, since: number, minPayers = 1) => ({ minUsdE7: BigInt(usd) * 10_000_000n, since: BigInt(since), minPayers, purpose: new Uint8Array(32).fill(255) });
 
 describe("the inputs of an income proof", () => {
   it("count a payment from the first second of the period on", () => {
@@ -17,6 +17,23 @@ describe("the inputs of an income proof", () => {
     expect((i.counted as string[]).slice(0, 4)).toEqual(["0", "1", "1", "0"]);
     expect(i.usd).toHaveLength(INCOME_PAYMENTS);
     expect((i.right as string[]).slice(0, 4)).toEqual(["0", "1", "1", "0"]);
+  });
+
+  it("mark one payment of every payer of the period", () => {
+    const { payments } = opening({ payments: [pay(1, 100, 3), pay(1, 200, 1), pay(1, 200, 1), pay(1, 300, 2)] });
+    expect(payersSince(payments, 200n)).toBe(2);
+    const i = incomeInputs(7n, opening({ payments }), claim(3, 200, 2));
+    expect((i.fresh as string[]).slice(0, 5)).toEqual(["0", "1", "0", "1", "0"]);
+    expect(() => incomeInputs(7n, opening({ payments }), claim(3, 200, 3))).toThrow(/fewer different accounts/);
+    expect(() => incomeInputs(7n, opening({ payments }), claim(3, 200, 0))).toThrow(/at least one/);
+  });
+
+  it("give a statement a number of its own", () => {
+    const s = claim(50, 200, 2);
+    const mine = incomeNullifier(7n, s);
+    expect(incomeNullifier(7n, { ...s })).toBe(mine);
+    const others = [incomeNullifier(8n, s), ...[{ minUsdE7: 1n }, { since: 1n }, { minPayers: 1 }, { purpose: new Uint8Array(32) }].map((x) => incomeNullifier(7n, { ...s, ...x }))];
+    expect(new Set([mine, ...others]).size).toBe(6);
   });
 
   it("take the purpose as a number the circuit can hold", () => {

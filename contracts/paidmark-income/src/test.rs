@@ -8,12 +8,15 @@ use soroban_sdk::{
     crypto::bn254::Bn254Fr,
     symbol_short,
     testutils::{Address as _, Ledger},
-    vec, Address, BytesN, Env, String, Vec, U256,
+    vec, Address, Bytes, BytesN, Env, String, Vec, U256,
 };
 
 use crate::{empty::EMPTY, fixture as f, Income, IncomeClient, IncomeError, Proof, DEPTH};
 
 const E7: i128 = 10_000_000;
+/// Order of the scalar field of BN254.
+const FIELD_ORDER: [u8; 32] =
+    crate::hex(b"30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001");
 
 /// Answers with the escrow's own types, so a changed field there fails here.
 #[contract]
@@ -23,10 +26,28 @@ struct Books;
 enum Key {
     Payer(u64),
     Receipts(u64),
+    NoPrice,
 }
 
 #[contractimpl]
 impl Books {
+    /// The next payments are made without a known price, or with one again.
+    pub fn price(env: Env, known: bool) {
+        env.storage().persistent().set(&Key::NoPrice, &!known);
+    }
+
+    /// `value_receipts` of the escrow.
+    pub fn value(env: Env, id: u64) {
+        let store = env.storage().persistent();
+        let receipts: Vec<escrow::MilestoneReceipt> = store.get(&Key::Receipts(id)).unwrap();
+        let mut valued = vec![&env];
+        for mut r in receipts.iter() {
+            r.payout_usd_e7 = r.payout_amount * 2;
+            valued.push_back(r);
+        }
+        store.set(&Key::Receipts(id), &valued);
+    }
+
     pub fn pay(env: Env, id: u64, payer: Address, to: Address, usd_e7: i128, others_bps: u32) {
         let key = Key::Receipts(id);
         let store = env.storage().persistent();
@@ -34,12 +55,17 @@ impl Books {
         // 1 token is worth $2; `others_bps` of it goes to somebody else.
         let payout_amount = usd_e7 / 2 * 10_000 / (10_000 - others_bps as i128);
         let own = usd_e7 / 2;
+        let price = if store.get(&Key::NoPrice) == Some(true) {
+            0
+        } else {
+            2
+        };
         receipts.push_back(escrow::MilestoneReceipt {
             invoice_id: id,
             milestone_index: receipts.len(),
             label: String::from_str(&env, "Work"),
             payout_amount,
-            payout_usd_e7: payout_amount * 2,
+            payout_usd_e7: payout_amount * price,
             locked_fx_rate_e7: 2 * E7,
             payouts: vec![
                 &env,
@@ -119,8 +145,20 @@ struct T {
     books: BooksClient<'static>,
     income: IncomeClient<'static>,
     client: Address,
+    other_client: Address,
     first: Address,
     second: Address,
+}
+
+#[derive(Clone)]
+struct Claim {
+    min: u64,
+    since: u64,
+    payers: u32,
+    purpose: BytesN<32>,
+    nullifier: U256,
+    root: U256,
+    proof: Proof,
 }
 
 impl T {
@@ -131,6 +169,7 @@ impl T {
         let income = IncomeClient::new(&env, &env.register(Income, (books.address.clone(),)));
         T {
             client: Address::generate(&env),
+            other_client: Address::generate(&env),
             first: Address::generate(&env),
             second: Address::generate(&env),
             books,
@@ -140,9 +179,12 @@ impl T {
     }
 
     fn pay(&self, id: u64, to: &Address, dollars: i128, at: u64) {
+        self.pay_from(&self.client, id, to, dollars, at);
+    }
+
+    fn pay_from(&self, from: &Address, id: u64, to: &Address, dollars: i128, at: u64) {
         self.env.ledger().set_timestamp(at);
-        self.books
-            .pay(&id, &self.client, to, &(dollars * E7), &2_000);
+        self.books.pay(&id, from, to, &(dollars * E7), &2_000);
     }
 
     fn word(&self, bytes: &[u8; 32]) -> U256 {
@@ -158,12 +200,12 @@ impl T {
         let t = T::new();
         t.pay(1, &t.first, 9_000, 1_000);
         t.pay(2, &t.second, 100, 2_000);
-        t.pay(3, &t.second, 700, 3_000);
-        t.pay(3, &t.second, 800, 4_000);
+        t.pay_from(&t.other_client, 3, &t.second, 700, 3_000);
+        t.pay(4, &t.second, 800, 4_000);
         t.income
             .add(&t.first, &t.word(&f::FIRST_OWNER), &t.ids(&[1]));
         t.income
-            .add(&t.second, &t.word(&f::SECOND_OWNER), &t.ids(&[2, 3]));
+            .add(&t.second, &t.word(&f::SECOND_OWNER), &t.ids(&[2, 3, 4]));
         t.env.ledger().set_timestamp(5_000);
         t
     }
@@ -181,13 +223,36 @@ impl T {
     }
 
     fn prove(&self, dollars: u64, since: u64) -> Result<u64, IncomeError> {
+        self.send(&Claim {
+            min: dollars * E7 as u64,
+            since,
+            ..self.claim()
+        })
+    }
+
+    /// What the proof of `fixture.rs` says.
+    fn claim(&self) -> Claim {
+        Claim {
+            min: 1_500 * E7 as u64,
+            since: 3_000,
+            payers: 2,
+            purpose: self.purpose(),
+            nullifier: self.word(&f::NULLIFIER),
+            root: self.word(&f::ROOT),
+            proof: self.proof(),
+        }
+    }
+
+    fn send(&self, c: &Claim) -> Result<u64, IncomeError> {
         self.income
             .try_prove(
-                &(dollars * E7 as u64),
-                &since,
-                &self.purpose(),
-                &self.word(&f::ROOT),
-                &self.proof(),
+                &c.min,
+                &c.since,
+                &c.payers,
+                &c.purpose,
+                &c.nullifier,
+                &c.root,
+                &c.proof,
             )
             .map(|r| r.unwrap())
             .map_err(|e| e.unwrap())
@@ -222,6 +287,7 @@ fn a_proof_from_the_browser_is_accepted_and_kept() {
     let kept = t.income.get_statement(&1);
     assert_eq!(kept.min_usd_e7, 1_500 * E7 as u64);
     assert_eq!(kept.since, 3_000);
+    assert_eq!(kept.min_payers, 2);
     assert_eq!(kept.purpose, t.purpose());
     assert_eq!(kept.proved_at, 5_000);
     assert_eq!(
@@ -235,25 +301,61 @@ fn a_proof_says_nothing_else() {
     let t = T::filled();
     assert_eq!(t.prove(1_501, 3_000), Err(IncomeError::InvalidProof));
     assert_eq!(t.prove(1_500, 3_001), Err(IncomeError::InvalidProof));
-    let other = BytesN::from_array(&t.env, &[1; 32]);
-    let (min, root) = (1_500 * E7 as u64, t.word(&f::ROOT));
-    assert_eq!(
-        t.income.try_prove(&min, &3_000, &other, &root, &t.proof()),
-        Err(Ok(IncomeError::InvalidProof))
+    let c = t.claim();
+    let refused = |c: Claim, why| assert_eq!(t.send(&c), Err(why));
+    for payers in [1, 3] {
+        refused(
+            Claim {
+                payers,
+                ..c.clone()
+            },
+            IncomeError::InvalidProof,
+        );
+    }
+    refused(
+        Claim {
+            purpose: BytesN::from_array(&t.env, &[1; 32]),
+            ..c.clone()
+        },
+        IncomeError::InvalidProof,
     );
-    let mut swapped = t.proof();
-    core::mem::swap(&mut swapped.a, &mut swapped.c);
-    assert_eq!(
-        t.income
-            .try_check(&min, &3_000, &t.purpose(), &root, &swapped),
-        Err(Ok(IncomeError::InvalidProof))
+    // Another nullifier would make a second record out of the same proof.
+    refused(
+        Claim {
+            nullifier: c.nullifier.add(&U256::from_u32(&t.env, 1)),
+            ..c.clone()
+        },
+        IncomeError::InvalidProof,
     );
+    // The same number, written a second way.
+    let order = U256::from_be_bytes(&t.env, &Bytes::from_array(&t.env, &FIELD_ORDER));
+    refused(
+        Claim {
+            nullifier: c.nullifier.add(&order),
+            ..c.clone()
+        },
+        IncomeError::InvalidStatement,
+    );
+    let mut swapped = c.clone();
+    core::mem::swap(&mut swapped.proof.a, &mut swapped.proof.c);
+    refused(swapped, IncomeError::InvalidProof);
     // A tree of one's own making.
-    assert_eq!(
-        t.income
-            .try_prove(&min, &3_000, &t.purpose(), &t.word(&[3; 32]), &t.proof()),
-        Err(Ok(IncomeError::UnknownRoot))
+    refused(
+        Claim {
+            root: t.word(&[3; 32]),
+            ..c.clone()
+        },
+        IncomeError::UnknownRoot,
     );
+    for payers in [0, 33] {
+        refused(
+            Claim {
+                payers,
+                ..c.clone()
+            },
+            IncomeError::InvalidStatement,
+        );
+    }
     assert_eq!(t.prove(0, 3_000), Err(IncomeError::InvalidStatement));
     assert_eq!(t.prove(1_500, 5_001), Err(IncomeError::InvalidStatement));
 }
@@ -269,6 +371,78 @@ fn a_proof_survives_what_others_count_in_the_meantime() {
         t.word(&f::ROOT)
     );
     assert_eq!(t.prove(1_500, 3_000), Ok(1));
+}
+
+#[test]
+fn the_same_statement_again_keeps_its_number() {
+    let t = T::filled();
+    assert_eq!(t.prove(1_500, 3_000), Ok(1));
+    t.env.ledger().set_timestamp(6_000);
+    assert_eq!(t.prove(1_500, 3_000), Ok(1));
+    assert_eq!(t.income.get_statement(&1).proved_at, 5_000);
+    assert_eq!(
+        t.income.try_get_statement(&2),
+        Err(Ok(IncomeError::NotFound))
+    );
+}
+
+#[test]
+fn the_payers_of_an_earner_are_numbered() {
+    let t = T::new();
+    let owner = t.word(&f::FIRST_OWNER);
+    // An invoice that brought this account nothing gives no number away.
+    t.pay_from(&Address::generate(&t.env), 9, &t.second, 5, 1_000);
+    t.pay(1, &t.first, 10, 1_000);
+    t.pay_from(&t.other_client, 2, &t.first, 10, 1_000);
+    t.pay(3, &t.first, 10, 1_000);
+    assert_eq!(t.income.add(&t.first, &owner, &t.ids(&[9, 1])).payers, 1);
+    let earner = t.income.add(&t.first, &owner, &t.ids(&[2, 3]));
+    assert_eq!((earner.payments, earner.payers), (3, 2));
+    let payments = t.income.get_opening(&owner, &32).payments;
+    let numbers: std::vec::Vec<u32> = payments.iter().map(|p| p.payer).collect();
+    assert_eq!(numbers, [1, 2, 1]);
+}
+
+/// Somebody who puts payments of their own under another earner's secret could
+/// push that earner's payments out of the last 32.
+#[test]
+fn nobody_can_add_to_another_earner() {
+    let t = T::new();
+    let owner = t.word(&f::FIRST_OWNER);
+    t.pay(1, &t.first, 100, 1_000);
+    t.pay(2, &t.second, 1, 1_000);
+    t.income.add(&t.first, &owner, &t.ids(&[1]));
+    assert_eq!(
+        t.income.try_add(&t.second, &owner, &t.ids(&[2])),
+        Err(Ok(IncomeError::OwnerTaken))
+    );
+    assert_eq!(t.income.get_opening(&owner, &32).payments.len(), 1);
+}
+
+#[test]
+fn a_payment_without_a_price_waits_until_it_has_one() {
+    let t = T::new();
+    let owner = t.word(&f::FIRST_OWNER);
+    t.pay(1, &t.first, 100, 1_000);
+    t.books.price(&false);
+    t.pay(1, &t.first, 40, 2_000);
+    t.books.price(&true);
+    t.pay(1, &t.first, 30, 3_000);
+    let add = || t.income.try_add(&t.first, &owner, &t.ids(&[1]));
+    assert_eq!(add().unwrap().unwrap().payments, 1);
+    assert_eq!(t.income.counted(&1, &t.first), 1);
+    assert_eq!(add(), Err(Ok(IncomeError::NothingToCount)));
+    t.books.value(&1);
+    assert_eq!(add().unwrap().unwrap().payments, 3);
+    assert_eq!(
+        t.income
+            .get_opening(&owner, &32)
+            .payments
+            .get(1)
+            .unwrap()
+            .usd_e7,
+        40 * E7 as u64
+    );
 }
 
 #[test]

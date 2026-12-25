@@ -7,7 +7,7 @@ use paidmark_types::test_support::{
     price14, price8, MockChainlink, MockChainlinkClient, MockRedStone, MockRedStoneClient,
     MockReflector, MockReflectorClient, SoftPasskey,
 };
-use paidmark_types::{MilestoneSpec, PaidmarkError, SplitRule};
+use paidmark_types::{AccountRules, MilestoneSpec, PaidmarkError, SplitRule};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke, MuxedAddress as _},

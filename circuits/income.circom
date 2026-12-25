@@ -1,6 +1,7 @@
 pragma circom 2.2.0;
 
 include "circomlib/circuits/poseidon.circom";
+include "circomlib/circuits/bitify.circom";
 include "circomlib/circuits/comparators.circom";
 include "circomlib/circuits/mux1.circom";
 
@@ -9,8 +10,9 @@ include "circomlib/circuits/mux1.circom";
 //
 // The contract `paidmark-income` keeps one hash chain of payments per earner:
 //
-//   head(0) = 0,  head(n) = Poseidon(head(n-1), usd, paidAt, payer)
+//   head(0) = 0,  head(n) = Poseidon(head(n-1), usd, paidAt + payer * 2^34)
 //
+// where `payer` numbers the accounts that paid this earner, 1 to 2,047,
 // and a Merkle tree whose leaves are Poseidon(owner, head), where
 // owner = Poseidon(secret). The proof opens one leaf and the last payments of
 // its chain, and shows only the root, the amount, the date and the number of
@@ -50,6 +52,8 @@ template Income(PAYMENTS, DEPTH) {
     sum[0] <== 0;
     payers[0] <== 0;
 
+    component time[PAYMENTS];
+    component number[PAYMENTS];
     component link[PAYMENTS];
     component inTime[PAYMENTS];
     signal amount[PAYMENTS];
@@ -63,16 +67,20 @@ template Income(PAYMENTS, DEPTH) {
         // Only a payment that is part of the chain counts.
         counted[i] * (1 - used[i]) === 0;
 
-        link[i] = Poseidon(4);
+        // Two numbers in one place, so both need their range checked. 2^34
+        // seconds end in the year 2514.
+        time[i] = Num2Bits(34);
+        time[i].in <== paidAt[i];
+        number[i] = Num2Bits(11);
+        number[i].in <== payer[i];
+        link[i] = Poseidon(3);
         link[i].inputs[0] <== head[i];
         link[i].inputs[1] <== usd[i];
-        link[i].inputs[2] <== paidAt[i];
-        link[i].inputs[3] <== payer[i];
+        link[i].inputs[2] <== paidAt[i] + payer[i] * (1 << 34);
         head[i + 1] <== head[i] + used[i] * (link[i].out - head[i]);
 
-        // Both sides are below 2^40, some 34,000 years: `paidAt` is the time of
-        // a ledger, and the contract refuses a `since` in the future.
-        inTime[i] = GreaterEqThan(40);
+        // The contract refuses a `since` in the future, so it fits as well.
+        inTime[i] = GreaterEqThan(34);
         inTime[i].in[0] <== counted[i] * (paidAt[i] - since) + since;
         inTime[i].in[1] <== since;
         inTime[i].out === 1;
@@ -82,12 +90,11 @@ template Income(PAYMENTS, DEPTH) {
 
         // Only a counted payment is marked, and no two marked ones have the
         // same payer: the product of all differences is not zero. A payment
-        // that is not marked takes part with its own small number, which no
-        // payer has.
+        // that is not marked takes part with a number no payer has.
         fresh[i] * (fresh[i] - 1) === 0;
         fresh[i] * (1 - counted[i]) === 0;
         payers[i + 1] <== payers[i] + fresh[i];
-        name[i] <== fresh[i] * (payer[i] - (i + 1)) + (i + 1);
+        name[i] <== fresh[i] * (payer[i] - (2048 + i)) + (2048 + i);
         for (var j = 0; j < i; j++) {
             apart[pair + 1] <== apart[pair] * (name[i] - name[j]);
             pair++;
@@ -135,12 +142,11 @@ template Income(PAYMENTS, DEPTH) {
     }
     node[DEPTH] === root;
 
-    component once = Poseidon(5);
+    // The contract has checked the range of all three numbers.
+    component once = Poseidon(3);
     once.inputs[0] <== secret;
-    once.inputs[1] <== minUsd;
-    once.inputs[2] <== since;
-    once.inputs[3] <== minPayers;
-    once.inputs[4] <== purpose;
+    once.inputs[1] <== minUsd + since * (1 << 64) + minPayers * (1 << 98);
+    once.inputs[2] <== purpose;
     once.out === nullifier;
 }
 

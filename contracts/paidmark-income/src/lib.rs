@@ -26,9 +26,7 @@ use soroban_poseidon::PoseidonSponge;
 use soroban_sdk::{
     contract, contractclient, contracterror, contractevent, contractimpl, contracttype,
     crypto::bn254::{Bn254Fr, Bn254G1Affine, Bn254G2Affine},
-    vec,
-    xdr::ToXdr,
-    Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec, U256,
+    vec, Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec, U256,
 };
 
 mod empty;
@@ -44,6 +42,9 @@ pub const DEPTH: u32 = 16;
 pub const MAX_INVOICES: u32 = 10;
 /// The circuit adds up at most this many payments.
 pub const MAX_PAYERS: u32 = 32;
+/// Payers of one earner get the numbers 1 to this. With more of them a number
+/// is given again, which can only make a proof count fewer payers.
+pub const PAYER_NUMBERS: u32 = 2_047;
 /// A proof is accepted against any root of about the last day. Old roots are
 /// not wrong: income only grows. The limit keeps the list short.
 const ROOT_LIFE: u32 = 17_280;
@@ -110,8 +111,8 @@ pub trait Escrow {
 pub struct Payment {
     pub usd_e7: u64,
     pub paid_at: u64,
-    /// `payer_tag` of the account that paid.
-    pub payer: U256,
+    /// Number of the paying account among the payers of this earner.
+    pub payer: u32,
     pub before: U256,
 }
 
@@ -120,6 +121,8 @@ pub struct Payment {
 pub struct Earner {
     pub index: u32,
     pub payments: u32,
+    /// Different accounts that paid.
+    pub payers: u32,
     pub head: U256,
 }
 
@@ -165,6 +168,8 @@ enum DataKey {
     /// The one account that counts for a secret.
     Owner(U256),
     Counted(u64, Address),
+    /// Number of a payer among those of an owner.
+    Payer(U256, Address),
     Earner(U256),
     Payment(U256, u32),
     Node(u32, u32),
@@ -255,11 +260,9 @@ fn set_leaf(env: &Env, hash: &mut PoseidonSponge<3, Bn254Fr>, index: u32, leaf: 
     value
 }
 
-/// An account as a field element: SHA-256 of its XDR without the first byte.
-fn payer_tag(env: &Env, payer: &Address) -> U256 {
-    let mut hash = env.crypto().sha256(&payer.to_xdr(env)).to_array();
-    hash[0] = 0;
-    U256::from_be_bytes(env, &Bytes::from_array(env, &hash))
+/// The date of a payment and the number of its payer, as the circuit packs them.
+fn when_and_who(env: &Env, paid_at: u64, payer: u32) -> U256 {
+    U256::from_u128(env, u128::from(paid_at) + (u128::from(payer) << 34))
 }
 
 /// What `account` got out of one receipt, in dollars. `None` for a payment that
@@ -337,13 +340,14 @@ impl Income {
                 Earner {
                     index,
                     payments: 0,
+                    payers: 0,
                     head: U256::from_u32(&env, 0),
                 }
             }
         };
 
         let counted_before = earner.payments;
-        let mut link = PoseidonSponge::<5, Bn254Fr>::new(&env);
+        let mut link = PoseidonSponge::<4, Bn254Fr>::new(&env);
         let escrow = EscrowClient::new(&env, &Self::escrow(env.clone()));
         for id in invoices.iter() {
             let receipts = escrow.get_receipts(&id);
@@ -361,7 +365,10 @@ impl Income {
             if payer == account {
                 return Err(IncomeError::OwnPayment);
             }
-            let payer = payer_tag(&env, &payer);
+            let payer_key = DataKey::Payer(owner.clone(), payer);
+            let known: Option<u32> = store.get(&payer_key);
+            let payer = known.unwrap_or(earner.payers % PAYER_NUMBERS + 1);
+            let had = earner.payments;
             let mut counted = done;
             for receipt in receipts.iter().skip(done as usize) {
                 let Some(usd_e7) = share_usd_e7(&receipt, &account) else {
@@ -374,20 +381,26 @@ impl Income {
                 let payment = Payment {
                     usd_e7,
                     paid_at: receipt.released_at,
-                    payer: payer.clone(),
+                    payer,
                     before: earner.head.clone(),
                 };
                 earner.head = link.compute_hash(&vec![
                     &env,
                     earner.head.clone(),
                     U256::from_u128(&env, usd_e7 as u128),
-                    U256::from_u128(&env, payment.paid_at as u128),
-                    payer.clone(),
+                    when_and_who(&env, payment.paid_at, payer),
                 ]);
                 let key = DataKey::Payment(owner.clone(), earner.payments);
                 store.set(&key, &payment);
                 keep(&env, &key);
                 earner.payments += 1;
+            }
+            if earner.payments > had {
+                if known.is_none() {
+                    earner.payers += 1;
+                    store.set(&payer_key, &payer);
+                }
+                keep(&env, &payer_key);
             }
             store.set(&counted_key, &counted);
             keep(&env, &counted_key);

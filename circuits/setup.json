@@ -3,15 +3,18 @@
     "url": "https://circom.info/powersOfTau28_hez_final_14.ptau",
     "blake2b": "eeefbcf7c3803b523c94112023c7ff89558f9b8e0cf5d6cdcba3ade60f168af4a181c9c21774b94fbae6c90411995f7d854d02ebd93fb66043dbb06f17a831c1"
   },
-  "contributors": 1,
-  "contributionSha256": "a57351ff3cbb8ff54fa09f1c7ca2e18d96f8c7d6d2bd7183535de1e5d050d611",
+  "contributors": [
+    "computer",
+    "GitHub Actions run 51748989470"
+  ],
+  "lastContributionSha256": "693926a8a139e1d01a38d776d6c98c09903a5d8c3e4bfba342da863a73287672",
   "beacon": {
     "network": "testnet",
-    "sequence": 6427943,
-    "hash": "614ff3a7b66ca7e4c444cda9d1eeae39c4353616b90a805931d4d9f0ee2fb7ef",
+    "sequence": 6432169,
+    "hash": "63a3472106e1d9fd33d3a6e37a5f2a011d20e73cf2ce678e25bef0afbc16d787",
     "rounds": 10
   },
-  "circuitSha256": "8f6db3e67c56fa8ea5ccce096d89a563ca63922a7676223198726a598e38796b",
-  "zkeySha256": "6c8131842936a541a1a153a2c158c0b92378a053a8f12d1a1dd20083d1814663",
-  "wasmSha256": "d807d52c080a7edcf93d989aa2166387989b5e84ddb5a0567ac997aabffdd2dc"
+  "circuitSha256": "0d5417f9064555749e279fd37f2586feae2aa1de68d52511d4a7eed0fda25983",
+  "zkeySha256": "8998b440ebe961760f053e5f78ea8d825d09179e1294c7494f1b9f98f98a63c2",
+  "wasmSha256": "bb2519665cebcc857cc4068a1ae790e59e2e48c5bf3b1ec4e5315c56f6a3c0eb"
 }
