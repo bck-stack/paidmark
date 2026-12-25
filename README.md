@@ -147,7 +147,7 @@ Both are short files without dependencies, and the test suite runs them against 
 | Contracts | Testnet only, no external audit. Admin and arbiter keys are single keys. |
 | Files | 8 MB each. Squares for pictures only; other files get a preview that the studio adds. |
 | E-invoices | Read from UBL and CII, also inside a PDF. Paidmark does not check whether a document meets the tax rules of any country. |
-| EURC | Testnet EURC has no market, so the demo pays from a stock filled at Circle's faucet. When it is empty, the demo offers USDC. |
+| EURC | Testnet EURC has no market, so the demo pays from a stock filled at Circle's faucet. When it is empty, the payment goes on in USDC, which the same invoice accepts. |
 | Demo money | At most 50 EUR (55 USD) per invoice; larger ones need your own Testnet funds. |
 | Exchange rate | A payment more than 1.5% away from the recorded quote is refused until the seller refreshes it. With only one price source, invoices above 1,000 USD are refused. |
 | Income proofs | The last 32 payments of one account. A payment from a friend counts like any other, and the crowd you hide in is as large as the number of accounts that have counted an income here. |
