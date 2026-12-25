@@ -195,3 +195,23 @@ A visitor should see the locked file at once, and a new invoice needs three tran
 **Sending again without paying twice.** Whatever is still missing after ten seconds is sent again as the same signed envelope. The ledger accepts a sequence number once, so the second copy cannot pay a second time.
 
 **The third visitor had nothing to pay with.** Testnet EURC cannot be bought, so the demo lends what it has and collects it again from the demo studio. Since the fee account sends nothing itself, it only receives in that collection, but it still signed it, and the network refuses a transaction with a signature that no operation asks for. Now only the accounts that act sign. Then I sent three clients in at once: the stock was enough for two, and the third one saw an error. The invoice accepts USDC as well, so the page now goes on in USDC by itself and says so.
+
+## 21. Paying for the right file, not only for the right key
+
+**A right key that opens rubbish.** Chapter 16 ended with a contract that pays for a key with the promised hash. What the key opens was checked by my server and by nobody else. A studio with its own tools could lock noise, name the hash of its key, and be paid. The client would hold a file that does not open and a transaction that says everything was in order.
+
+**The contract can open the file itself, a little of it.** AES is not available to a contract, SHA-256 is. So the file is no longer sealed with AES-GCM but in pieces of 4 KB with SHA-256 in counter mode, each with a key derived from the file key. The Merkle tree of the delivery names every piece twice: as it travels and as it opens. After the key is public, one wrong piece is a proof: the contract takes the sealed bytes, opens them, sees another hash than promised and sends the money back. Nobody has to judge anything.
+
+**Then the payment has to wait for the check.** If the money left with the approval, there would be nothing to return. If everybody waited an hour, the best part of the app would be gone. The approval now carries the hash of a secret that only the client's device knows. The device opens all pieces, and if they are right it gives the secret away, which is what lets the contract pay at once. One press is still enough. Whoever goes away without a word delays the studio by an hour, not more.
+
+**The key was one step too early.** It used to travel in the approval. A transaction that fails on the ledger still shows its arguments to everybody, so a failed approval could have given the file away. The key comes after the money is set aside now, in a call of its own.
+
+**The parts to try are parts of the delivery.** Before, the squares of a picture were separate images next to the locked file. Now they are its first pieces, sealed like the others, and a client who opens five of them has seen real bytes of what is being sold. It also made other files possible: pages, clips, slides, lines of code.
+
+## 22. A recovery that cannot be a theft
+
+The recovery file of chapter 6 could put a new key on the account in one transaction. That is what it is for, and also what a thief would do with it. Every shorter list of rights for the guardian left it with this one. The way out was time: the file can only propose a key, the key in use can stop it for 2 days, and after that anyone may finish it. Somebody who lost the phone waits 2 days; somebody whose file was copied has 2 days to notice, and sees it on the wallet page.
+
+## 23. Measure the clock before trusting it
+
+I had given both second price sources the same window of 24 hours. The euro price on Testnet comes from Chainlink, and its last updates were 24.0 hours apart, so for some minutes a day the guard thought it had only one source and refused invoices above 1,000 USD. RedStone writes when a price moves; in the sample its longest gap was 6 hours for a dollar coin and 4 hours for XLM. The windows are 25 and 12 hours now, and the stats page shows the age of every price, so that a wrong guess of this kind is visible.

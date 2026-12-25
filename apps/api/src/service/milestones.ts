@@ -397,8 +397,8 @@ export abstract class Milestones extends Payments {
       // A locked file. This server signs for the demo payer, so it also opens and checks the file for it.
       await this.settlement.follow(id, milestoneIndex);
       if ((await this.readReview(id))?.[milestoneIndex]?.opened_at === "0") {
-        // Only the studio has the key. The payout follows when it answers, or the money comes back after three days.
-        return { txHash: r.hash, tx: txInfo(r), receipt: null, awarded: true };
+        // Only the studio has the key, and it goes to the visitor's device, which checks the file and pays with the secret.
+        return { txHash: r.hash, tx: txInfo(r), receipt: null, awarded: true, confirmSecret: secret.toString("hex") };
       }
       const bad = await this.settlement.inspect(id, milestoneIndex);
       if (bad) return { ...(await this.proveBadPiece(id, milestoneIndex, bad)), receipt: null };

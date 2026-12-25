@@ -2,8 +2,9 @@
 /**
  * Deploys the 5 Paidmark contracts to Stellar Testnet and records live proof
  * transactions in deployments/testnet.json: proofs 1 to 11, Proof #14
- * (CAP-71 guardian recovery: `rotate_passkey` authorized by the guardian
- * through `delegate_auth`, fee-bumped), Proof #17 (`refund_unallocated_deposit`
+ * (CAP-71 guardian recovery: `propose_recovery` authorized by the guardian
+ * through `delegate_auth`, and `finish_recovery` after the account's waiting
+ * time), Proof #17 (`refund_unallocated_deposit`
  * of an underpaid direct W... transfer, single-use tx_ref), Proof #18
  * (`requote_invoice`) and Proofs #19 and #20 (a plain transfer to a deposit
  * box locked by an unrelated account, and a late one returned to its payer) and
@@ -18,7 +19,7 @@
  * - PAIDMARK_ARBITER_SECRET: the escrow `arbiter` (reconcile, unallocated
  *   refunds, dispute resolution),
  * - PAIDMARK_GUARDIAN_SECRET: the CAP-71 demo recovery guardian
- *   (`rotate_passkey` only).
+ *   (`propose_recovery` only).
  * The sponsor, relayer channel, external payer and demo payer keys are reused from an
  * existing .env; the arbiter and guardian keys are generated once and kept.
  *
@@ -47,6 +48,7 @@ import {
   TransactionBuilder,
   TESTNET,
   PaidmarkStellar,
+  RECOVERY_TRIAL_SECS,
   createSoftwarePasskey,
   deriveDepositBoxAddress,
   deriveInvoiceAddress,
@@ -71,8 +73,10 @@ const IDENTITY = process.env.PAIDMARK_DEPLOYER_IDENTITY ?? "paidmark-dev";
 const STALENESS_SECS = 900;
 /** Reflector fiat feed window (it publishes every 5 minutes). */
 const FIAT_STALENESS_SECS = 3_600;
-/** Chainlink and RedStone push on deviation or about once a day on Testnet. */
-const SECONDARY_STALENESS_SECS = 86_400;
+/** RedStone: XLM and dollar coins arrive after 6 hours at most, measured over a week. */
+const SECONDARY_STALENESS_SECS = 43_200;
+/** Chainlink's EUR price has a round every 24 hours to the minute, plus one hour of room. */
+const EUR_SECONDARY_STALENESS_SECS = 90_000;
 const MAX_DEVIATION_BPS = 200;
 const DEPEG_BPS = 200;
 const REFLECTOR_FIAT_ORACLE = "CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W";
@@ -261,16 +265,20 @@ async function main() {
   await ensureDeployerFunds(deployer);
 
   const fx = deploy(fxWasm.wasmHash, [
-    "--admin", deployerPublic,
-    "--crypto_oracle", TESTNET.reflectorOracle,
-    "--fiat_oracle", REFLECTOR_FIAT_ORACLE,
-    "--secondary_oracle", REDSTONE_ADAPTER,
-    "--eur_secondary_oracle", CHAINLINK_PROXY,
-    "--max_staleness_secs", String(STALENESS_SECS),
-    "--fiat_max_staleness_secs", String(FIAT_STALENESS_SECS),
-    "--secondary_max_staleness_secs", String(SECONDARY_STALENESS_SECS),
-    "--depeg_tolerance_bps", String(DEPEG_BPS),
-    "--max_deviation_bps", String(MAX_DEVIATION_BPS),
+    "--config",
+    JSON.stringify({
+      admin: deployerPublic,
+      crypto_oracle: TESTNET.reflectorOracle,
+      fiat_oracle: REFLECTOR_FIAT_ORACLE,
+      secondary_oracle: REDSTONE_ADAPTER,
+      eur_secondary_oracle: CHAINLINK_PROXY,
+      max_staleness_secs: STALENESS_SECS,
+      fiat_max_staleness_secs: FIAT_STALENESS_SECS,
+      secondary_max_staleness_secs: SECONDARY_STALENESS_SECS,
+      eur_secondary_window_secs: EUR_SECONDARY_STALENESS_SECS,
+      depeg_tolerance_bps: DEPEG_BPS,
+      max_deviation_bps: MAX_DEVIATION_BPS,
+    }),
   ]);
   log(`fx-guard ${fx.contractId}`);
   const factory = deploy(factoryWasm.wasmHash, ["--admin", deployerPublic, "--account_wasm_hash", accountWasm.wasmHash]);
@@ -390,13 +398,14 @@ async function main() {
   if (payerKey.rpId !== DEMO_RP_ID) throw new Error(`the demo payer passkey in .env is for ${payerKey.rpId}, not ${DEMO_RP_ID}`);
   const contractorKey = await createSoftwarePasskey(DEMO_RP_ID);
   const pinnedRpIdHash = await rpIdHash(DEMO_RP_ID);
+  const rules = scv.accountRules({ guardian: null, recoveryDelaySecs: 0, rpIdHash: pinnedRpIdHash, requireVerification: false });
   const deployAccount = (pk) =>
     chain.invoke({
       source: relayer,
       feeBump: deployer,
       contractId: factory.contractId,
       method: "deploy_passkey_account",
-      args: [scv.bytes(pk.credentialId), scv.bytes(pk.publicKey), scv.option(null), scv.bytes(pinnedRpIdHash)],
+      args: [scv.bytes(pk.credentialId), scv.bytes(pk.publicKey), rules],
     });
   const payerDeploy = await deployAccount(payerKey);
   const payerAccount = payerDeploy.returnValue;
@@ -423,14 +432,13 @@ async function main() {
     if (signer.rp_id_hash !== bytesToHex(pinnedRpIdHash)) throw new Error(`${account} is not pinned to ${DEMO_RP_ID}`);
   }
   const predicted = (
-    await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), scv.option(null), scv.bytes(pinnedRpIdHash)])
+    await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), rules])
   ).value;
-  if (predicted !== payerAccount) throw new Error("predict_address(credential_id, public_key, guardian, rp_id_hash) does not match the deployed account");
-  const squatGuess = (
-    await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), scv.address(relayer.publicKey()), scv.bytes(pinnedRpIdHash)])
-  ).value;
+  if (predicted !== payerAccount) throw new Error("predict_address(credential_id, public_key, rules) does not match the deployed account");
+  const strangersRules = scv.accountRules({ guardian: relayer.publicKey(), recoveryDelaySecs: 0, rpIdHash: pinnedRpIdHash, requireVerification: false });
+  const squatGuess = (await chain.read(factory.contractId, "predict_address", [scv.bytes(payerKey.credentialId), scv.bytes(payerKey.publicKey), strangersRules])).value;
   if (squatGuess === payerAccount) throw new Error("a different guardian predicted the same address");
-  log(`accounts pinned to sha256(${DEMO_RP_ID}) = ${bytesToHex(pinnedRpIdHash)}; salt binds credential id, public key, RP ID hash and guardian`);
+  log(`accounts pinned to sha256(${DEMO_RP_ID}) = ${bytesToHex(pinnedRpIdHash)}; salt binds the key and every rule of the account`);
 
   // Zero-fee simulation: the deployed account verifies a real assertion.
   const challenge = crypto.getRandomValues(new Uint8Array(32));
@@ -633,7 +641,8 @@ async function main() {
   /* -------- Tx 14: CAP-71 guardian passkey recovery -------- */
   // A guardian-backed account whose guardian is the API's recovery guardian
   // key (not the fee sponsor), so the running API can recover it again
-  // through POST /api/passkey/rotate.
+  // through POST /api/passkey/recover. Its waiting time is the shortest one the
+  // page offers, one minute; the usual one is two days.
   const lostKey = await createSoftwarePasskey(DEMO_RP_ID);
   const replacementKey = await createSoftwarePasskey(DEMO_RP_ID);
   const guardedDeploy = await chain.invoke({
@@ -641,7 +650,11 @@ async function main() {
     feeBump: deployer,
     contractId: factory.contractId,
     method: "deploy_passkey_account",
-    args: [scv.bytes(lostKey.credentialId), scv.bytes(lostKey.publicKey), scv.address(guardian.publicKey()), scv.bytes(pinnedRpIdHash)],
+    args: [
+      scv.bytes(lostKey.credentialId),
+      scv.bytes(lostKey.publicKey),
+      scv.accountRules({ guardian: guardian.publicKey(), recoveryDelaySecs: RECOVERY_TRIAL_SECS, rpIdHash: pinnedRpIdHash, requireVerification: false }),
+    ],
   });
   const recoveryAccount = guardedDeploy.returnValue;
   setup(`paidmark-account-factory.deploy_passkey_account: recovery demo account with CAP-71 guardian ${guardian.publicKey()}`, guardedDeploy, {
@@ -675,17 +688,29 @@ async function main() {
     throw new Error(`guardian payment attempt failed for another reason: ${guardianPaymentRejection}`);
   }
   const signerBefore = (await chain.read(recoveryAccount, "get_signer")).value;
-  const rotation = await chain.invoke({
+  const proposal = await chain.invoke({
     source: relayer,
     feeBump: deployer,
     contractId: recoveryAccount,
-    method: "rotate_passkey",
+    method: "propose_recovery",
     args: [scv.bytes(replacementKey.credentialId), scv.bytes(replacementKey.publicKey)],
     signers: { [recoveryAccount]: guardianSigner },
   });
+  setup(`paidmark-passkey-account.propose_recovery on ${recoveryAccount}, signed by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES)`, proposal, { account: recoveryAccount });
+  let earlyFinish = "accepted";
+  try {
+    await chain.read(recoveryAccount, "finish_recovery", []);
+  } catch (e) {
+    earlyFinish = e?.errorName ?? String(e?.message ?? e);
+  }
+  if (earlyFinish !== "RecoveryNotReady") throw new Error(`finish_recovery before the waiting time was not refused with RecoveryNotReady: ${earlyFinish}`);
+  const waitMs = Number(proposal.returnValue) * 1000 + 8_000 - Date.now();
+  log(`the proposed key waits ${Math.ceil(waitMs / 1000)} s, in which the old one could stop it`);
+  await new Promise((r) => setTimeout(r, Math.max(0, waitMs)));
+  const rotation = await chain.invoke({ source: relayer, feeBump: deployer, contractId: recoveryAccount, method: "finish_recovery", args: [] });
   const signerAfter = (await chain.read(recoveryAccount, "get_signer")).value;
   if (signerAfter.public_key !== bytesToHex(replacementKey.publicKey) || Number(signerAfter.rotation_count) !== 1) {
-    throw new Error("rotate_passkey did not install the replacement passkey");
+    throw new Error("finish_recovery did not install the replacement passkey");
   }
   if (signerAfter.guardian !== guardian.publicKey() || signerAfter.rp_id_hash !== bytesToHex(pinnedRpIdHash)) {
     throw new Error("rotation changed the guardian or the RP ID pin");
@@ -699,7 +724,7 @@ async function main() {
   if (recPreview.value !== true) throw new Error("replacement passkey does not verify after rotation");
   record(
     14,
-    `paidmark-passkey-account.rotate_passkey on ${recoveryAccount}: live CAP-71 guardian recovery, authorized by the guardian through delegate_auth (ADDRESS_WITH_DELEGATES), FeeBumpTransaction; same C... address, guardian payment attempt rejected`,
+    `paidmark-passkey-account.finish_recovery on ${recoveryAccount}: the guardian proposed another key through delegate_auth (CAP-71, ADDRESS_WITH_DELEGATES), and after the account's waiting time of ${RECOVERY_TRIAL_SECS} seconds it took over on the same C... address; finishing earlier was refused with ${earlyFinish}, and so was a payment signed by the guardian`,
     rotation,
     {
       contract: "paidmark-passkey-account",
@@ -712,6 +737,11 @@ async function main() {
       rotationCount: Number(signerAfter.rotation_count),
       replacementVerifyCpuInstructions: recPreview.cpuInstructions,
       guardianPaymentRejection,
+      earlyFinishRejection: earlyFinish,
+      relatedTxs: [
+        { label: "deploy_passkey_account with a guardian", txHash: guardedDeploy.hash },
+        { label: "propose_recovery, signed by the guardian", txHash: proposal.hash },
+      ],
     },
   );
 
@@ -938,6 +968,7 @@ async function main() {
       maxStalenessSecs: STALENESS_SECS,
       fiatMaxStalenessSecs: FIAT_STALENESS_SECS,
       secondaryMaxStalenessSecs: SECONDARY_STALENESS_SECS,
+      eurSecondaryMaxStalenessSecs: EUR_SECONDARY_STALENESS_SECS,
       maxDeviationBps: MAX_DEVIATION_BPS,
       depegToleranceBps: DEPEG_BPS,
       defaultSlippageBps: SLIPPAGE_BPS,
@@ -970,7 +1001,7 @@ async function main() {
       escrowArbiter: arbiter.publicKey(),
       recoveryGuardian: guardian.publicKey(),
       relayerChannel: relayer.publicKey(),
-      note: "Three distinct keys: the fee sponsor only pays FeeBumpTransaction fees (and Testnet demo top-ups), the arbiter only signs reconcile_direct_muxed_deposit, refund_unallocated_deposit and resolve_dispute, the guardian only signs rotate_passkey.",
+      note: "Three distinct keys: the fee sponsor only pays FeeBumpTransaction fees (and Testnet demo top-ups), the arbiter only signs reconcile_direct_muxed_deposit, refund_unallocated_deposit and resolve_dispute, the guardian only signs propose_recovery.",
     },
     unallocatedRefund: {
       invoiceId: id4,
@@ -1002,13 +1033,14 @@ async function main() {
       proofTx: rpTx.hash,
       wrongOriginRpId: PHISHING_RP_ID,
       wrongOriginRejection,
-      accountSalt: "sha256(len(credential_id) || credential_id || public_key || rp_id_hash option || guardian option)",
+      accountSalt: "sha256(len(credential_id) || credential_id || public_key || rp_id_hash option || guardian option || recovery_delay_secs || require_verification)",
     },
     guardianRecovery: {
       account: recoveryAccount,
       guardian: guardian.publicKey(),
       guardianRole: "API recovery guardian (PAIDMARK_GUARDIAN_SECRET), a key separate from the fee sponsor and the arbiter",
-      scope: "rotate_passkey only (contexts_are_recovery_only)",
+      scope: "propose_recovery only",
+      waitSecs: RECOVERY_TRIAL_SECS,
       proofStep: 14,
       proofTx: rotation.hash,
       oldCredentialIdHex: signerBefore.credential_id,

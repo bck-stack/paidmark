@@ -56,13 +56,14 @@ const STEPS = [
   [12, "Pay it in USDC", "the client's passkey"],
   [6, "Approve the first milestone, three payouts", "the client's passkey"],
   [7, "Approve the last milestone, three payouts", "the client's passkey"],
-  [32, "Approve a locked file: the payment opens it", "the client"],
+  [32, "Pay out a locked file that the client's device has opened", "nobody, the device shows its secret"],
+  [35, "Prove that one piece of a file is spoiled and return the money", "nobody, the piece is the proof"],
   [19, "Settle money sent by plain transfer", "nobody, the transfer was enough"],
   [20, "Return a transfer that came too late", "nobody, anyone may send it"],
   [21, "Decide a dispute", "the arbiter"],
   [33, "Open the second sealed offer and pay the middle", "nobody, both seals were signed before"],
   [34, "Check an income proof and write it down", "nobody, the proof is enough"],
-  [14, "Replace a lost passkey", "the guardian"],
+  [14, "Put the proposed passkey on an account after the wait", "nobody, the guardian proposed it before"],
 ];
 const xlm = (stroops) => (Number(stroops) / 1e7).toFixed(5);
 

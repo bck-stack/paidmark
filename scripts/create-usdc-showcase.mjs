@@ -45,7 +45,7 @@ async function main() {
       webhookUrl: "demo-studio",
     });
     const id = created.invoiceId;
-    // The studio's server stays off until the simulations below are done: after a delivery a release has to carry the key to its file.
+    // The studio's server stays off until the simulations below are done: once a file is delivered, a release sets the money aside and pays nothing yet.
     await call(api.base, "POST", `/api/invoices/${id}/studio`, { online: false });
     log(`created #${id} at ${created.muxedAddress} (tx ${created.txHash}); live quote ${fromE7(created.quote.pay_amount_stroops)} USDC`);
 

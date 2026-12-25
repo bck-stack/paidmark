@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { confirmSigned, RPC_BUSY_CODE, sendAndConfirm, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
+import { confirmSigned, RPC_BUSY_CODE, sendAndConfirm, sendSigned, TransactionFailedError, withNewEnvelope, withRpcRetry } from "../src/rpc-retry.js";
 import { nativeBalanceStroops } from "../src/stellar.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
@@ -169,7 +169,7 @@ describe("nativeBalanceStroops", () => {
   });
 });
 
-describe("withFreshSequence", () => {
+describe("withNewEnvelope", () => {
   /** `TransactionResult` as a node sends it; with `inner` it is the answer to a fee bump. */
   const refusedWith = (code: number, inner?: number) => {
     const b = Buffer.alloc(inner === undefined ? 16 : 64);
@@ -186,19 +186,31 @@ describe("withFreshSequence", () => {
 
   it.each([[refusedWith(-5)], [refusedWith(-13, -5)]])("builds a new envelope when a node was a ledger behind", async (refused) => {
     const { n, job } = counted((await nodeAnswering(refused, accepted)).url);
-    await expect(withFreshSequence(job, [1, 1])).resolves.toHaveProperty("hash");
+    await expect(withNewEnvelope(job, [1, 1])).resolves.toHaveProperty("hash");
     expect(n.built).toBe(2);
   });
 
   it("reports it when the number stays wrong", async () => {
     const { n, job } = counted((await nodeAnswering(refusedWith(-13, -5))).url);
-    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -5, message: expect.stringContaining("transaction rejected: AAAA") });
+    await expect(withNewEnvelope(job, [1, 1])).rejects.toMatchObject({ code: -5, message: expect.stringContaining("transaction rejected: AAAA") });
     expect(n.built).toBe(3);
+  });
+
+  it("builds a new one after a failure that no contract explains, and stops when it keeps failing", async () => {
+    let built = 0;
+    const job = async () => {
+      if (++built === 1) throw new TransactionFailedError("ab".repeat(32));
+      return "done";
+    };
+    await expect(withNewEnvelope(job, [1, 1])).resolves.toBe("done");
+    built = 0;
+    await expect(withNewEnvelope(async () => (built++, Promise.reject(new TransactionFailedError("cd"))), [1, 1])).rejects.toThrow("transaction cd failed");
+    expect(built).toBe(3);
   });
 
   it("repeats no other refusal", async () => {
     const { n, job } = counted((await nodeAnswering(refusedWith(-13, -9))).url);
-    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -9 });
+    await expect(withNewEnvelope(job, [1, 1])).rejects.toMatchObject({ code: -9 });
     expect(n.built).toBe(1);
   });
 });

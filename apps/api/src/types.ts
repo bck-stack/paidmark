@@ -642,6 +642,8 @@ export interface CctpReceiveResult {
 }
 
 export interface StatsInfo {
+  /** The guard's answer about its price sources, with the age of every price. */
+  prices: FxHealthJson;
   algorithm: "SHA-256";
   snapshot: StatsSnapshot;
   sha256: string;
@@ -685,7 +687,8 @@ export interface ApiService {
   /** `confirmHash` is the SHA-256 of a secret on the client's device, which confirms a locked file after its check. */
   releasePrepare(id: number, milestoneIndex: number, confirmHash?: string): Promise<PrepareInfo>;
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson | WalletSigJson): Promise<{ action: string; signedBy: "passkey" | "wallet"; txHash: string; tx: TxInfo; result: unknown }>;
-  releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
+  /** `awarded`: the money is set aside and only the studio has the key; `confirmSecret` lets the visitor's device settle. */
+  releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown; awarded?: boolean; confirmSecret?: string }>;
   /** `execute: true` cancels via `cancel_invoice` and needs the invoice's `cancelCode`. */
   refund(id: number, execute: boolean, cancelCode?: string): Promise<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>;
   /** Needs the per-invoice `cancelCode` returned by `createInvoice` (403 `InvalidCancelCode` otherwise). */

@@ -2,7 +2,7 @@
 
 ![Paidmark CI](https://github.com/bck-stack/paidmark/actions/workflows/ci.yml/badge.svg)
 
-**Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press with a finger pays you and opens the file, in the same transaction.
+**Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press with a finger opens the file, and the contract pays you once the file has turned out to be the one you promised. If it has not, the money goes back.
 
 <p align="center">
   <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, presses a finger, and the finished file opens as the studio is paid."></a>
@@ -16,13 +16,13 @@
 
 No wallet, no sign-up, no install. Everything uses test money.
 
-1. **Open the [locked work](https://paidmark.onrender.com/?view=work).** You are the client. The logo is finished and your payment already waits in the contract. Open up to five squares of the picture for free.
-2. **Press your finger.** The studio is paid, the key to the file is published, and the picture opens. The page shows how many seconds it took and links the transaction.
-3. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. The invoice is paid and the 0.50 is back in the same transaction.
+1. **Open the [locked work](https://paidmark.onrender.com/?view=work).** You are the client. The logo is finished and your payment already waits in the contract. Open up to five squares of the picture for free: these are the real pixels, and the rest stays shut.
+2. **Press your finger.** The money is set aside for the studio, the key is published, your device opens the picture, compares every piece with the ledger, and only then the studio is paid. That is one press; the page shows how many seconds it took and links the transactions.
+3. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. Two transactions: your transfer, then the one that pays the invoice and sends the 0.50 back.
 4. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
 5. **Be the seller.** **Bill a client of your own** makes an invoice, a QR code and a link. Drop an e-invoice you already have and the form fills itself; the file stays on your device.
 6. **Only money in the bank?** Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. The SDF Test Anchor plays the bank, and the invoice pays itself when the money arrives.
-7. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link. Then try to claim one dollar more with the same proof.
+7. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link: at least this much, from at least this many different accounts. Then try to claim one dollar more with the same proof.
 
 ## The problem
 
@@ -33,23 +33,26 @@ An escrow answers half of it: the money is there. But the file and the money sti
 ## How it works
 
 1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
-2. **The studio's browser locks the file** with a fresh key and puts one hash on the ledger. That hash fixes the finished file, the locked file, the key, the preview and every square of the picture.
-3. **The client looks.** The locked file is already on their device. They open five squares of their choice, and each one is compared with the ledger.
-4. **The approval pays and opens.** `release_milestone` refuses to pay unless the transaction carries the key with the hash the studio fixed. It splits the money between contractor, tax account and studio, and the key is on the ledger from then on.
+2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
+3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger.
+4. **The approval sets the money aside.** From here on no refund and no dispute can take it from the studio. Only now is the key published, so a payment that fails gives nothing away.
+5. **The client's device checks, then the contract pays.** If every piece opens as promised, the device hands over a secret and the contract splits the money between contractor, tax account and studio. If one piece does not, that piece is the proof: `prove_bad_piece` opens it inside the contract and returns the money. Nobody decides, the ledger computes it.
 
 If something else happens:
 
 | | What the contract does |
 | --- | --- |
-| The client goes silent | The contractor claims after 7 days. |
+| The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. |
+| The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. |
+| The key never comes | After 3 days anyone may send the money back to the client. |
 | The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. |
 | They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. |
 | Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. |
 | The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. |
 | A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. |
-| The phone is lost | A recovery file puts a new key on the account, with Paidmark switched off. |
-| You need to show an income | A proof says "paid at least this much since that day". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. |
-| The studio's server is down | The approval still pays and opens the file. The server hears about it when it is back. |
+| The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. |
+| You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. |
+| The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. |
 | Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. |
 
 ### Stellar parts it needs
@@ -67,7 +70,7 @@ If something else happens:
 | --- | --- | --- | --- | --- |
 | The client needs | a phone with Face ID, any wallet, or a bank account through an exchange | a Stellar wallet that signs the API's transaction | a euro bank account | a Wise or bank account |
 | Money waits until the work is approved | yes, in a contract | yes, in a contract | no | no |
-| The file opens with the payment | yes, one transaction | not part of it | outside the payment | outside the payment |
+| The file opens with the payment | yes, and the money returns if it opens to something else | not part of it | outside the payment | outside the payment |
 | Work is not right | the two agree on a split, the arbiter they named decides, or the deadline does | the dispute resolver role decides | outside the payment | outside the payment |
 | Client goes silent | the contractor claims after 7 days | release signer and dispute resolver roles decide | nothing to claim | nothing to claim |
 | A payment without a reference | finds its invoice by its address | goes to the escrow's address | matched by the reference text | matched by the reference text |
@@ -85,10 +88,10 @@ Every contract call, quote, passkey check and payment runs on **Stellar Testnet 
 - **The invoice on the locked-work page was paid in advance** with test money, so you can start at the approval. The account that paid it becomes yours with your first touch; after that only your key can approve.
 - **The studio in the demo is a program.** It delivers a few seconds after a payment, always seals 50%, and lets you play its arbiter.
 - **A demo client** with a key on the server pays for visitors who have no biometric device. Its buttons say so.
-- **The server keeps the locked file and its key** until the payment, so whoever runs it could read a file. It cannot exchange one, because the hash on the ledger would not fit.
+- **The server keeps the locked file and its key** until the approval, so whoever runs it could read a file. It cannot exchange one, because the hashes on the ledger would not fit. A studio can also keep the key in its own browser; then it has to come back to hand it over.
 - **The sample income** belongs to the demo studio, and its secret is public, so every visitor can try the proof. With your own paid invoices the secret is made in your browser and stays there.
-- **The keys of the proof system** come from a setup with one contributor, me, on top of a public ceremony. That is enough for test money and would not be for real money: whoever kept the secret of that step could make false proofs.
-- **A file that opens but is poor work** needs a dispute before the payment. The contract cannot take money back after it. Five squares show a file that is half broken in about 97 of 100 cases, and one that is a tenth broken in about 41.
+- **The keys of the proof system** come from a public ceremony and two contributions on top of it, one on my computer and one on a fresh GitHub Actions machine. I started both, so that is enough for test money and would not be for real money: whoever kept the secrets of all contributions could make false proofs.
+- **A file that opens as promised but is poor work** needs a dispute before the approval. The contract can compare bytes, it cannot judge a design.
 
 | Contract on Testnet | Address |
 | --- | --- |
@@ -145,13 +148,13 @@ Both are short files without dependencies, and the test suite runs them against 
 | Area | Limit |
 | --- | --- |
 | Contracts | Testnet only, no external audit. Admin and arbiter keys are single keys. |
-| Files | 8 MB each. Squares for pictures only; other files get a preview that the studio adds. |
+| Files | 8 MB each. Parts to open before paying: PNG, JPEG and WebP pictures, PDF, sound, film, text and code, Word, PowerPoint, Excel and ZIP. The server cuts them again and compares; it cannot do that for PDF, sound and film, and the page says so. Other files get a preview that the studio adds. |
 | E-invoices | Read from UBL and CII, also inside a PDF. Paidmark does not check whether a document meets the tax rules of any country. |
 | EURC | Testnet EURC has no market, so the demo pays from a stock filled at Circle's faucet. When it is empty, the payment goes on in USDC, which the same invoice accepts. |
 | Demo money | At most 50 EUR (55 USD) per invoice; larger ones need your own Testnet funds. |
-| Exchange rate | A payment more than 1.5% away from the recorded quote is refused until the seller refreshes it. With only one price source, invoices above 1,000 USD are refused. |
-| Income proofs | The last 32 payments of one account. A payment from a friend counts like any other, and the crowd you hide in is as large as the number of accounts that have counted an income here. |
-| Recovery | The way back into an account is a file that only its owner has. Whoever loses both the device and the file loses the account. Choosing the server's helper instead means trusting its operator. |
+| Exchange rate | A payment more than 1.5% away from the recorded quote is refused until the seller refreshes it. With only one price source, invoices above 1,000 USD are refused. The age of every price is on the [stats page](https://paidmark.onrender.com/?view=stats). |
+| Income proofs | The last 32 payments of one account. The number of payers is a number of accounts, not of people: it makes paying yourself in circles harder, not impossible. The crowd you hide in is as large as the number of accounts that have counted an income here. |
+| Recovery | The way back into an account is a file that only its owner has, and it takes 2 days. Whoever loses both the device and the file loses the account. Choosing the server's helper instead means trusting its operator. |
 | Transfers to `W...` | A plain transfer to the shared address needs the escrow arbiter to match it, within 7 days. The checkout therefore shows the payer's own address, which needs nobody. |
 | Exchanges | Not tried. A sender that only supports `G...` addresses cannot pay a contract address. |
 | Arbitration | No service comes with it. The two sides name a person, or rely on the split and the deadline. |

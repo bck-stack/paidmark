@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { Address, Keypair, buildAuthorizationEntryPreimage, inspectAuthEntry, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, buildAuthorizationEntryPreimage, inspectAuthEntry, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
   TESTNET,
   authorizeWithDelegates,
   buildWebAuthnSigScVal,
-  contractErrorCode,
+  PaidmarkContractError,
+  contractFailure,
   createSoftwarePasskey,
   explorerTx,
   scv,
@@ -110,13 +111,13 @@ describe("CAP-71 delegated guardian signing", () => {
   });
 });
 
-describe("contractErrorCode", () => {
-  const event = (topics: xdr.ScVal[], data: xdr.ScVal) =>
+describe("contractFailure", () => {
+  const event = (topics: xdr.ScVal[], data: xdr.ScVal, from?: string) =>
     new xdr.DiagnosticEvent({
       inSuccessfulContractCall: false,
       event: new xdr.ContractEvent({
         ext: xdr.ExtensionPoint.v0(),
-        contractId: null,
+        contractId: from ? new xdr.ContractId(StrKey.decodeContract(from)) : null,
         type: xdr.ContractEventType.diagnostic,
         body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics, data })),
       }),
@@ -124,8 +125,19 @@ describe("contractErrorCode", () => {
 
   it("finds the contract error of a transaction that failed on the ledger", () => {
     const error = xdr.ScVal.scvError(xdr.ScError.sceContract(22));
-    expect(contractErrorCode([event([scv.symbol("fn_call")], xdr.ScVal.scvVoid()), event([scv.symbol("error"), error], xdr.ScVal.scvVoid())])).toBe(22);
-    expect(contractErrorCode([event([scv.symbol("fn_return")], xdr.ScVal.scvVoid())])).toBeNull();
-    expect(contractErrorCode([])).toBeNull();
+    expect(contractFailure([event([scv.symbol("fn_call")], xdr.ScVal.scvVoid()), event([scv.symbol("error"), error], xdr.ScVal.scvVoid())])).toEqual({ code: 22, raisedBy: "paidmark" });
+    expect(contractFailure([event([scv.symbol("fn_return")], xdr.ScVal.scvVoid())])).toBeNull();
+    expect(contractFailure([])).toBeNull();
+  });
+
+  it("tells a coin that refused from a contract of Paidmark, and skips errors that were caught", () => {
+    const raised = (code: number, from: string) => event([scv.symbol("error"), xdr.ScVal.scvError(xdr.ScError.sceContract(code))], xdr.ScVal.scvVoid(), from);
+    const escrow = "CDOQYXNUV674DHCFI4KEMK7EGG34Q2XNCBEPJNIFOQOSINLPJKUGC5HN";
+    expect(contractFailure([raised(10, TESTNET.usdcSac), raised(10, escrow)])).toEqual({ code: 10, raisedBy: "token" });
+    expect(contractFailure([raised(10, escrow)])).toEqual({ code: 10, raisedBy: "paidmark" });
+    expect(contractFailure([raised(10, TESTNET.usdcSac), raised(16, escrow)])).toEqual({ code: 16, raisedBy: "paidmark" });
+    const short = new PaidmarkContractError("HostError: Error(Contract, #10)", "token");
+    expect([short.errorName, short.message]).toEqual(["TokenBalanceTooLow", "The coin's own contract refused the payment: the balance is too small."]);
+    expect(new PaidmarkContractError("HostError: Error(Contract, #10)").errorName).toBe("InvalidMilestoneBps");
   });
 });

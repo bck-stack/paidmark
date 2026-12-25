@@ -265,6 +265,7 @@ export interface StatsSnapshot {
 export type StatsRun = HeartbeatRun & { fingerprintValid: boolean };
 
 export interface StatsInfo {
+  prices: FxHealthJson;
   algorithm: "SHA-256";
   snapshot: StatsSnapshot;
   sha256: string;
@@ -674,8 +675,9 @@ export const api = {
   /** No `result` means that the money is set aside for a locked file, which opens now. */
   releaseSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson | null }>("POST", `/api/invoices/${id}/release/submit`, body),
+  /** `confirmSecret` comes when only the studio has the key: this device settles once it has checked the file. */
   releaseDemo: (id: number, milestoneIndex: number) =>
-    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null; returnedStroops?: string }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
+    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null; returnedStroops?: string; confirmSecret?: string }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
   /** Pays for an opened file, with the secret behind `confirmHash`. */
   settle: (id: number, milestoneIndex: number, secret: string) =>
     call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/settle`, { secret }),

@@ -43,17 +43,31 @@ export class TransactionRejectedError extends Error {
 }
 
 /**
- * Runs `job`, which reads the sequence number, builds one transaction and sends it, and runs it again
- * after `txBAD_SEQ`. The nodes behind one RPC address close a ledger at slightly different moments, so
- * right after a transaction one of them can still be a ledger behind. The refused envelope can never be
- * applied, so a new one with the current number cannot pay twice.
+ * A ledger holds the transaction as failed, and no contract gave a reason: somebody else's transaction
+ * got in between the simulation and the ledger, and the call needed an entry the simulation had not seen.
+ * Two invoices made in the same ledger do that, because both simulations saw the same next number.
  */
-export async function withFreshSequence<T>(job: () => Promise<T>, delaysMs: readonly number[] = [1_500, 3_000]): Promise<T> {
+export class TransactionFailedError extends Error {
+  constructor(readonly hash: string) {
+    super(`transaction ${hash} failed with status FAILED`);
+    this.name = "TransactionFailedError";
+  }
+}
+
+const mayBeBuiltAgain = (e: unknown) => e instanceof TransactionFailedError || (e instanceof TransactionRejectedError && e.code === TX_BAD_SEQ);
+
+/**
+ * Runs `job`, which simulates, builds one transaction and sends it, and runs it again when the world had
+ * moved on in between: after a failure without a reason, and after `txBAD_SEQ`, because the nodes behind
+ * one RPC address close a ledger at slightly different moments. Neither envelope can be applied any more,
+ * so a new one cannot pay twice.
+ */
+export async function withNewEnvelope<T>(job: () => Promise<T>, delaysMs: readonly number[] = [1_500, 3_000]): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await job();
     } catch (e) {
-      if (!(e instanceof TransactionRejectedError) || e.code !== TX_BAD_SEQ || attempt >= delaysMs.length) throw e;
+      if (!mayBeBuiltAgain(e) || attempt >= delaysMs.length) throw e;
       await pause(delaysMs[attempt]!);
     }
   }

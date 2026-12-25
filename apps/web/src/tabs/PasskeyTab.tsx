@@ -56,7 +56,7 @@ export function PasskeyTab({
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [recovery, setRecovery] = useState<RecoveryChoice>("own");
   const [onChain, setOnChain] = useState<PasskeyAccountInfo | null>(null);
-  const [waitSecs, setWaitSecs] = useState(RECOVERY_TRIAL_SECS);
+  const [waitSecs, setWaitSecs] = useState(RECOVERY_DELAY_SECS);
   const [reads, setReads] = useState(0);
   const reread = useCallback(() => setReads((n) => n + 1), []);
 
@@ -206,8 +206,8 @@ export function PasskeyTab({
               <label className="mt-2 block border-t border-line pt-3 text-[13px]">
                 <span className="font-semibold">A new key has to wait before it takes over</span>
                 <select className={`${inputClass} mt-1`} value={waitSecs} onChange={(e) => setWaitSecs(Number(e.target.value))} data-testid="recovery-wait">
-                  <option value={RECOVERY_TRIAL_SECS}>1 minute, to try the recovery here</option>
                   <option value={RECOVERY_DELAY_SECS}>2 days, for an account in use</option>
+                  <option value={RECOVERY_TRIAL_SECS}>1 minute, to try the recovery now</option>
                 </select>
                 <span className="mt-1 block text-[12px] text-ink-faint">In that time your current key can stop a recovery you did not ask for.</span>
               </label>

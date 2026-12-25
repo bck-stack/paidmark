@@ -14,7 +14,7 @@ import { p256 } from "@noble/curves/nist.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { base64UrlEncode, bytesEqual, bytesToHex, hexToBytes, utf8 } from "./bytes.js";
-import { PaidmarkContractError, parseContractErrorCode } from "./errors.js";
+import { PaidmarkContractError, TOKEN_ERRORS, parseContractErrorCode } from "./errors.js";
 import { isPayoutAddress, type RecoveryFile } from "./recovery-file.js";
 import { PaidmarkStellar, TESTNET, friendbotFund, scv, type InvokeResult } from "./stellar.js";
 import { importSoftwarePasskey, rpIdHash, signWithSoftwarePasskey, type SoftwarePasskey } from "./webauthn.js";
@@ -57,17 +57,9 @@ const TOKENS = [
   { symbol: "XLM", tokenId: TESTNET.nativeSac },
 ] as const;
 
-/** Error codes of Stellar's own token contract, which are not Paidmark's. */
-const TOKEN_ERRORS: Record<number, string> = {
-  6: "the address is not an open Stellar account yet",
-  10: "the balance is too small",
-  11: "the address may not hold this token",
-  13: "the address has not opted in to this token (no trustline)",
-};
-
 const reasonOf = (e: unknown): string => {
   const code = e instanceof PaidmarkContractError ? e.code : parseContractErrorCode(String(e));
-  if (code !== null) return TOKEN_ERRORS[code] ?? `the token contract refused it (#${code})`;
+  if (code !== null) return TOKEN_ERRORS[code]?.message ?? `the token contract refused it (#${code})`;
   return (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 160);
 };
 

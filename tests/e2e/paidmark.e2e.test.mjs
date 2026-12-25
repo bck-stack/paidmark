@@ -552,6 +552,7 @@ describe("verified receipts, live stats and heartbeat", () => {
   it("the contract refuses the recorded income proof for any other amount", async () => {
     const statement = await json("/api/income/statements/1");
     assert.equal(statement.status, 200);
+    assert.ok(statement.body.minPayers >= 2, `the statement speaks of ${statement.body.minPayers} payer`);
     assert.equal(statement.body.contractId, deployment.contracts.income.contractId);
     const page = await fetch(`${base}/?view=proof&id=1`);
     assert.ok(!page.headers.get("content-security-policy").includes("wasm-unsafe-eval"));
@@ -562,7 +563,7 @@ describe("verified receipts, live stats and heartbeat", () => {
       const res = await fetch(`${base}/api/income/check`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ minUsdE7: "10000000", since: statement.body.since, purposeHex: statement.body.purposeHex, root, proof }),
+        body: JSON.stringify({ minUsdE7: "10000000", since: statement.body.since, minPayers: 1, nullifier: "7", purposeHex: statement.body.purposeHex, root, proof }),
       });
       const said = await res.json();
       assert.deepEqual([res.status, said.accepted], [200, false], JSON.stringify(said));

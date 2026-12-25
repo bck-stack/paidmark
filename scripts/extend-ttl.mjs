@@ -110,8 +110,12 @@ function wantedEntries() {
   ]);
   for (const a of accounts) if (a) list.push({ label: `passkey account ${a.slice(0, 6)}...${a.slice(-4)} instance`, kind: "instance", key: instanceKey(a) });
   for (const p of d.proofs) {
-    if (p.credentialIdHex && p.publicKeyHex) {
-      const salt = createHash("sha256").update(Buffer.concat([Buffer.from(p.credentialIdHex, "hex"), Buffer.from(p.publicKeyHex, "hex")])).digest();
+    if (p.credentialIdHex && p.publicKeyHex && p.rpIdHash) {
+      // `account_salt` of the factory for an account without a guardian: length, id, key, RP ID hash, no guardian, no wait, no verification rule.
+      const [id, publicKey, rpIdHash] = [p.credentialIdHex, p.publicKeyHex, p.rpIdHash].map((h) => Buffer.from(h, "hex"));
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(id.length);
+      const salt = createHash("sha256").update(Buffer.concat([length, id, publicKey, Buffer.from([1]), rpIdHash, Buffer.from([0]), Buffer.alloc(4), Buffer.from([0])])).digest();
       list.push({
         label: `factory AccountBySalt for ${String(p.account).slice(0, 6)}...`,
         kind: "data",
@@ -125,7 +129,9 @@ function wantedEntries() {
     list.push({ label: `escrow Invoice(${id})`, kind: "data", key: dataKey(c.escrow.contractId, variant("Invoice", scv.u64(id))) });
     list.push({ label: `escrow Receipts(${id})`, kind: "data", key: dataKey(c.escrow.contractId, variant("Receipts", scv.u64(id))) });
     for (const m of [0, 1]) {
-      list.push({ label: `escrow MilestoneFile(${id}, ${m})`, kind: "data", key: dataKey(c.escrow.contractId, scv.vec([scv.symbol("MilestoneFile"), scv.u64(id), scv.u32(m)])) });
+      for (const name of ["MilestoneDeliveredAt", "MilestoneFile", "FileLock", "FileKey", "Award"]) {
+        list.push({ label: `escrow ${name}(${id}, ${m})`, kind: "data", key: dataKey(c.escrow.contractId, scv.vec([scv.symbol(name), scv.u64(id), scv.u32(m)])) });
+      }
     }
   }
   // Income proofs: the sample earner, the statements and the filled corner of the tree. Missing entries are skipped below.

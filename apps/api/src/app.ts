@@ -816,7 +816,8 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const { milestoneIndex } = schemas.releaseDemo.parse(req.body ?? {});
       return mutate(
         () => service.releaseDemo(id, milestoneIndex),
-        (r) => (r.receipt ? afterRelease(id, milestoneIndex, r.txHash) : afterReturn(id, r.txHash)),
+        // With `awarded` the money is only set aside: nothing has moved yet.
+        (r) => (r.receipt ? afterRelease(id, milestoneIndex, r.txHash) : r.awarded ? undefined : afterReturn(id, r.txHash)),
       );
     }),
   );
@@ -1267,7 +1268,8 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // Demo only: a paid and delivered invoice for the first page, and the change of its account's key to the visitor's.
   app.post(
     "/api/ready",
-    rateLimit(8, 60_000),
+    // A waiting page asks 6 times a minute, and several visitors may share one address.
+    rateLimit(60, 60_000),
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const { rpId, kind } = schemas.readyLend.parse(req.body);

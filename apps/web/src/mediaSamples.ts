@@ -17,7 +17,12 @@ const FRAMES = 24;
 const FRAME_WIDTH = 1_280;
 const FILM_WAIT_MS = 15_000;
 
-const time = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+/** A place in a recording. `step` is how far apart the parts are: with less than two seconds, tenths tell them apart. */
+export const timeLabel = (secs: number, step: number): string => {
+  const tenths = Math.floor(secs * 10 + 1e-6);
+  const s = Math.floor(tenths / 10);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}${step < 2 ? `.${tenths % 10}` : ""}`;
+};
 const fits = (parts: Uint8Array[]) => parts.reduce((n, p) => n + p.length, 0) <= PARCEL_MAX_SAMPLES_BYTES;
 /** `n` numbers from 0 to `of` - 1, evenly apart. */
 const spread = (n: number, of: number): number[] => (of <= n ? Array.from({ length: of }, (_, i) => i) : Array.from({ length: n }, (_, i) => Math.floor((i * of) / n)));
@@ -91,7 +96,7 @@ export function clips(sound: Float32Array, rate: number): Samples | null {
   return {
     grid: null,
     type: "audio/wav",
-    labels: starts.map((s) => `${time(s)} to ${time(s + length)}`),
+    labels: starts.map((s) => `${timeLabel(s, length)} to ${timeLabel(s + length, length)}`),
     parts: starts.map((s) => wav(sound.subarray(Math.round(s * rate), Math.round((s + length) * rate)), rate)),
   };
 }
@@ -144,7 +149,7 @@ async function cutFilm(file: File): Promise<Work | null> {
       if (!blob) return null;
       type = blob.type;
       parts.push(new Uint8Array(await blob.arrayBuffer()));
-      labels.push(`Frame at ${time(at)}`);
+      labels.push(`Frame at ${timeLabel(at, film.duration / FRAMES)}`);
       if (i === FRAMES / 2) preview = await blurred(canvas);
     }
     return { preview, samples: fits(parts) ? { grid: null, type, labels, parts } : null };

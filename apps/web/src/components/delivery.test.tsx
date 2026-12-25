@@ -202,6 +202,15 @@ describe("what the client sees", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
+  it("after a dispute the page names the split both sides settled on", async () => {
+    answer(view());
+    parts();
+    vi.spyOn(api, "parcelKey").mockResolvedValue({ keyHex: parcel.keyHex, waitsFor: null });
+    show({ ...approved(), award_bps: 5_500 });
+    await screen.findByTestId("parcel-save-0");
+    expect(text("parcel-money-0")).toContain("The contract pays 55% to the studio and 45% back to you, as settled, at");
+  });
+
   it("waits for a studio that keeps its key, and takes the key from the ledger once it is there", async () => {
     await make({ keyAt: "studio" });
     answer(view());

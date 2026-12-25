@@ -43,6 +43,7 @@ import {
   Keypair,
   TESTNET,
   PaidmarkStellar,
+  RECOVERY_TRIAL_SECS,
   auditRecoveryHtml,
   ensureXlmBalance,
   errorMessage,
@@ -354,7 +355,7 @@ async function main() {
     const pin = state.deployment.rpIdPinning;
     assert(pin && /^[0-9a-f]{64}$/.test(pin.rpIdHash), "no rpIdPinning record");
     assert(pin.wrongOriginRejection === "RpIdMismatch", `wrong-origin rejection was ${pin.wrongOriginRejection}`);
-    assert(/guardian/.test(pin.accountSalt) && /rp_id_hash/.test(pin.accountSalt) && /public_key/.test(pin.accountSalt), "salt binding of key, RP ID hash and guardian not recorded");
+    for (const part of ["public_key", "rp_id_hash", "guardian", "recovery_delay_secs", "require_verification"]) assert(pin.accountSalt.includes(part), `the address does not depend on ${part}`);
     const proof = state.deployment.proofs.find((p) => p.txHash === pin.proofTx);
     assert(proof, "RP-ID proof tx missing from proofs");
     return `${pin.rpId} sha256 ${pin.rpIdHash.slice(0, 10)}..., proof ${pin.proofTx.slice(0, 10)}...`;
@@ -485,7 +486,7 @@ async function main() {
       return "same key, other RP ID: RpIdMismatch";
     });
 
-    await check("CAP-71 guardian recovery: POST /api/passkey/rotate swaps the passkey on the same C... address", async () => {
+    await check("CAP-71 guardian recovery: POST /api/passkey/recover proposes a new passkey, which takes over the same C... address after the waiting time", async () => {
       const lost = await createSoftwarePasskey("paidmark.local");
       const d = await ok("POST", "/api/passkey/deploy", {
         credentialIdHex: bytesToHex(lost.credentialId),
@@ -493,10 +494,11 @@ async function main() {
         fundTestXlm: false,
         rpId: lost.rpId,
         enableGuardian: true,
+        recoveryDelaySecs: RECOVERY_TRIAL_SECS,
       });
       assert(d.guardian === health.guardianPublicKey && d.guardianIsApiGuardian && /^[0-9a-f]{32}$/.test(d.recoveryCode ?? ""), "no API guardian or recovery code");
       assert(d.guardian !== health.sponsorPublicKey, "the guardian is the fee sponsor");
-      const bad = await api("POST", "/api/passkey/rotate", {
+      const bad = await api("POST", "/api/passkey/recover", {
         accountId: d.accountAddress,
         newCredentialId: "aa",
         newPublicKey: bytesToHex(lost.publicKey).replace(/..$/, "00"),
@@ -504,14 +506,18 @@ async function main() {
       });
       assert(bad.status === 403 && bad.json.code === "InvalidRecoveryCode", `wrong code got ${bad.status}`);
       const next = await createSoftwarePasskey("paidmark.local");
-      const r = await ok("POST", "/api/passkey/rotate", {
+      const r = await ok("POST", "/api/passkey/recover", {
         accountId: d.accountAddress,
         newCredentialId: bytesToHex(next.credentialId),
         newPublicKey: bytesToHex(next.publicKey),
         newRpId: next.rpId,
         recoveryCode: d.recoveryCode,
       });
-      assert(r.accountId === d.accountAddress && r.feeBumped && /^[0-9a-f]{64}$/.test(r.txHash), "rotation not fee bumped");
+      assert(r.accountId === d.accountAddress && r.tx.feeBumped && /^[0-9a-f]{64}$/.test(r.txHash), "the proposal was not fee bumped");
+      const early = await api("POST", "/api/passkey/recover/finish", { accountId: d.accountAddress });
+      assert(early.status === 409 && early.json.code === "RecoveryNotReady", `finishing at once answered ${early.status} ${early.json.code}`);
+      await new Promise((go) => setTimeout(go, r.readyAt * 1000 + 8_000 - Date.now()));
+      const done = await ok("POST", "/api/passkey/recover/finish", { accountId: d.accountAddress });
       const info = await ok("GET", `/api/passkey/${d.accountAddress}`);
       assert(info.credentialIdHex === bytesToHex(next.credentialId) && info.rotationCount === 1, "get_signer does not show the new key");
       const challenge = crypto.getRandomValues(new Uint8Array(32));
@@ -519,7 +525,7 @@ async function main() {
       const old = await api("POST", "/api/passkey/verify", { accountAddress: d.accountAddress, challengeHex32: bytesToHex(challenge), ...sigDataToJson(await signWithSoftwarePasskey(lost, challenge)) });
       assert(fresh.status === 200 && fresh.json.verified === true, "replacement key does not verify");
       assert(old.status === 422, `lost key still verifies (${old.status})`);
-      return `${d.accountAddress.slice(0, 8)}... rotated in ${r.txHash.slice(0, 10)}..., old key rejected`;
+      return `${d.accountAddress.slice(0, 8)}... taken over in ${done.txHash.slice(0, 10)}... after ${r.waitSecs} s, old key rejected`;
     });
 
     await check("POST /api/invoices/create rejects splits that do not sum to 10,000 bps", async () => {

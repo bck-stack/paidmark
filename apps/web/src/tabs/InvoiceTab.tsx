@@ -9,6 +9,7 @@ import { expiryDaysFor, type EInvoice } from "../einvoice";
 import { SplitEditor, recipientProblem, type SplitRow } from "../components/SplitEditor";
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
+import { rememberIssued } from "../ownInvoices";
 import { payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, usd } from "../format";
@@ -50,7 +51,8 @@ interface Created {
 export function InvoiceTab(props: {
   state: AppState | null;
   wallet: WalletRecord | null;
-  onCreated: () => void;
+  /** With the number of a new invoice, or without one when an invoice changed. */
+  onCreated: (invoiceId?: number) => void;
   openInvoice: (id: number) => void;
   /** Switches to tab 1 so a visitor without a passkey can create one. */
   openPasskeyTab?: () => void;
@@ -82,7 +84,8 @@ function SingleInvoice({
 }: {
   state: AppState | null;
   wallet: WalletRecord | null;
-  onCreated: () => void;
+  /** With the number of a new invoice, or without one when an invoice changed. */
+  onCreated: (invoiceId?: number) => void;
   openInvoice: (id: number) => void;
 }) {
   const { copy, mode } = useMode();
@@ -115,6 +118,8 @@ function SingleInvoice({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [payError, setPayError] = useState<string | null>(null);
+  const escrowId = state?.deployment.contracts.escrow.contractId;
   const [webhookUrl, setWebhookUrl] = useState("");
   const [created, setCreated] = useState<Created | null>(null);
   const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null } | null>(null);
@@ -230,7 +235,8 @@ function SingleInvoice({
       const r = await api.createInvoice({ ...invoiceBody(), webhookUrl: webhookUrl.trim() || DEMO_STUDIO });
       ensureLinkSecret(r.invoiceId);
       setCreated({ ...r, pay, currency, amount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
-      onCreated();
+      if (escrowId) rememberIssued(escrowId, r.invoiceId);
+      onCreated(r.invoiceId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -253,7 +259,8 @@ function SingleInvoice({
       const r = await api.submitCreate({ prepareId: prep.prepareId, webhookUrl: webhookUrl.trim() || DEMO_STUDIO, ...sigDataToJson(sig) });
       ensureLinkSecret(r.invoiceId);
       setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
-      onCreated();
+      if (escrowId) rememberIssued(escrowId, r.invoiceId);
+      onCreated(r.invoiceId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -264,13 +271,13 @@ function SingleInvoice({
   const payDemo = async () => {
     if (!created) return;
     setBusy("pay");
-    setError(null);
+    setPayError(null);
     try {
       const r = await api.fundDemo(created.invoiceId);
       setFunded({ tx: r.tx, fundedStroops: r.fundedStroops, topUpTxHash: r.topUpTxHash });
       onCreated();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setPayError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -279,19 +286,18 @@ function SingleInvoice({
   const payWithWallet = async () => {
     if (!created || !wallet) return;
     setBusy("pay");
-    setError(null);
+    setPayError(null);
     try {
       const r = await payInvoice(created.invoiceId, wallet.meta.accountAddress, wallet);
       setFunded({ tx: r.tx, fundedStroops: r.result.funded_amount });
       onCreated();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setPayError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
   };
 
-  const escrowId = state?.deployment.contracts.escrow.contractId;
   const localW = created && escrowId ? encodeMuxedContractLocal(escrowId, created.invoiceId) : null;
 
   return (
@@ -417,7 +423,7 @@ function SingleInvoice({
             <p className="mb-2 text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Automatic split on release</p>
             {splits && <SplitEditor rows={splits} onChange={setSplits} own={own} />}
             <span className={`mt-1 block text-[12px] ${spError && spError !== "loading" ? "text-brick" : "text-ink-faint"}`}>
-              {spError === "loading" ? "Loading recipients" : (spError ?? (typedSplits || own ? "The contract pays these addresses the moment the client approves. Nothing goes anywhere else." : "These three are the demo studio's accounts. Put your own Stellar address in to get paid yourself."))}
+              {spError === "loading" ? "Loading recipients" : (spError ?? (typedSplits || own ? "The contract pays these addresses and nobody else." : "These three are the demo studio's accounts. Put your own Stellar address in to get paid yourself."))}
             </span>
           </div>
 
@@ -640,6 +646,7 @@ function SingleInvoice({
                 </Button>
                 <PayLinkButtons invoiceId={created.invoiceId} link={payLink(created.invoiceId, created.creator)} />
               </div>
+              <ErrorNote error={payError} />
               {funded && (
                 <div className="mt-4 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="funded-result">
                   <div className="flex flex-wrap items-center gap-2">
