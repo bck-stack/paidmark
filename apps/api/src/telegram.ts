@@ -246,12 +246,12 @@ export function callbackToCommand(data: string | undefined): string | null {
 
 const COMMAND_LINES = [
   "<b>Commands</b>",
-  "/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC|EURC] - live Reflector FX quote",
-  "/invoice &lt;id&gt; - invoice status, milestones and pay-to address",
+  "/quote &lt;amount&gt; &lt;EUR|USD&gt; [XLM|USDC|EURC] - what an invoice costs right now",
+  "/invoice &lt;id&gt; - where an invoice stands",
   "/watch &lt;id&gt; - a message here when work arrives or money moves",
   "/stop [id] - no more messages about it",
-  "/stats - on-chain totals and the SHA-256 heartbeat",
-  "/proofs - recorded Testnet proof transactions",
+  "/stats - the numbers of the contract",
+  "/proofs - transactions you can check on Stellar",
   "/help - this list",
 ];
 
@@ -268,7 +268,7 @@ export const START_TEXT = [
   "<b>Paidmark</b>",
   "Your client pays. The file opens.",
   "",
-  "Bill in euros and send one link. The client sees your finished work locked, then approves it with a fingerprint. That one payment reaches you and opens the file, or neither happens.",
+  "Bill in euros and send one link. Your client sees the finished work, but locked. One press with a finger opens it, and the contract pays you once the file is the one you promised. If it is not, the money goes back.",
   "",
   "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
   "",
@@ -288,10 +288,15 @@ const STATUS_LABELS: Record<string, string> = {
 /** Plain status label for an on-chain invoice status. */
 export const statusLabel = (status: string): string => STATUS_LABELS[status] ?? status;
 
-const isoSeconds = (secs: string | number): string => {
+/** `24 Jan 2027, 17:18 UTC` */
+const when = (secs: string | number): string => {
   const n = Number(secs);
-  return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : "unknown";
+  if (!Number.isFinite(n) || n <= 0) return "unknown";
+  const [, day, month, year, time] = new Date(n * 1000).toUTCString().split(" ");
+  return `${Number(day)} ${month} ${year}, ${time!.slice(0, 5)} UTC`;
 };
+/** An amount for reading, rounded to cents. What somebody has to type into a wallet keeps all its digits. */
+const cents = (e7: string | bigint): string => fromE7(BigInt(e7) + 50_000n, 2);
 const usd = (e7: string, digits = 2): string => `$${fromE7(e7, digits)}`;
 const currencyOf = (symbol: string): string => symbolToCurrency(symbol) ?? symbol;
 const pct = (bps: number): string => `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}%`;
@@ -345,16 +350,15 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
   const other = pay === "XLM" ? "USDC" : "XLM";
   return card(
     [
-      "<b>Live Reflector FX Quote</b>",
+      "<b>Live rate</b>",
       "Stellar Testnet",
       "",
       `<b>${fromE7(q.invoice_amount_e7, 2)} ${currency} = ${fromE7(q.pay_amount_stroops)} ${paySymbol}</b>`,
       `Rate: <code>1 ${currency} = ${fromE7(q.fx_rate_e7)} ${paySymbol}</code>`,
       `Prices: ${escapeHtml(q.invoice_currency)} ${usd(q.invoice_price_e7, 4)}, ${paySymbol} ${usd(q.pay_usd_e7, 4)}`,
       `Invoice value: ${usd(q.invoice_usd_e7)}`,
-      "FX markup: 0% protocol markup (excludes third-party fiat on/off-ramp fees)",
-      "Payer gas fee: 0 XLM (fee-bump sponsor)",
-      `Oracle time ${isoSeconds(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
+      "Paidmark adds nothing to the rate, and the network fee is paid for you.",
+      `Price from Reflector, ${when(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
     ].join("\n"),
     [[webApp("Create Invoice in Paidmark", "/?tg=1&tab=invoice")], [callback(`Switch to ${other}`, `cb:quote:${amount}:${currency}:${other}`)]],
   );
@@ -377,30 +381,34 @@ async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<Bo
   if (inv.status === "Draft") {
     if (liveQuote) lines.push(`Due now: <b>${fromE7(liveQuote.pay_amount_stroops)} ${sym}</b> (live quote, ${pct(inv.max_slippage_bps)} slippage guard)`);
     const stage = payStage(inv);
-    if (stage === "early") lines.push(`Paid by ${isoSeconds(inv.dates.early_until)}, ${pct(inv.dates.early_bps)} of it comes back at once`);
-    else if (stage === "late") lines.push(`Overdue since ${isoSeconds(inv.dates.due_ts)}: the amount includes the ${pct(inv.dates.late_bps)} late fee`);
-    else if (inv.dates.due_ts !== "0") lines.push(`Due by ${isoSeconds(inv.dates.due_ts)}`);
+    if (stage === "early") lines.push(`Paid by ${when(inv.dates.early_until)}, ${pct(inv.dates.early_bps)} of it comes back at once`);
+    else if (stage === "late") lines.push(`Overdue since ${when(inv.dates.due_ts)}: the amount includes the ${pct(inv.dates.late_bps)} late fee`);
+    else if (inv.dates.due_ts !== "0") lines.push(`Due by ${when(inv.dates.due_ts)}`);
   } else {
     lines.push(
-      `Funded: ${fromE7(inv.funded_amount)} ${sym} via ${escapeHtml(inv.funding_method)} at <code>1 ${cur} = ${fromE7(inv.locked_fx_rate_e7)} ${sym}</code>`,
-      `Released: ${fromE7(inv.released_amount)} ${sym}, refunded: ${fromE7(inv.refunded_amount)} ${sym}`,
+      `Paid in: ${cents(inv.funded_amount)} ${sym}, at 1 ${cur} = ${fromE7(inv.locked_fx_rate_e7, 4)} ${sym}`,
+      `Paid to the studio: ${cents(inv.released_amount)} ${sym}`,
     );
-    if (inv.discount_amount !== "0") lines.push(`Paid early: ${fromE7(inv.discount_amount)} ${sym} went back to the client`);
-    if (inv.late_fee_e7 !== "0") lines.push(`Paid late: includes ${fromE7(inv.late_fee_e7, 2)} ${cur}`);
+    if (inv.refunded_amount !== "0") lines.push(`Back to the client: ${cents(inv.refunded_amount)} ${sym}`);
+    const held = BigInt(inv.funded_amount) - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
+    if (held > 0n) lines.push(`Held by the contract: ${cents(held)} ${sym}`);
+    if (inv.discount_amount !== "0") lines.push(`Paid early: ${cents(inv.discount_amount)} ${sym} went back to the client`);
+    if (inv.late_fee_e7 !== "0") lines.push(`Paid late: includes ${cents(inv.late_fee_e7)} ${cur}`);
   }
   lines.push("", `<b>Milestones</b> (${released} of ${inv.milestones.length} released)`);
   inv.milestones.forEach((m, i) => lines.push(`${i + 1}. ${escapeHtml(m.label)} (${pct(m.bps)}): ${inv.released[i] ? "released" : "pending"}`));
   lines.push("", `Split: ${inv.splits.map((s) => pct(s.bps)).join(" / ")} across ${inv.splits.length} recipient${inv.splits.length === 1 ? "" : "s"}`);
-  lines.push("Pay to (no memo):", `<code>${escapeHtml(inv.muxedAddress)}</code>`);
-  lines.push(`Expires: ${isoSeconds(inv.expiry_ts)}`);
-  if (receipts.length) lines.push(`On-chain receipts: ${receipts.length}`);
-  if (txs.funding) lines.push(`Funding tx: ${link(explorerTx(txs.funding), "Explorer")}`);
+  // A paid invoice asks for nothing any more.
+  if (inv.status === "Draft") lines.push("Pay to (no memo):", `<code>${escapeHtml(inv.muxedAddress)}</code>`);
+  if (inv.status !== "Completed" && inv.status !== "Refunded") lines.push(`${inv.status === "Draft" ? "Pay by" : "Runs until"}: ${when(inv.expiry_ts)}`);
+  if (receipts.length) lines.push(`Receipts on the ledger: ${receipts.length}`);
+  if (txs.funding) lines.push(link(explorerTx(txs.funding), "See the payment on Stellar"));
 
   const n = escapeHtml(inv.id);
   const buttons: ButtonSpec[][] =
     inv.status === "Completed"
-      ? [[webApp(`Open Verified Receipt #${n}`, `/?receipt=${id}&tg=1`)], [webApp("Open Checkout", `/?invoice=${id}&tg=1`)]]
-      : [[webApp(`Open Invoice #${n} Checkout`, `/?invoice=${id}&tg=1`)]];
+      ? [[webApp(`Open the receipt of #${n}`, `/?receipt=${id}&tg=1`)]]
+      : [[webApp(inv.status === "Draft" ? `Pay invoice #${n}` : `Open invoice #${n}`, `/?invoice=${id}&tg=1`)]];
   buttons.push([callback(`Refresh #${n}`, `cb:invoice:${id}`)]);
   return card(lines.join("\n"), buttons);
 }
@@ -412,19 +420,19 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
   const hb = s.heartbeat;
   return card(
     [
-      "<b>Paidmark Live Stats</b>",
+      "<b>Paidmark in numbers</b>",
       `Stellar Testnet, ledger ${escapeHtml(snap.ledger.sequence)}`,
       "",
       `Passkey accounts: ${snap.passkeyAccounts}`,
       `Invoices: ${snap.invoices.total} total, ${snap.invoices.funded} funded, ${snap.invoices.completed} completed, ${snap.invoices.refunded} refunded`,
-      `Milestones released: ${snap.invoices.milestonesReleased}, direct reconciliations: ${snap.invoices.directReconciliations}`,
-      `Total settled: <b>${usd(snap.totalSettledUsdE7)}</b>`,
-      `Stranded: ${escapeHtml(snap.strandedStroops)} stroops${snap.escrowBalance.every((b) => b.invariantHolds) ? " (invariant holds)" : " (invariant BROKEN)"}`,
-      `TTL: ${escapeHtml(snap.ttl.status)}, about ${escapeHtml(snap.ttl.estimatedExpiry)} (${snap.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left)`,
-      `Reflector: EUR/USD ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)} (${r.stale ? "stale" : "fresh"}, USDC peg ${r.usdc_depeg_healthy ? "healthy" : "unhealthy"}, RedStone ${r.diverged ? "DIVERGED" : "agrees"})`,
-      `Heartbeat: ${hb.passing}/${hb.recorded} recorded runs passing, ${hb.validFingerprints} valid SHA-256 fingerprints`,
+      `Milestones released: ${snap.invoices.milestonesReleased}, payments matched afterwards: ${snap.invoices.directReconciliations}`,
+      `Settled so far: <b>${usd(snap.totalSettledUsdE7)}</b>`,
+      snap.escrowBalance.every((b) => b.invariantHolds) ? "Every cent in the contract belongs to an invoice" : `The contract holds ${escapeHtml(snap.strandedStroops)} stroops that belong to no invoice`,
+      `Contracts stay on the ledger until about ${when(Date.parse(snap.ttl.estimatedExpiry) / 1000)} (${escapeHtml(snap.ttl.status)})`,
+      `Prices from Reflector: EUR ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)}, ${r.stale ? "old" : "fresh"}; USDC ${r.usdc_depeg_healthy ? "holds" : "has lost"} its dollar, RedStone ${r.diverged ? "disagrees" : "agrees"}`,
+      `Recorded checks: ${hb.passing} of ${hb.recorded} passed`,
       "",
-      "Snapshot <code>SHA-256</code>:",
+      "Fingerprint of these numbers (<code>SHA-256</code>):",
       `<code>${escapeHtml(s.sha256)}</code>`,
     ].join("\n"),
     [[webApp("Open Live Stats & Savings", "/?view=stats&tg=1"), callback("Refresh Stats", "cb:stats")]],
@@ -443,7 +451,7 @@ async function proofsCard(service: ApiService): Promise<Omit<BotCard, "command">
   const st = await service.state();
   const proofs = st.deployment.proofs;
   const lines = [
-    "<b>Paidmark Proof Ledger</b>",
+    "<b>Transactions you can check</b>",
     `${proofs.length} recorded Stellar Testnet transaction${proofs.length === 1 ? "" : "s"}, now at ledger ${escapeHtml(st.ledger.sequence)}`,
     "",
   ];

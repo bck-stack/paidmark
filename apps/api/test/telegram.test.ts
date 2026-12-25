@@ -259,13 +259,14 @@ describe("telegram inline keyboards", () => {
   it("/invoice buttons follow the invoice status", async () => {
     const funded = await card("/invoice 1003");
     expect(webAppUrls(funded.buttons)).toEqual([`${ORIGIN}/?invoice=1003&tg=1`]);
-    expect(resolveButtons(funded.buttons, ORIGIN)[0]![0]!.text).toBe("Open Invoice #1003 Checkout");
+    expect(resolveButtons(funded.buttons, ORIGIN)[0]![0]!.text).toBe("Open invoice #1003");
     expect(callbackData(funded.buttons)).toEqual(["cb:invoice:1003"]);
     const draft = await card("/invoice 1015");
     expect(webAppUrls(draft.buttons)).toEqual([`${ORIGIN}/?invoice=1015&tg=1`]);
+    expect(resolveButtons(draft.buttons, ORIGIN)[0]![0]!.text).toBe("Pay invoice #1015");
     const done = await card("/invoice 1001");
-    expect(resolveButtons(done.buttons, ORIGIN).flat().map((b) => b.text)).toEqual(["Open Verified Receipt #1001", "Open Checkout", "Refresh #1001"]);
-    expect(webAppUrls(done.buttons)).toEqual([`${ORIGIN}/?receipt=1001&tg=1`, `${ORIGIN}/?invoice=1001&tg=1`]);
+    expect(resolveButtons(done.buttons, ORIGIN).flat().map((b) => b.text)).toEqual(["Open the receipt of #1001", "Refresh #1001"]);
+    expect(webAppUrls(done.buttons)).toEqual([`${ORIGIN}/?receipt=1001&tg=1`]);
   });
 
   it("/stats and /proofs open the matching Mini App views", async () => {
@@ -323,14 +324,13 @@ describe("telegram commands", () => {
   it("/quote forwards amount, currency and the default XLM asset to the live service", async () => {
     const r = await reply("/quote 25 EUR");
     expect(calls).toEqual([{ name: "quote", args: ["EUR", "25", "XLM"] }]);
-    expect(r.startsWith("<b>Live Reflector FX Quote</b>\n")).toBe(true);
+    expect(r.startsWith("<b>Live rate</b>\n")).toBe(true);
     expect(r).toContain("<b>25.00 EUR = 240.3854309 XLM</b>");
     expect(r).toContain("Rate: <code>1 EUR = 9.6154172 XLM</code>");
     expect(r).toContain("EUR $1.0702, XLM $0.1113");
     expect(r).toContain("Invoice value: $26.75");
-    expect(r).toContain("FX markup: 0%");
-    expect(r).toContain("Payer gas fee: 0 XLM");
-    expect(r).toMatch(/Oracle time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, ledger 6385203/);
+    expect(r).toContain("Paidmark adds nothing to the rate, and the network fee is paid for you.");
+    expect(r).toMatch(/Price from Reflector, \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC, ledger 6385203/);
   });
 
   it("/quote accepts USDC, lower case, thousands separators and swapped order", async () => {
@@ -361,18 +361,20 @@ describe("telegram commands", () => {
     expect(await reply("/quote 25 USD USDC")).toBe("/quote failed: contract error StablecoinDepegged (#17)");
   });
 
-  it("/invoice <id> shows a funded invoice card with its W... address, milestones, split and funding tx", async () => {
+  it("/invoice <id> shows a funded invoice card with its amounts, milestones, split and funding tx", async () => {
     const r = await reply("/invoice 1003");
     expect(calls).toEqual([{ name: "getInvoice", args: [1003] }]);
     expect(r.startsWith("<b>Invoice #1003</b> [Funded]\n")).toBe(true);
     expect(r).toContain("Reference: Retainer 1003");
     expect(r).toContain("Amount: <b>25.00 EUR</b>, settled in XLM");
-    expect(r).toContain("Funded: 240.3854309 XLM via MuxedDeposit at <code>1 EUR = 9.6154172 XLM</code>");
+    expect(r).toContain("Paid in: 240.39 XLM, at 1 EUR = 9.6154 XLM\nPaid to the studio: 0.00 XLM\nHeld by the contract: 240.39 XLM");
+    expect(r).toMatch(/Runs until: \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC/);
     expect(r).toContain("<b>Milestones</b> (0 of 2 released)");
     expect(r).toContain("1. Delivery (50%): pending");
     expect(r).toContain("Split: 80% / 15% / 5% across 3 recipients");
-    expect(r).toContain(`Pay to (no memo):\n<code>${deriveInvoiceAddress(ESCROW, 1003)}</code>`);
-    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"8a".repeat(32)}">Explorer</a>`);
+    // It is paid, so nobody is asked to pay again.
+    expect(r).not.toContain("Pay to");
+    expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"8a".repeat(32)}">See the payment on Stellar</a>`);
   });
 
   it("/invoice shows Completed, Draft and Partially Released states with plain labels", async () => {
@@ -380,11 +382,13 @@ describe("telegram commands", () => {
     expect(done).toContain("<b>Invoice #1001</b> [Completed]");
     expect(done).toContain("(2 of 2 released)");
     expect(done).toContain("2. Sign-off (50%): released");
-    expect(done).toContain("On-chain receipts: 2");
+    expect(done).toContain("Receipts on the ledger: 2");
+    expect(done).not.toMatch(/Pay to|Pay by|Runs until|Held by/);
     const draft = await reply("/invoice 1015");
     expect(draft).toContain("<b>Invoice #1015</b> [Draft]");
     expect(draft).toContain("Due now: <b>240.3854309 XLM</b> (live quote, 1.50% slippage guard)");
-    expect(draft).not.toContain("Funding tx");
+    expect(draft).toContain(`Pay to (no memo):\n<code>${deriveInvoiceAddress(ESCROW, 1015)}</code>\nPay by: `);
+    expect(draft).not.toContain("on Stellar");
     expect(await reply("/invoice 1016")).toContain("[Partially Released]");
     expect(statusLabel("Refunded")).toBe("Refunded");
     expect(statusLabel("SomethingNew")).toBe("SomethingNew");
@@ -392,7 +396,7 @@ describe("telegram commands", () => {
 
   it("answers /quote and /invoice with an example when Telegram's command menu sends them without values", async () => {
     const quote = await reply("/quote");
-    expect(quote).toContain("Live Reflector FX Quote");
+    expect(quote).toContain("Live rate");
     expect(quote).toContain("This is an example. Ask for your own amount: /quote 40 USD XLM");
     const invoice = await reply("/invoice");
     expect(invoice).toContain("<b>Invoice #1003</b>");
@@ -417,21 +421,21 @@ describe("telegram commands", () => {
   it("/stats summarizes the live snapshot, invariant, TTL, Reflector and heartbeat", async () => {
     const r = await reply("/stats");
     expect(calls).toEqual([{ name: "stats", args: [] }]);
-    expect(r.startsWith("<b>Paidmark Live Stats</b>\nStellar Testnet, ledger 6390123")).toBe(true);
+    expect(r.startsWith("<b>Paidmark in numbers</b>\nStellar Testnet, ledger 6390123")).toBe(true);
     expect(r).toContain("Passkey accounts: 9");
     expect(r).toContain("Invoices: 16 total, 9 funded, 6 completed, 0 refunded");
-    expect(r).toContain("Total settled: <b>$123.45</b>");
-    expect(r).toContain("Stranded: 0 stroops (invariant holds)");
-    expect(r).toContain("TTL: OK, about 2027-02-01T00:00:00Z (695,174 ledgers left)");
-    expect(r).toContain("EUR/USD $1.0702, USDC $0.9998, XLM $0.1113 (fresh, USDC peg healthy, RedStone agrees)");
-    expect(r).toContain("Heartbeat: 15/15 recorded runs passing, 15 valid SHA-256 fingerprints");
-    expect(r).toContain(`Snapshot <code>SHA-256</code>:\n<code>${"f0".repeat(32)}</code>`);
+    expect(r).toContain("Settled so far: <b>$123.45</b>");
+    expect(r).toContain("Every cent in the contract belongs to an invoice");
+    expect(r).toContain("Contracts stay on the ledger until about 1 Feb 2027, 00:00 UTC (OK)");
+    expect(r).toContain("EUR $1.0702, USDC $0.9998, XLM $0.1113, fresh; USDC holds its dollar, RedStone agrees");
+    expect(r).toContain("Recorded checks: 15 of 15 passed");
+    expect(r).toContain(`Fingerprint of these numbers (<code>SHA-256</code>):\n<code>${"f0".repeat(32)}</code>`);
   });
 
   it("/proofs lists every recorded proof with an explorer link", async () => {
     const r = await reply("/proofs");
     expect(calls).toEqual([{ name: "state", args: [] }]);
-    expect(r.startsWith("<b>Paidmark Proof Ledger</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
+    expect(r.startsWith("<b>Transactions you can check</b>\n3 recorded Stellar Testnet transactions, now at ledger 6390124")).toBe(true);
     expect(r).toContain(`1. <a href="https://stellar.expert/explorer/testnet/tx/${"c3".repeat(32)}">fx-guard.quote_settlement</a>`);
     // Empty explorerUrl falls back to the derived link.
     expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"73".repeat(32)}">`);
@@ -546,7 +550,7 @@ describe("POST /api/telegram/webhook", () => {
 
   it("prefers options.publicOrigin over the request origin", async () => {
     const j = await (await hook(bases.pinned!, update("/invoice 1001"), undefined, HTTPS)).json();
-    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open Verified Receipt #1001", web_app: { url: "https://pay.example.com/?receipt=1001&tg=1" } }]);
+    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open the receipt of #1001", web_app: { url: "https://pay.example.com/?receipt=1001&tg=1" } }]);
   });
 
   it("rejects a missing or wrong secret header with 401 before reading the update", async () => {

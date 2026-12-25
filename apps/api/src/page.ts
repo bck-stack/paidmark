@@ -16,7 +16,7 @@ export function linkCard(query: Record<string, unknown>): { title: string; text:
   if (invoice) return { title: `Invoice #${invoice} on Paidmark`, text: "See the finished work before you pay. Pay without an app or a wallet; nothing goes out until you approve. Stellar Testnet, test money only." };
   const receipt = numeric(query.receipt);
   if (receipt) return { title: `Receipt for invoice #${receipt} on Paidmark`, text: "Every amount on it can be checked against the Stellar Testnet ledger." };
-  if (query.view === "work") return { title: "The work is finished. Look at it, then press your finger.", text: "One payment opens the file and pays the studio, or neither happens. Test money, no app, no sign-up." };
+  if (query.view === "work") return { title: "The work is finished. Look at it, then press your finger.", text: "One press opens the file. If it is not the one you were promised, the money comes back. Test money, no app, no sign-up." };
   return PLAIN;
 }
 
