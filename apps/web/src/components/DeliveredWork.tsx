@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { parcelHash, sha256HexOf, slipProblem, type ParcelSlip } from "@paidmark/sdk/browser";
 import { api, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
@@ -96,6 +96,7 @@ export function DeliveredWork({
   keyHash = null,
   fileKey = null,
   released,
+  justPaid = false,
   arbiter = false,
 }: {
   id: number;
@@ -107,12 +108,19 @@ export function DeliveredWork({
   /** The key, once the contract has published it with the payment. */
   fileKey?: string | null;
   released: boolean;
+  /** The visitor's own approval opened it a moment ago: the page goes back up to it, since on a phone the button is far below. */
+  justPaid?: boolean;
   arbiter?: boolean;
 }) {
   const [view, setView] = useState<ParcelView | null>(null);
   const [looked, setLooked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [here, setHere] = useState(false);
+  const comeUp = useCallback((card: HTMLDivElement | null) => {
+    if (!card || !justPaid) return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView?.({ behavior: calm ? "auto" : "smooth", block: "start" });
+  }, [justPaid]);
 
   useEffect(() => {
     let live = true;
@@ -164,7 +172,7 @@ export function DeliveredWork({
     );
   }
   return (
-    <div className="rounded-lg border border-line bg-white p-3" data-testid={`parcel-view-${index}`}>
+    <div ref={comeUp} className="scroll-mt-24 rounded-lg border border-line bg-white p-3" data-testid={`parcel-view-${index}`}>
       {released ? (
         <PaidFile id={id} slip={slip} label={label} preview={view.preview} fileKey={fileKey} />
       ) : (

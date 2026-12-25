@@ -131,6 +131,24 @@ describe("what the client sees", () => {
     expect(key).toHaveBeenCalledTimes(1);
   });
 
+  it("comes into view when the visitor's own approval opened it, and not on a later visit", async () => {
+    vi.spyOn(api, "parcels").mockResolvedValue({ parcels: [view()] });
+    vi.spyOn(api, "sealedParcel").mockResolvedValue(new Uint8Array(parcel.sealed));
+    const up = vi.fn();
+    Object.assign(Element.prototype, { scrollIntoView: up });
+    try {
+      show(true, parcel.keyHex);
+      await screen.findByTestId("parcel-save-0");
+      expect(up).not.toHaveBeenCalled();
+      cleanup();
+      render(<DeliveredWork id={1052} index={0} label="Logo" ledgerHash={onLedger} keyHash={parcel.slip.key} fileKey={parcel.keyHex} released justPaid />);
+      await screen.findByTestId("parcel-save-0");
+      expect(up).toHaveBeenCalledOnce();
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("opens the squares the client taps, checks each one, and stops at the last free one", async () => {
     const parts = ["a", "b", "c", "d", "e", "f"].map((t) => new TextEncoder().encode(t));
     parcel = await makeParcel({ escrow: "CESCROW", invoice: 1052, milestone: 0, name: "logo.png", type: "image/png", file: new TextEncoder().encode(WORK), preview: PREVIEW, squares: { cols: 3, rows: 2, width: 300, height: 200, type: "image/webp", parts }, linkSecret: "s".repeat(24) });

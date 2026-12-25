@@ -121,7 +121,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 CI builds the contracts on Linux and compares them with the ledger byte for byte, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (802 TypeScript), `cargo test --workspace` (201 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (804 TypeScript), `cargo test --workspace` (201 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 

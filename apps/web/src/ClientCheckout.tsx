@@ -651,7 +651,7 @@ export function ClientCheckout({
             </p>
           )}
           {detail.milestoneReview?.map(
-            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} keyHash={r.key_hash ?? null} fileKey={r.file_key ?? null} released />,
+            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} keyHash={r.key_hash ?? null} fileKey={r.file_key ?? null} released justPaid={lastTx?.what === `Milestone ${i + 1} released`} />,
           )}
           {active && nextMilestone >= 0 && (
             <ReviewCard

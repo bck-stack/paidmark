@@ -724,7 +724,9 @@ export class LiveService implements ApiService {
     const send = async (source: Keypair) => {
       const acct = await this.chain.server.getAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
-      tx.sign(...new Set([source, account, ...coSigners]));
+      // The network refuses a signature that no operation asks for, and a sending account may carry the operations of others only.
+      const acting = new Set([source.publicKey(), ...tx.operations.map((o) => o.source ?? source.publicKey())]);
+      tx.sign(...[...new Set([source, account, ...coSigners])].filter((k) => acting.has(k.publicKey())));
       return sendAndConfirm(this.chain.server, tx);
     };
     return account === this.sponsor ? this.beside(account.publicKey(), send) : this.externalLock.run(() => withFreshSequence(() => send(account)));

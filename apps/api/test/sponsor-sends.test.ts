@@ -14,6 +14,8 @@ type Inner = {
   chain: Record<string, unknown> & { server: unknown };
   submitClassic(account: Keypair, build: (b: { addOperation(o: unknown): unknown }) => unknown): Promise<string>;
   sendDemoUsdc(holder: string, need: bigint): Promise<string>;
+  studio: Record<string, Keypair>;
+  collectStudioEurc(): Promise<void>;
 };
 
 function harness() {
@@ -41,6 +43,22 @@ describe("what the sponsor pays out", () => {
       expect(t.signatures).toHaveLength(2);
       expect(svc.sponsor.verify(t.hash(), t.signatures[1]!.signature as never)).toBe(true);
     }
+  });
+
+  it("signs only for the accounts that act, also when the sponsor just receives", async () => {
+    const { svc, sent } = harness();
+    const lane = Keypair.random();
+    svc.lanes.add(lane);
+    const giving = Object.values(svc.studio).slice(0, 2).map((k) => k.publicKey());
+    Object.assign(svc, { creditLine: async (id: string) => (id === svc.sponsor.publicKey() ? 0n : giving.includes(id) ? E7 : null) });
+    await svc.collectStudioEurc();
+    expect(sent).toHaveLength(1);
+    const [tx] = sent;
+    expect(tx!.source).toBe(lane.publicKey());
+    expect(tx!.operations.map((o) => o.source)).toEqual(giving);
+    // One more signature than accounts makes the network refuse the whole transaction (txBAD_AUTH_EXTRA).
+    expect(tx!.signatures).toHaveLength(3);
+    expect(tx!.signatures.some((s) => svc.sponsor.verify(tx!.hash(), s.signature as never))).toBe(false);
   });
 
   it("counts test money that is still on its way to other visitors", async () => {
