@@ -42,6 +42,16 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   40: { name: "InvalidDateTerms", message: "The discount and due dates must lie before the expiry, the discount first, and neither rate may exceed 25%." },
   41: { name: "FileKeyNeeded", message: "The delivered file is locked: this milestone is paid only together with the key that opens it." },
   42: { name: "SealedOfferMismatch", message: "A sealed offer opens only after both sides have sealed one, and only with the number and the salt it was made from." },
+  // paidmark-income
+  61: { name: "NothingToCount", message: "These invoices have no payment to this account that is not counted yet." },
+  62: { name: "OwnPayment", message: "This account paid that invoice itself, so it is no income." },
+  63: { name: "OtherOwner", message: "This account already counts its income for another secret." },
+  64: { name: "TreeFull", message: "The income contract has no room for another earner." },
+  65: { name: "UnknownRoot", message: "The proof was made for a list the contract does not know, or no longer knows. Make a new one." },
+  66: { name: "InvalidProof", message: "The proof does not show this statement." },
+  67: { name: "InvalidStatement", message: "The amount must be more than zero and the date may not lie in the future." },
+  68: { name: "TooManyInvoices", message: "One transaction counts at most ten invoices." },
+  69: { name: "StatementNotFound", message: "There is no such statement." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

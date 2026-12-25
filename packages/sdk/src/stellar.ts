@@ -103,6 +103,7 @@ export const scv = {
   u32: (v: number): xdr.ScVal => nativeToScVal(v, { type: "u32" }),
   u64: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "u64" }),
   i128: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "i128" }),
+  u256: (v: bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "u256" }),
   symbol: (v: string): xdr.ScVal => nativeToScVal(v, { type: "symbol" }),
   string: (v: string): xdr.ScVal => nativeToScVal(v, { type: "string" }),
   bool: (v: boolean): xdr.ScVal => xdr.ScVal.scvBool(v),

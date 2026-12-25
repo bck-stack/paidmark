@@ -4,6 +4,7 @@ dist/
 target/
 *.tsbuildinfo
 apps/web/dist/
+circuits/build/
 
 # Soroban test snapshots
 **/test_snapshots/

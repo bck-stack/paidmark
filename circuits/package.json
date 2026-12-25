@@ -1,0 +1,17 @@
+{
+  "name": "@paidmark/income-circuit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Circuit behind the income proof: earned at least X since a date, without the invoices.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build:circuit": "node build.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "circomlib": "2.0.5",
+    "@paidmark/sdk": "workspace:*",
+    "snarkjs": "0.8.1"
+  }
+}

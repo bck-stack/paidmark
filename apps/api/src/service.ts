@@ -98,6 +98,7 @@ import {
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { DemoWork } from "./demo-work.js";
+import { IncomeDesk } from "./income.js";
 import { keepingKey } from "./parcels.js";
 import { TestAnchor, limitedFetch, type FetchLike } from "./anchor.js";
 import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
@@ -216,7 +217,7 @@ interface InvoiceTxs {
 type Log = (msg: string) => void;
 
 interface Pending {
-  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote" | "cashout";
+  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote" | "cashout" | "income";
   invoiceId: number;
   /** Address whose passkey must sign the payload. */
   signer: string;
@@ -230,7 +231,7 @@ interface Pending {
 const BOX_WATCH_MS = 60 * 60_000;
 const BOX_WATCH_MAX = 100;
 /** Actions submitted through the generic `submitPrepared`. */
-const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal"]);
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal", "income"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
 class Mutex {
@@ -321,6 +322,7 @@ export class LiveService implements ApiService {
   private readonly demoEnv: { account?: string; passkeyB64?: string };
   private readonly external: Keypair;
   /** The demo studio, recipient of invoices created without splits. Derived, so a restart finds the same accounts. */
+  private incomeDesk: IncomeDesk | null = null;
   private readonly studio: { contractor: Keypair; taxVault: Keypair; studioOps: Keypair };
   private studioReady: Promise<void> | null = null;
   private readonly externalEphemeral: boolean;
@@ -2579,6 +2581,22 @@ export class LiveService implements ApiService {
         const txs = this.txLog.get(Number(invoice.id));
         return { invoice, receipts, txs: { funding: txs?.funding ?? null, releases: { ...txs?.releases } } };
       });
+  }
+
+  /** Income proofs, once the deployment has the contract for them. */
+  get income(): IncomeDesk | null {
+    const contractId = this.d.contracts.income?.contractId;
+    if (!contractId) return null;
+    const { contractor } = this.studio;
+    this.incomeDesk ??= new IncomeDesk({
+      chain: this.chain,
+      contractId,
+      books: () => this.books(),
+      relay: (method, args, asStudio) => this.relay(contractId, method, args, asStudio ? { [contractor.publicKey()]: contractor } : {}),
+      prepare: (account, args) => this.prepare("income", 0, account, "add", args, undefined, "count_income", contractId),
+      studio: contractor.publicKey(),
+    });
+    return this.incomeDesk;
   }
 
   private async invoicesOf(ids: number[]): Promise<{ invoice: InvoiceView; receipts: MilestoneReceiptJson[] }[]> {

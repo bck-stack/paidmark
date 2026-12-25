@@ -31,3 +31,4 @@ export { Address, SorobanDataBuilder, authorizeEntry, rpc } from "@stellar/stell
 export type * from "./deployment.js";
 export * from "./pay-options.js";
 export * from "./dates.js";
+export * from "./income.js";

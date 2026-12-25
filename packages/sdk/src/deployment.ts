@@ -45,6 +45,8 @@ export interface Deployment {
     passkeyAccount: { wasmHash: string; wasmBytes: number; uploadTx: string | null; note: string };
     accountFactory: DeployedContract;
     escrow: DeployedContract;
+    /** Checks income proofs; reads the escrow and holds no money. */
+    income?: DeployedContract;
     /** Deployed by the escrow, one instance per invoice and payer. */
     depositBox?: { wasmHash: string; wasmBytes: number; uploadTx: string | null; note: string };
   };

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -28,6 +28,9 @@ const hex = (bytes?: number) =>
 const address = z
   .string()
   .refine((s) => StrKey.isValidEd25519PublicKey(s) || StrKey.isValidContract(s), "must be a G... or C... address");
+
+/** A number of the BN254 field, in decimal digits. */
+const fieldElement = z.string().regex(/^\d{1,77}$/, "must be a field element").refine((s) => BigInt(s) < FIELD, "must be a field element");
 
 const decimal = z
   .string()
@@ -145,6 +148,15 @@ export const schemas = {
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
   square: z.object({ square: z.number().int().min(0).max(63) }),
   fundPrepare: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
+  incomeCount: z.object({ owner: fieldElement, invoices: z.array(z.number().int().positive()).min(1).max(10) }),
+  incomeProof: z.object({
+    minUsdE7: z.string().regex(/^[1-9]\d{0,18}$/, "must be a positive whole number"),
+    since: z.number().int().min(0),
+    purposeHex: hex(32),
+    root: fieldElement,
+    proof: z.object({ a: hex(64), b: hex(128), c: hex(64) }),
+  }),
+  statementId: z.coerce.number().int().positive().max(1e12),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   sellerSubmitCreate: z.object({ prepareId: z.string().uuid(), ...sigShape, webhookUrl }),
   releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
@@ -960,6 +972,32 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }),
   );
   app.post("/api/self-test", writes, wrap(() => service.selfTest()));
+
+  const income = () => {
+    if (!service.income) throw new HttpError(404, "this deployment has no income contract");
+    return service.income;
+  };
+  app.get("/api/income", wrap(() => income().info()));
+  app.get("/api/income/accounts/:account", wrap((req) => income().account(address.parse(req.params.account))));
+  app.post(
+    "/api/income/accounts/:account/prepare",
+    writes,
+    wrap((req) => {
+      const { owner, invoices } = schemas.incomeCount.parse(req.body);
+      return income().prepareCount(address.parse(req.params.account), owner, invoices);
+    }),
+  );
+  app.post(
+    "/api/income/submit",
+    writes,
+    wrap((req) => {
+      const b = schemas.submitAny.parse(req.body);
+      return service.submitPrepared(b.requestId, b);
+    }),
+  );
+  app.get("/api/income/openings/:owner", wrap((req) => income().opening(fieldElement.parse(req.params.owner))));
+  app.post("/api/income/statements", writes, wrap((req) => income().prove(schemas.incomeProof.parse(req.body))));
+  app.get("/api/income/statements/:id", wrap((req) => income().statement(schemas.statementId.parse(req.params.id))));
 
   // SDF Test Anchor rail: SEP-45 contract-account auth, SEP-24 USDC deposit and withdrawal.
   app.get("/api/anchor/info", wrap(() => service.anchorInfo()));

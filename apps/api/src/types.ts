@@ -1,3 +1,4 @@
+import type { IncomeDesk } from "./income.js";
 import type {
   AuditReport,
   CctpSourceChain,
@@ -628,6 +629,8 @@ export interface StatsInfo {
 }
 
 export interface ApiService {
+  /** Null while the deployment has no income contract. */
+  income?: IncomeDesk | null;
   health(): HealthInfo;
   state(): Promise<StateInfo>;
   quote(currency: "EUR" | "USD", amount: string, pay: PaySymbol): Promise<QuoteInfo>;
