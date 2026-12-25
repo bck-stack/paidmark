@@ -170,14 +170,20 @@ export class TestAnchor {
     private readonly networkPassphrase: string = "Test SDF Network ; September 2015",
   ) {}
 
+  /** Reads from the anchor, a second time when the connection breaks or its gateway answers instead of it. */
   private async get(url: string, headers: Record<string, string> = {}): Promise<{ status: number; body: string }> {
-    let res;
+    const once = async () => {
+      const res = await this.fetchImpl(url, { headers: { accept: "application/json", ...headers } });
+      return { status: res.status, body: await res.text() };
+    };
+    const first = await once().catch(() => null);
+    if (first && ![502, 503, 504].includes(first.status)) return first;
+    await new Promise((r) => setTimeout(r, 500));
     try {
-      res = await this.fetchImpl(url, { headers: { accept: "application/json", ...headers } });
+      return await once();
     } catch (e) {
       throw new HttpError(502, `${this.domain} is unreachable: ${errorMessage(e)}`, "AnchorUnreachable");
     }
-    return { status: res.status, body: await res.text() };
   }
 
   async toml(): Promise<AnchorToml> {

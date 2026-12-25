@@ -43,6 +43,21 @@ describe("SEP-45 challenge validation (recorded live testanchor.stellar.org chal
     expect(() => a.validate(entries, fixture.account, { ...TOML, signingKey: G })).toThrow(/SIGNING_KEY/);
   });
 
+  it("reads a second time after a dropped connection or a gateway error, and then says who is unreachable", async () => {
+    const answers: (number | Error)[] = [new Error("socket hang up"), 503, 502, 200];
+    const seen: string[] = [];
+    const a = new TestAnchor(async (url) => {
+      seen.push(String(url));
+      const next = answers.shift() ?? new Error("socket hang up");
+      if (next instanceof Error) throw next;
+      return new Response(next === 200 ? "{}" : "bad gateway", { status: next });
+    });
+    await expect(a.toml()).rejects.toMatchObject({ status: 502, code: "AnchorUnreachable" });
+    await expect(a.toml()).rejects.toMatchObject({ code: "AnchorNoSep45" });
+    await expect(a.toml()).rejects.toThrow("testanchor.stellar.org is unreachable: socket hang up");
+    expect(seen).toHaveLength(6);
+  });
+
   it("challenge() fetches, validates and returns the 32-byte client payload to sign", async () => {
     const fetchImpl = async (url: string) => ({
       ok: true,

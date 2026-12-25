@@ -125,7 +125,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (889 TypeScript), `cargo test --workspace` (231 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (890 TypeScript), `cargo test --workspace` (231 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 
