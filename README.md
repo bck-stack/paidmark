@@ -2,89 +2,102 @@
 
 ![Paidmark CI](https://github.com/bck-stack/paidmark/actions/workflows/ci.yml/badge.svg)
 
-**Bill in euros. Get paid in digital euros.** One euro is one EURC, or choose USDC at a live rate. Send one link. Your client pays with Face ID, without a wallet and without fees. The money waits in escrow until the client has seen your work and approves it, then reaches you in seconds.
+**Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press with a finger pays you and opens the file, in the same transaction.
 
 <p align="center">
-  <a href="https://paidmark.onrender.com"><img src="docs/images/pay-with-face-id.gif" width="360" alt="A real run on a phone screen: a client opens a 2 EUR invoice, pays 2 EURC with Face ID as a first-time user, and approves the first milestone."></a>
+  <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, presses a finger, and the finished file opens as the studio is paid."></a>
 </p>
 
-<p align="center"><em>A real run on Stellar Testnet, waits shortened: a first-time client [pays](https://stellar.expert/explorer/testnet/tx/75beb90897a4e18ffefccdfc63409dede2d371302dbdff1ef113e8045a59d886) and [approves](https://stellar.expert/explorer/testnet/tx/f2e920f550a2cd79df97929920920b05ce02ab6927bca1235dfb4ab9685f4448).</em></p>
+<p align="center"><em>A real run on Stellar Testnet, waits shortened: <a href="https://stellar.expert/explorer/testnet/tx/cb3224d2c5b6277b827aff748e8af66691d35e62b68686acbda288b90c2f4016">approval</a>.</em></p>
 
-**[Open the live app](https://paidmark.onrender.com)** · [An invoice that is already paid](https://paidmark.onrender.com/?invoice=1011) · [Live stats](https://paidmark.onrender.com/?view=stats) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
+**[See the locked work](https://paidmark.onrender.com/?view=work)** · [Live app](https://paidmark.onrender.com) · [Check every claim in your own browser](https://paidmark.onrender.com/?view=check) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try it in one minute
 
 No wallet, no sign-up, no install. Everything uses test money.
 
-1. Open the [live app](https://paidmark.onrender.com) and press **Pay it as your client**. A 2 EUR invoice is written to Stellar and its checkout opens.
-2. Press **Pay with Face ID or Fingerprint**. Your device asks twice: once to open the account, once to pay. No device check at hand? **Pay Gaslessly on Testnet (Demo Payer)** does the same with a demo key.
-3. The studio hears about the payment and delivers: you see a watermarked preview, and the file's SHA-256 is on the ledger. Press **Approve & Release** and the first milestone goes to the contractor, the tax account and the studio in one transaction.
-4. The next milestone arrives. This time press **Something is wrong**. The money stays locked, and when the arbiter agrees with you, everything that is left comes back in one transaction.
-5. Pay it wrong on purpose. Open another invoice, choose **Any Stellar Wallet** and press **Let it pay 0.50 too much**. The transfer has no memo and the wrong amount. The invoice is paid anyway and the 0.50 comes back.
-6. Now be the seller: **Bill a client of your own** makes an invoice, a QR code and a link. Name your website, and your client sees whether it vouches for the invoice. Under **Who decides a dispute** you can name an account that you and your client both trust; then nobody else can decide, this server included.
-7. Only money in the bank? Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. Fill in the Test Anchor's form, which plays the bank, and watch the invoice pay itself.
-8. Take **the studio's server** offline and approve a milestone. The money still goes out, the server hears about it when it is back, and only then does it hand over the file.
+1. **Open the [locked work](https://paidmark.onrender.com/?view=work).** You are the client. The logo is finished and your payment already waits in the contract. Open up to five squares of the picture for free.
+2. **Press your finger.** The studio is paid, the key to the file is published, and the picture opens. The page shows how many seconds it took and links the transaction.
+3. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. The invoice is paid and the 0.50 is back in the same transaction.
+4. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
+5. **Be the seller.** **Bill a client of your own** makes an invoice, a QR code and a link. Drop an e-invoice you already have and the form fills itself; the file stays on your device.
+6. **Only money in the bank?** Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. The SDF Test Anchor plays the bank, and the invoice pays itself when the money arrives.
+7. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link. Then try to claim one dollar more with the same proof.
 
 ## The problem
 
-Freelancers, agencies and remote payroll teams want 5-second stablecoin settlement, but three things block adoption:
+You finish the work. Then somebody has to go first. Send the file, and the client can stop answering. Ask for the money first, and the client has to trust you. In a 2025 survey, [48% of Dutch freelancers had clients who paid late](https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments) (Knab, 600 answers).
 
-1. Payers will not install a wallet extension, guard a 24-word seed phrase, or buy XLM just to pay fees.
-2. Pooled deposit addresses need memos. A missing or mistyped memo strands funds.
-3. Invoices are priced in EUR or USD while payers hold USDC or XLM, which causes FX disputes and manual reconciliation.
+An escrow answers half of it: the money is there. But the file and the money still change hands in two steps, and three things keep clients away from stablecoins at all: a wallet with a seed phrase, a memo that must not be forgotten, and an invoice in euros that is paid in something else.
 
-## How Paidmark solves it
+## How it works
 
-| Problem | Protocol 30 building block | Paidmark contract |
+1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
+2. **The studio's browser locks the file** with a fresh key and puts one hash on the ledger. That hash fixes the finished file, the locked file, the key, the preview and every square of the picture.
+3. **The client looks.** The locked file is already on their device. They open five squares of their choice, and each one is compared with the ledger.
+4. **The approval pays and opens.** `release_milestone` refuses to pay unless the transaction carries the key with the hash the studio fixed. It splits the money between contractor, tax account and studio, and the key is on the ledger from then on.
+
+If something else happens:
+
+| | What the contract does |
+| --- | --- |
+| The client goes silent | The contractor claims after 7 days. |
+| The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. |
+| They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. |
+| Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. |
+| The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. |
+| A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. |
+| The phone is lost | A recovery file puts a new key on the account, with Paidmark switched off. |
+| You need to show an income | A proof says "paid at least this much since that day". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. |
+| The studio's server is down | The approval still pays and opens the file. The server hears about it when it is back. |
+| Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. |
+
+### Stellar parts it needs
+
+| Need | Building block | Contract |
 | --- | --- | --- |
-| Seed phrases and gas | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) inside `CustomAccountInterface::__check_auth`, delegated recovery signers (CAP-71), `FeeBumpTransaction` sponsorship | `paidmark-passkey-account`, `paidmark-account-factory` |
-| Memos | CAP-84 muxed contract addresses: `W... = (escrow contract, invoice id)`; for wallets that only send plain transfers, **a deposit address that belongs to one invoice and one payer**, computed by the browser itself | `paidmark-escrow`, `paidmark-deposit-box` |
-| FX risk | Reflector fiat feed for the real EUR/USD rate, cross-checked against Chainlink (EUR) and RedStone (XLM, USDC) whenever their price is fresh, staleness, depeg and slippage guards | `paidmark-fx-guard` |
+| No seed phrase, no fees | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) in `__check_auth`, recovery signers (CAP-71), sponsored fee bumps | `paidmark-passkey-account`, `paidmark-account-factory` |
+| No memo | One contract, an address per invoice: CAP-84 `W... = (escrow, invoice id)`. For wallets that only send plain transfers, an address per invoice and payer | `paidmark-escrow`, `paidmark-deposit-box` |
+| Euros on the invoice | EURC one to one, or USDC and XLM at the Reflector rate, compared with Chainlink and RedStone | `paidmark-fx-guard` |
+| An income without the clients behind it | Groth16 proof checked with the BN254 pairing functions, Poseidon hash tree kept by the contract | `paidmark-income` |
 
 ### How it compares
 
 | | Paidmark | [Trustless Work](https://docs.trustlesswork.com/) (escrow API on Stellar) | [SEPA Instant](https://www.ecb.europa.eu/paym/integration/retail/instant_payments/html/index.en.html) | [Wise](https://wise.com/) |
 | --- | --- | --- | --- | --- |
-| The client needs | a phone with Face ID, or any wallet, or a bank account through an exchange | a Stellar wallet that signs the API's transaction | a euro bank account | a Wise or bank account |
+| The client needs | a phone with Face ID, any wallet, or a bank account through an exchange | a Stellar wallet that signs the API's transaction | a euro bank account | a Wise or bank account |
 | Money waits until the work is approved | yes, in a contract | yes, in a contract | no | no |
-| The invoice is in | euros or dollars, paid in EURC one to one, or in USDC or XLM at a rate the contract checks | the escrow is set in a Stellar asset such as USDC | euros | many currencies |
-| Work is not right | the client disputes within 7 days of delivery and gets everything back that is left, if the arbiter agrees. Both sides can name that arbiter | the dispute resolver role decides | outside the payment | outside the payment |
+| The file opens with the payment | yes, one transaction | not part of it | outside the payment | outside the payment |
+| Work is not right | the two agree on a split, the arbiter they named decides, or the deadline does | the dispute resolver role decides | outside the payment | outside the payment |
 | Client goes silent | the contractor claims after 7 days | release signer and dispute resolver roles decide | nothing to claim | nothing to claim |
-| A payment without a reference | finds its invoice, because each invoice and payer have an address of their own | goes to the escrow's address | matched by the reference text | matched by the reference text |
+| A payment without a reference | finds its invoice by its address | goes to the escrow's address | matched by the reference text | matched by the reference text |
 | Speed | about 5 seconds | about 5 seconds | about 10 seconds | seconds to 2 days |
 | Fee | 0% on Testnet, network fee sponsored | see their pricing | often free | 0.57% for 2,500 USD to EUR (24 December 2026) |
 
-The Trustless Work column follows its public docs as read on 23 December 2026. If you and your client both have euro accounts and trust each other, SEPA Instant is the better choice, and the calculator in tab 3 says so. Paidmark is for the case where you do not know each other yet.
+The Trustless Work column follows its public docs as read on 23 December 2026. If you and your client both have euro accounts and trust each other, SEPA Instant is the better choice, and the calculator in the app says so. Paidmark is for the case where you do not know each other yet.
 
-**What is not new here.** Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. **What I have not found elsewhere** is the combination that lets a client pay an invoice in the wrong way and still be right: an address per invoice and payer that takes a plain transfer, returns what is too much or too late without anybody's permission, and can be paid by a signature the client gives before the bank transfer has arrived.
+Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. Paidmark adds the locked delivery, the sealed offers and an address that sorts out wrong payments by itself.
 
-## Where the money is protected
+## What is live and what is a demo convenience
 
-- **For the client.** Each milestone is paid out on the client's own signature. The studio has to put the SHA-256 of the file on the ledger before a review starts, one milestone at a time, so it cannot mark everything delivered at once. A dispute the client wins returns all money still held in the same transaction, and unreleased money also goes back after the invoice expires.
-- **For the contractor.** A client who goes silent does not block the payout: after delivery and a 7-day review window the contractor can claim it.
-- **For both.** The invoice says euros. What that costs in USDC or XLM is worked out at the moment of payment, from Reflector compared with Chainlink and RedStone, and a payment outside the agreed drift is refused. In EURC there is no exchange rate at all: a 2 euro invoice costs exactly 2 EURC.
-- **Sent from any wallet.** A plain transfer without a memo still finds its invoice, because the address is derived from the invoice and the payer. Too much, and the rest goes back by itself. Too little, or too late, and it goes back in full.
-- **Your own arbiter.** The invoice can name who decides a dispute. That account signs the decision with its own passkey, and Paidmark's server is refused.
-- **Money in the bank?** For a USDC invoice the client signs the payment first and makes the bank transfer after that. The signature covers one amount to this invoice's address and nothing else. When the money arrives, the invoice is paid without the client coming back ([Proof 26](docs/TECHNICAL.md#proof-transactions), through the SDF Test Anchor).
-- **One recipient who cannot be paid does not stop the others.** If a contractor has no USDC trustline when the client approves, the other shares still go out. The contract keeps the missing share, and only that recipient can receive it later ([Proof 25](docs/TECHNICAL.md#proof-transactions)).
-- **Is this really the studio?** A seller can name its website. The checkout reads the accounts that site lists in its `stellar.toml` and says whether the invoice comes from one of them. If the site does not list it, the pay buttons stay closed. The page also remembers, on the client's own device, which accounts it has paid, and says so when an invoice that looks familiar asks for money at another one.
-- **No second opinion, no large amount.** Without a fresh second price the contract refuses invoices above 1,000 USD, and the checkout says that only one source was available.
-- **Your server can be down.** Give an invoice your `https` address and every step of it arrives there as a signed message. The queue is Stellar itself: after an outage on either side the missed events are read again from the contract and delivered in order.
-- **What it costs.** The network charged 0.063 XLM, less than one US cent, for a whole invoice: created, paid, two milestones approved and split three ways. The sponsor pays it, not the client ([every step, measured](docs/TECHNICAL.md#what-each-step-costs)).
-- **The books can be checked.** `pnpm paidmark audit` recomputes every invoice from its receipts and compares the sum with the money the contract holds. **Check the books** in tab 4 does the same.
+Every contract call, quote, passkey check and payment runs on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`. Nothing is on Mainnet, and there was no external audit.
 
-### Connect your own server
+- **The invoice on the locked-work page was paid in advance** with test money, so you can start at the approval. The account that paid it becomes yours with your first touch; after that only your key can approve.
+- **The studio in the demo is a program.** It delivers a few seconds after a payment, always seals 50%, and lets you play its arbiter.
+- **A demo client** with a key on the server pays for visitors who have no biometric device. Its buttons say so.
+- **The server keeps the locked file and its key** until the payment, so whoever runs it could read a file. It cannot exchange one, because the hash on the ledger would not fit.
+- **The sample income** belongs to the demo studio, and its secret is public, so every visitor can try the proof. With your own paid invoices the secret is made in your browser and stays there.
+- **The keys of the proof system** come from a setup with one contributor, me, on top of a public ceremony. That is enough for test money and would not be for real money: whoever kept the secret of that step could make false proofs.
+- **A file that opens but is poor work** needs a dispute before the payment. The contract cannot take money back after it. Five squares show a file that is half broken in about 97 of 100 cases, and one that is a tenth broken in about 41.
 
-```bash
-node examples/create-invoice.mjs https://your-studio.example/webhooks   # prints the pay link and the signing secret
-SIGNING_SECRET=whsec_... node examples/webhook-receiver.mjs              # hands over a file for each paid milestone
-```
+| Contract on Testnet | Address |
+| --- | --- |
+| Escrow | [`CAN5RBZ3B6DAIGSLUFZHE6PWP4OYHWKX57MZWQQDB4JKSXEK6HEYHBG4`](https://stellar.expert/explorer/testnet/contract/CAN5RBZ3B6DAIGSLUFZHE6PWP4OYHWKX57MZWQQDB4JKSXEK6HEYHBG4) |
+| Passkey account factory | [`CAPQEYW6MNLAEEQHK4BFOVUIRVRENSQER2BY32RQCQYSO74FH5E66MR4`](https://stellar.expert/explorer/testnet/contract/CAPQEYW6MNLAEEQHK4BFOVUIRVRENSQER2BY32RQCQYSO74FH5E66MR4) |
+| Exchange-rate guard | [`CCTEE4NDHTQHIEN2DGTTUIN6MDGTKXVPXADW3TZYBSWC4UZCKDTAUCGK`](https://stellar.expert/explorer/testnet/contract/CCTEE4NDHTQHIEN2DGTTUIN6MDGTKXVPXADW3TZYBSWC4UZCKDTAUCGK) |
+| Income proofs | [`CC7XH37HROQBIVJS7QW4SKQZVLR7QP4EMDDEEBVNXLPNOYUCR4T76B4V`](https://stellar.expert/explorer/testnet/contract/CC7XH37HROQBIVJS7QW4SKQZVLR7QP4EMDDEEBVNXLPNOYUCR4T76B4V) |
 
-Both are short files without dependencies, and the test suite runs them against the API. Message format, retries and limits: [webhooks](docs/TECHNICAL.md#webhooks).
-
-**What is live and what is a demo convenience.** Every contract call, FX quote, passkey check and settlement described here runs live on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`; nothing is deployed on Mainnet. One part is a convenience for visitors: the one-click showcase demo payer signs with a server-held Testnet software P-256 key, so anyone without a biometric device can try gasless approval immediately. Tab 1 creates a real browser WebAuthn passkey (FaceID, TouchID, Windows Hello, or a non-extractable WebCrypto key) that you control.
-
-Main contracts on Stellar Testnet: escrow [`CD2FGK...ZZHY`](https://stellar.expert/explorer/testnet/contract/CD2FGK2IVDOR677BXUFLMSQDHPIU6V67ZSUJNNUFAZ2RXV2LMNXOZZHY), passkey account factory [`CD4J27...MSJR`](https://stellar.expert/explorer/testnet/contract/CD4J27LH5TLAAFNQ6NMGTNU5QO6CZD44SLAQNHKNSONSUXZE4EKUMSJR), exchange-rate guard [`CAO5AI...HDEP`](https://stellar.expert/explorer/testnet/contract/CAO5AI3JKDW53KXDR775MRUMBZT77FZEYP3NMMOST6ITVVBNKCBSHDEP). Selected transactions: [USDC invoice paid with a passkey](https://stellar.expert/explorer/testnet/tx/5d184123f06a74f962afcdea5146c721a98c554381d9d64a62f2a752c7cb07a4), [milestone released and split](https://stellar.expert/explorer/testnet/tx/277049394097693e9c6bbb64206a891ad61c965980a8fe029ec18fb28e335ae8), [lost passkey replaced](https://stellar.expert/explorer/testnet/tx/63d2a5dd1e4e8bbcee0894ceea09fa9b85300f7790c471ab5f2a16caab6eb828), [plain transfer locked into its invoice](https://stellar.expert/explorer/testnet/tx/f86bfd1fabd111dd6f6416d3329c48fb9954f3ed5682dc4a2bbc6dde8c35c64c), [late transfer returned](https://stellar.expert/explorer/testnet/tx/6a32afc1dd25f28e0891f69271ff1b9325a9651e72ee325c76640f6b5c719cec), [dispute decided for the client, everything returned](https://stellar.expert/explorer/testnet/tx/e5e2269f65de9e027835733a1af284ad179083e60ca1162c2d9f700c5dc6003f). All contracts and the 26 proofs: [evidence](docs/TECHNICAL.md#live-testnet-deployment).
+Selected transactions: [approval that carried the file key](https://stellar.expert/explorer/testnet/tx/169ae743e4778ba2a8a0fd0e6410b46538827dcf39d3f20c6ee0dfe3825da6bc), [payment 0.50 too high, rest returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [sealed offers opened and paid in the middle](https://stellar.expert/explorer/testnet/tx/c07986b0efbb179b51a558bf0163f11a080dfb62abe934cb25b8afaba9e6a251), [dispute ended by its deadline](https://stellar.expert/explorer/testnet/tx/e4693dadbdce789f0881d4b75fd08c02475d088c75b6aa22cd09234892521fdf), [invoice in euros paid in USDC at one address](https://stellar.expert/explorer/testnet/tx/f2c8346b714e13ddfd8581d1896569ef7d8d55c45cf68feca5bc2613bb357178), [early payment discount](https://stellar.expert/explorer/testnet/tx/368dda69b7ea3096167b74fbbbdd69a054f5631f17b6e7ac7b5e7ae85cbc35a9), [paid from a bank](https://stellar.expert/explorer/testnet/tx/949da96a880a4a647083e1c9d95643ee9bf2f1bc9dd26d2219c502faa40a61dc), [lost phone, own recovery key](https://stellar.expert/explorer/testnet/tx/b3ef8f56db3a5bf55054130584f8b0035200813dc25e26ad1a72647511c1eaf8), [income proof](https://stellar.expert/explorer/testnet/tx/cf6115886181c24aac83499b496f745062f1b6c6c24ff0300669b82833fcedd7). All 34 proofs: [evidence](docs/TECHNICAL.md#proof-transactions).
 
 ## How to run
 
@@ -96,43 +109,62 @@ pnpm build          # SDK, CLI, API, web app and recovery/paidmark-refund-exit.h
 pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 ```
 
-`pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. Open the app and press **Run 5-Second Live Protocol 30 Check**.
+`pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys.
 
-**Check the claims yourself:** open [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check). Your own browser asks Stellar's public servers about every recorded transaction and hashes the code of the five contracts; Paidmark's server supplies the list, not the answers. On the command line, `pnpm paidmark proofs` reads all 51 recorded transactions from the ledger and compares each with its description, `pnpm paidmark verify-deployment` hashes the code that runs there, and `pnpm paidmark audit` checks the books. No key needed; together they take seconds, and a [daily job](.github/workflows/ledger.yml) runs all three.
+**Check the claims yourself.** [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check) asks Stellar's public servers about every recorded transaction and hashes the code of the six contracts; Paidmark's server supplies the list, not the answers. On the command line:
 
-Tests: `pnpm test` (672 TypeScript), `cargo test --workspace` (166 Rust), `pnpm test:e2e` (27 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+```bash
+pnpm paidmark proofs              # 83 recorded transactions, each compared with its description
+pnpm paidmark verify-deployment   # hashes the code that runs on the ledger
+pnpm paidmark audit               # recomputes every invoice and compares the sum with the money held
+```
 
-## Scope and limits
+CI builds the contracts on Linux and compares them with the ledger byte for byte, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-| Area | Testnet today | Not done |
-| --- | --- | --- |
-| Contracts | Deployed and exercised on Testnet | No Mainnet deployment, no external audit |
-| Settlement | Circle EURC at face value for EUR invoices, one to one (default), and USDC and XLM at the Reflector rate. All three end to end on Testnet (XLM in Proofs 5 to 7, USDC in 12, 13 and 16, EURC in 22 and 23). `fund-demo` buys Testnet USDC on the SDEX | At most 25 USDC per demo funding; thin SDEX liquidity answers with a readable 409 or 502. Testnet EURC cannot be bought on the SDEX, so the demo payer's EURC comes from a stock filled at Circle's faucet; when it is empty the first screen offers USDC only |
-| Fees and FX | 0 XLM user fees (sponsor fee bumps) and 0% protocol FX markup at the Reflector mid-market rate | Third-party fiat on/off-ramp fees are outside Paidmark and not included in the savings calculator |
-| Seller identity | Studios can issue and cancel from their own passkey account (Proof #15) | The relayer quick-demo path is kept for zero-setup testing; its cancel code lives in the creating browser |
-| Passkey recovery | CAP-71 guardian rotation. The guardian is a key of the API with a per-account recovery code (default), or a key that only the owner holds in a [recovery file](https://paidmark.onrender.com/?view=recover). The file opens the account on a new device, or empties it with `pnpm paidmark rescue`, with Paidmark switched off (Proof #27) | The guardian can only invoke `rotate_passkey`, but rotation grants future signing power: with the default, the API operator could take that step. One recovery key, no multisig |
-| Demo payer | Server-held Testnet software passkey so anyone can pay without a biometric device; its release button says **as Demo Client (Server Test Key)**. Sponsor-paid funding (`fund-demo`, the `demo-wallet` deposit, passkey top-ups) is capped at 50 EUR / 55 USD per invoice (400 `DemoAmountLimitExceeded`) | Would not exist in production; larger invoices need the payer's own Testnet funds |
-| Slippage | `paidmark-escrow` quotes live FX at funding and rejects drift from the recorded quote beyond `max_slippage_bps` (default 150 bps, up to 1,000 bps at creation); the creator refreshes a drifted draft with `requote_invoice` | A requote needs the creator's signature, so a payer who meets a drifted draft waits for the studio |
-| Plain transfers | A deposit address per invoice and payer, locked or returned by anyone, no trusted party (Proofs 19 and 20). Transfers to the shared `W...` address are reconciled or returned by the escrow arbiter after it verifies the transfer event | Only for `W...` transfers: the arbiter is trusted to verify, and RPC keeps events for about 7 days; see `SECURITY.md` |
-| Disputes | 7-day review window with the file hash on the ledger; the arbiter decides within a 14-day on-chain timeout, and a decision for the client returns all unreleased money at once (Proof 21). An invoice can name its own arbiter, and then Paidmark's key cannot decide it (Proof 24) | No arbitration service comes with it: both sides pick a person or a firm, and on demo invoices the visitor presses the arbiter's two buttons. A silent arbiter means the payer side wins by default (refund after expiry) |
-| Smoke test | `pnpm smoke` needs no secrets: 42 passed, 0 failed, 1 skipped | All 42 checks need the deployer's `.env`, which holds the deployed escrow arbiter key |
-| External wallets | The deposit address is a `C...` contract address, paid with a plain token transfer; exercised with the `stellar` CLI, `@stellar/stellar-sdk` 17.5 and a server-held Testnet wallet (USDC and XLM, up to 50 EUR / 55 USD). Varial (Freighter) payers sign the deposit and each approval; exercised on Testnet with a classic account that answers over the extension's message protocol | Not tried from an exchange: a sender that only supports classic `G...` payments cannot pay a contract address. Refunds go to the account the payer named, not to the sending account |
-| Webhooks | At least once, in order per invoice, retried for 72 hours, for `https` addresses on the public internet | If the API itself is down for more than the 7 days that Testnet RPC keeps, events of that time cannot be read again; the invoice itself always can |
-| Biometric passkeys | Real WebAuthn; needs `localhost` or an https domain as relying party | IP-address origins (such as 127.0.0.1) cannot use platform passkeys, so the app offers the instant P-256 key there |
+Tests: `pnpm test` (802 TypeScript), `cargo test --workspace` (201 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
-## Links and documentation
+### Sell a file on your own website
 
-| What | Link |
+```html
+<script src="https://paidmark.onrender.com/embed/paidmark-button.js" data-invoice="1040" data-locked="secret-from-the-pay-link" async></script>
+```
+
+One tag shows the blurred file and its price on any page. Paying and opening happen on Paidmark's page, so the shop never handles money or keys. [Try the example shop](https://paidmark.onrender.com/example/shop); its source is the single file [`examples/locked-sale.html`](examples/locked-sale.html). To sell the same file many times, [`examples/sell-file.mjs`](examples/sell-file.mjs) makes one invoice per buyer and locks the file with a new key each time, so a key that is public after one sale opens nobody else's copy.
+
+### Connect your own server
+
+```bash
+node examples/create-invoice.mjs https://your-studio.example/webhooks   # prints the pay link and the signing secret
+SIGNING_SECRET=whsec_... node examples/webhook-receiver.mjs              # hands over a file for each paid milestone
+```
+
+Both are short files without dependencies, and the test suite runs them against the API. The events are read from the contract, so an outage on either side loses nothing: [webhooks](docs/TECHNICAL.md#webhooks).
+
+## Limits
+
+| Area | Limit |
 | --- | --- |
-| Live App | https://paidmark.onrender.com |
-| Live Client Checkout, USDC showcase (#1011) | https://paidmark.onrender.com/?invoice=1011 |
-| Live Client Checkout, XLM showcase (#1003) | https://paidmark.onrender.com/?invoice=1003 |
-| Live Stats & SHA-256 Heartbeat | https://paidmark.onrender.com/?view=stats |
-| Offline Recovery HTML | https://paidmark.onrender.com/recovery |
+| Contracts | Testnet only, no external audit. Admin and arbiter keys are single keys. |
+| Files | 8 MB each. Squares for pictures only; other files get a preview that the studio adds. |
+| E-invoices | Read from UBL and CII, also inside a PDF. Paidmark does not check whether a document meets the tax rules of any country. |
+| EURC | Testnet EURC has no market, so the demo pays from a stock filled at Circle's faucet. When it is empty, the demo offers USDC. |
+| Demo money | At most 50 EUR (55 USD) per invoice; larger ones need your own Testnet funds. |
+| Exchange rate | A payment more than 1.5% away from the recorded quote is refused until the seller refreshes it. With only one price source, invoices above 1,000 USD are refused. |
+| Income proofs | The last 32 payments of one account. A payment from a friend counts like any other, and the crowd you hide in is as large as the number of accounts that have counted an income here. |
+| Recovery | The way back into an account is a file that only its owner has. Whoever loses both the device and the file loses the account. Choosing the server's helper instead means trusting its operator. |
+| Transfers to `W...` | A plain transfer to the shared address needs the escrow arbiter to match it, within 7 days. The checkout therefore shows the payer's own address, which needs nobody. |
+| Exchanges | Not tried. A sender that only supports `G...` addresses cannot pay a contract address. |
+| Arbitration | No service comes with it. The two sides name a person, or rely on the split and the deadline. |
+| Passkeys | Need `localhost` or an https domain. Elsewhere the app offers a key kept in the browser. |
 
-- [`docs/TECHNICAL.md`](docs/TECHNICAL.md): checkout, escrow, routing, API, CLI, contracts, proofs and integrations
+More detail and the threat model: [`SECURITY.md`](SECURITY.md).
+
+## Documentation
+
+- [`docs/TECHNICAL.md`](docs/TECHNICAL.md): checkout, escrow, API, CLI, contracts, proofs, cost of every step
 - [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`AUDIT_REPORT.md`](AUDIT_REPORT.md)
 - [`DIFFICULTIES.md`](DIFFICULTIES.md): engineering problems I hit on Testnet and how they were fixed
+- [Live stats](https://paidmark.onrender.com/?view=stats), [showcase invoice](https://paidmark.onrender.com/?invoice=1011), [offline refund page](https://paidmark.onrender.com/recovery)
 
 License: MIT.
 

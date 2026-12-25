@@ -2616,5 +2616,22 @@
         "createdAt": "2026-12-22T12:31:47Z"
       }
     ]
+  },
+  "siteRuns": {
+    "note": "Made on the public site with the current contracts; the README links to them",
+    "transactions": [
+      {
+        "title": "approval in the recording at the top of the README",
+        "txHash": "cb3224d2c5b6277b827aff748e8af66691d35e62b68686acbda288b90c2f4016",
+        "ledger": 6429643,
+        "createdAt": "2026-12-25T04:11:14Z"
+      },
+      {
+        "title": "payment 0.50 USDC too high, the rest returned",
+        "txHash": "92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132",
+        "ledger": 6429653,
+        "createdAt": "2026-12-25T04:12:04Z"
+      }
+    ]
   }
 }
