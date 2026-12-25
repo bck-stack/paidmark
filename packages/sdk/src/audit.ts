@@ -104,9 +104,38 @@ export function auditInvoice(inv: InvoiceJson, receipts: MilestoneReceiptJson[])
 interface Reader {
   latestLedger(): Promise<{ sequence: number }>;
   read<T = unknown>(contractId: string, method: string, args?: xdr.ScVal[]): Promise<{ value: T }>;
+  readStored?<T = unknown>(contractId: string, keys: xdr.ScVal[]): Promise<(T | null)[]>;
 }
 
-async function pool<T, R>(items: T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export interface StoredInvoice {
+  invoice: InvoiceJson;
+  receipts: MilestoneReceiptJson[];
+}
+
+/**
+ * Many invoices with their receipts, in the order of `ids`. Reads the escrow's
+ * storage in batches where the reader can, and asks the contract one by one
+ * where it cannot. An id without an invoice is left out.
+ */
+export async function readInvoices(chain: Reader, escrow: string, ids: (string | number)[]): Promise<StoredInvoice[]> {
+  if (chain.readStored) {
+    const key = (name: string, id: string | number) => scv.vec([scv.symbol(name), scv.u64(id)]);
+    const stored = await chain.readStored(escrow, ids.flatMap((id) => [key("Invoice", id), key("Receipts", id)]));
+    return ids.flatMap((_, i) => {
+      const invoice = stored[2 * i] as InvoiceJson | null;
+      return invoice ? [{ invoice, receipts: (stored[2 * i + 1] as MilestoneReceiptJson[] | null) ?? [] }] : [];
+    });
+  }
+  return pool(ids, 6, async (id) => {
+    const [invoice, receipts] = await Promise.all([
+      chain.read<InvoiceJson>(escrow, "get_invoice", [scv.u64(id)]),
+      chain.read<MilestoneReceiptJson[]>(escrow, "get_receipts", [scv.u64(id)]),
+    ]);
+    return { invoice: invoice.value, receipts: receipts.value };
+  });
+}
+
+async function pool<T, R>(items: readonly T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   await Promise.all(
@@ -129,13 +158,7 @@ async function auditOnce(chain: Reader, escrow: string): Promise<AuditReport> {
     ids.push(...part);
     if (part.length < 50) break;
   }
-  const audited = await pool(ids, 6, async (id) => {
-    const [inv, receipts] = await Promise.all([
-      chain.read<InvoiceJson>(escrow, "get_invoice", [scv.u64(id)]),
-      chain.read<MilestoneReceiptJson[]>(escrow, "get_receipts", [scv.u64(id)]),
-    ]);
-    return auditInvoice(inv.value, receipts.value);
-  });
+  const audited = (await readInvoices(chain, escrow, ids)).map(({ invoice, receipts }) => auditInvoice(invoice, receipts));
   const invoices = audited.map((a) => a.result);
   let checks = audited.reduce((n, a) => n + a.checks, 0);
   const tokens = await pool([...new Set(invoices.map((i) => i.token))], 4, async (token): Promise<AuditedToken> => {

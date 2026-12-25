@@ -1,14 +1,17 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_SCRIPT_PATH, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
 import { SwrCache } from "./cache.js";
 import { DEMO_STUDIO, endpointProblem, type DeliveryEngine } from "./delivery.js";
 import type { DemoStudio } from "./demo-studio.js";
-import { PARCEL_BODY_LIMIT, type ParcelDesk } from "./parcels.js";
+import type { ReadyDesk } from "./ready-desk.js";
+import { PARCEL_BODY_LIMIT, lockedSale, type ParcelDesk } from "./parcels.js";
+import { pageFor } from "./page.js";
 import { TELEGRAM_BOT_HANDLE, type DiscoveryInvoice, type DiscoveryProof, discoveryDocument, llmsTxt, requestOrigin } from "./discovery.js";
 import { type ErrorReporter, clientErrors, logRequests, reportFailedResponses } from "./monitoring.js";
 import { TELEGRAM_SECRET_HEADER, TelegramBot, type TelegramOptions } from "./telegram.js";
@@ -130,10 +133,14 @@ export const schemas = {
     webhookUrl,
   }),
   studioSwitch: z.object({ online: z.boolean() }),
+  readyLend: z.object({ rpId }),
+  readyTake: z.object({ ticket: z.string().min(1).max(64), credentialIdHex: hex().refine((s) => s.length >= 2 && s.length <= 2046, "must be 1 to 1023 bytes"), publicKeyHex65: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)") }),
   deliver: z.object({ fileHash: hex(32), keyHash: hex(32).optional() }),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   resolve: z.object({ payStudio: z.boolean() }),
   offer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000).nullable() }),
+  seal: z.object({ side: z.enum(["client", "studio"]), seal: hex(32).nullable() }),
+  openOffer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000), salt: hex(32) }),
   payWith: z.object({ pay: z.enum(PAY_SYMBOLS).optional() }),
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
   square: z.object({ square: z.number().int().min(0).max(63) }),
@@ -310,6 +317,8 @@ export interface AppOptions {
   webDist?: string;
   /** Path of `recovery/paidmark-refund-exit.html`, served at `GET /recovery`. */
   recoveryHtml?: string;
+  /** examples/locked-sale.html, served at /example/shop. */
+  exampleHtml?: string;
   writeLimitPerMinute?: number;
   /** Optional Telegram bot (`POST /api/telegram/webhook`). */
   telegram?: TelegramOptions;
@@ -320,6 +329,8 @@ export interface AppOptions {
   webhooks?: WebhookHub;
   /** Sends invoice events to the studio's server. Without it, `webhookUrl` is refused. */
   delivery?: DeliveryEngine;
+  /** Paid and delivered invoices that wait for a visitor. */
+  ready?: ReadyDesk;
   /** The demo studio behind `webhookUrl: "demo-studio"`. */
   demoStudio?: DemoStudio;
   /** Sealed deliveries of studios that bill through this server. */
@@ -334,8 +345,8 @@ export interface AppOptions {
   showcaseInvoices?: DiscoveryInvoice[];
 }
 
-const cspBase = (connect: string): string =>
-  `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ${connect}; base-uri 'self'`;
+const cspBase = (connect: string, images = ""): string =>
+  `default-src 'self'; img-src 'self' data:${images}; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ${connect}; base-uri 'self'`;
 /** API, discovery and error responses: never framed. */
 export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
 /**
@@ -343,9 +354,9 @@ export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
  * inside web.telegram.org. Mobile and desktop Telegram clients load the page
  * in their own webview and are not affected by `frame-ancestors`. The ledger
  * check and the recovery page run in the visitor's browser, which asks
- * Stellar's public servers.
+ * Stellar's public servers. `blob:` is the paid picture that the page opened.
  */
-export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`)}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
 
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();
@@ -443,6 +454,13 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }),
   );
   app.get(
+    "/api/books",
+    wrap(async (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return { entries: await service.books() };
+    }),
+  );
+  app.get(
     "/api/quote",
     wrap(async (req) => {
       const q = schemas.quote.parse(req.query);
@@ -485,10 +503,19 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     writes,
     wrap(async (req) => service.verifyPasskey(schemas.verifyPasskey.parse(req.body))),
   );
+  // A shop's page creates the invoice of its buyer from the buyer's browser.
+  app.options("/api/invoices/create", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "POST");
+    res.setHeader("Access-Control-Allow-Headers", "content-type");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    res.status(204).end();
+  });
   app.post(
     "/api/invoices/create",
     writes,
-    wrap(async (req) => {
+    wrap(async (req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
       const { webhookUrl: url, ...input } = createInvoiceSchema.parse(req.body);
       wantDelivery(url);
       return mutate(
@@ -671,14 +698,16 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // the payer may dispute inside the 7-day review window, and after it
   // anyone can claim the milestone for the contractor. A dispute is decided by
   // the arbiter the invoice names (`resolve`), by both sides naming the same
-  // split (`offer`), or by the deadline (`settle-dispute`).
+  // split (`offer`), by two sealed numbers that overlap (`seal`, `open-offer`), or
+  // by the deadline (`settle-dispute`).
   const milestoneDetails = {
     deliver: (body: unknown) => schemas.deliver.parse(body),
     dispute: () => ({}),
     resolve: (body: unknown) => schemas.resolve.parse(body),
     offer: (body: unknown) => schemas.offer.parse(body),
+    seal: (body: unknown) => schemas.seal.parse(body),
   };
-  for (const action of ["deliver", "dispute", "resolve", "offer"] as const) {
+  for (const action of ["deliver", "dispute", "resolve", "offer", "seal"] as const) {
     app.post(
       `/api/invoices/:id/milestones/:idx/${action}/prepare`,
       writes,
@@ -692,6 +721,19 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       ),
     );
   }
+  app.post(
+    "/api/invoices/:id/milestones/:idx/open-offer",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      const { side, studioBps, salt } = schemas.openOffer.parse(req.body);
+      return mutate(
+        () => service.openOffer(id, idx, side, studioBps, salt),
+        (r) => (r.settled ? afterRelease(id, idx, r.txHash) : undefined),
+      );
+    }),
+  );
   app.post(
     "/api/invoices/:id/settle-dispute",
     writes,
@@ -1018,6 +1060,25 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return notifications(id);
     }),
   );
+  // Demo only: a paid and delivered invoice for the first page, and the change of its account's key to the visitor's.
+  app.post(
+    "/api/ready",
+    rateLimit(8, 60_000),
+    wrap(async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      return { ready: (await opts.ready?.lend(schemas.readyLend.parse(req.body).rpId)) ?? null };
+    }),
+  );
+  app.post(
+    "/api/ready/:id/take",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const { ticket, ...key } = schemas.readyTake.parse(req.body);
+      if (!opts.ready) throw new HttpError(404, "this server prepares no invoices", "NoReadyDesk");
+      return opts.ready.take(id, ticket, key);
+    }),
+  );
   // The studio delivers by itself when it hears of a payment; this asks again after a failed try.
   app.post(
     "/api/invoices/:id/studio/deliver",
@@ -1134,6 +1195,42 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     res.type("application/javascript; charset=utf-8").send(buttonJs);
   });
 
+  // The state of one sale for that button on somebody else's website. Anyone
+  // may ask; the blurred preview needs the secret of the client's link.
+  const anyOrigin = (res: Response, methods: string, headers: string) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", methods);
+    res.setHeader("Access-Control-Allow-Headers", headers);
+    res.setHeader("Access-Control-Max-Age", "86400");
+  };
+  app.options(`${EMBED_LOCKED_PATH}/:id`, (_req, res) => {
+    anyOrigin(res, "GET", "x-paidmark-link");
+    res.status(204).end();
+  });
+  app.get(
+    `${EMBED_LOCKED_PATH}/:id`,
+    wrap(async (req, res): Promise<LockedSale> => {
+      anyOrigin(res, "GET", "x-paidmark-link");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Cache-Control", "private, no-store");
+      const id = schemas.invoiceId.parse(req.params.id);
+      const [detail, views] = await Promise.all([service.getInvoice(id), parcels?.view(id, linkSecret(req)) ?? []]);
+      return lockedSale(id, detail, views);
+    }),
+  );
+
+  // A studio's own website, as one file. It creates an invoice per buyer.
+  if (opts.exampleHtml && existsSync(opts.exampleHtml)) {
+    const html = readFileSync(opts.exampleHtml, "utf8");
+    const hashes = (tag: string) => [...html.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))].map((m) => `'sha256-${createHash("sha256").update(m[1]!).digest("base64")}'`).join(" ");
+    const csp = `default-src 'none'; img-src 'self' data:; connect-src 'self'; script-src 'self' ${hashes("script")}; style-src ${hashes("style")} 'unsafe-hashes'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+    app.get("/example/shop", (_req, res) => {
+      res.setHeader("Content-Security-Policy", csp);
+      res.setHeader("Cache-Control", "no-cache");
+      res.type("html").send(html);
+    });
+  }
+
   // Offline refund exit page. It carries its own `default-src 'none'` CSP
   // (hashed inline script and style), sent here as the header as well.
   if (opts.recoveryHtml) {
@@ -1153,6 +1250,11 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
 
   if (opts.webDist && existsSync(join(opts.webDist, "index.html"))) {
     const dist = opts.webDist;
+    const firstPage = readFileSync(join(dist, "index.html"), "utf8");
+    const sendPage = (req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "no-cache");
+      res.type("html").send(pageFor(firstPage, requestOrigin(req), req.query));
+    };
     // Only the SPA may be framed (by Telegram Web). `/api`, `/recovery` and
     // the discovery files are answered above and keep `X-Frame-Options: DENY`
     // and `frame-ancestors 'none'`.
@@ -1163,19 +1265,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       }
       next();
     });
-    app.use(
-      express.static(dist, {
-        index: "index.html",
-        maxAge: "1h",
-        setHeaders(res, filePath) {
-          if (filePath.endsWith("index.html")) res.setHeader("Cache-Control", "no-cache");
-        },
-      }),
-    );
-    app.get(/^\/(?!api\/).*/, (_req, res) => {
-      res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(join(dist, "index.html"));
-    });
+    app.get(["/", "/index.html"], sendPage);
+    app.use(express.static(dist, { index: false, maxAge: "1h" }));
+    app.get(/^\/(?!api\/).*/, sendPage);
   }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

@@ -13,7 +13,7 @@ const wrap = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
 
 describe("rails copy", () => {
   it("says that the client's approval pays out, as release_milestone requires", () => {
-    expect(COPY.plain.heroSubtitle).toContain("waits in escrow until the client approves your work, then reaches you in seconds");
+    expect(COPY.plain.heroSubtitle).toContain("approves it with a fingerprint. That one payment reaches you");
   });
 
   it("shows the USDC settlement first and the third-party ramp cost inside the Paidmark card", () => {
@@ -42,7 +42,8 @@ describe("landing flow", () => {
     const onOpen = vi.fn();
     wrap(<LiveCheckoutBanner state={state} wallet={null} onOpenEscrow={onOpen} />);
     expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008&mode=plain");
-    expect(screen.getByTestId("hero-usdc").textContent).toBe("Your client pays 2.00 EURC. One euro stays one euro.");
+    expect(screen.getByTestId("hero-work").getAttribute("href")).toBe("/?view=work&mode=plain");
+    expect(screen.getByTestId("hero-pay").textContent).toBe("or start with a new invoice and pay 2.00 EURC");
     const split = screen.getByTestId("banner-split").textContent!;
     for (const share of ["80%", "15%", "5%"]) expect(split).toContain(share);
     fireEvent.click(screen.getByTestId("banner-open-escrow"));
@@ -51,15 +52,14 @@ describe("landing flow", () => {
 
   it("leads with EURC while the demo has enough test EURC to pay the invoice, and with USDC after that", () => {
     const { rerender } = wrap(<LiveCheckoutBanner state={makeState()} wallet={null} onOpenEscrow={vi.fn()} />);
-    expect(screen.getByTestId("hero-pay-usdc").textContent).toMatch(/or pay \d\.\d\d USDC at today's rate/);
+    expect(screen.getByTestId("hero-pay-usdc").textContent).toMatch(/the same in USDC: \d\.\d\d at today's rate/);
     rerender(
       <ModeProvider>
         <LiveCheckoutBanner state={{ ...makeState(), demoEurcStroops: "19999999" }} wallet={null} onOpenEscrow={vi.fn()} />
       </ModeProvider>,
     );
     expect(screen.queryByTestId("hero-pay-usdc")).toBeNull();
-    expect(screen.getByTestId("hero-usdc").textContent).toMatch(/Your client pays \d\.\d\d USDC/);
-    expect(screen.getByTestId("hero-pay")).toBeTruthy();
+    expect(screen.getByTestId("hero-pay").textContent).toMatch(/pay \d\.\d\d USDC/);
   });
 
   it.each([
@@ -86,7 +86,10 @@ describe("landing flow", () => {
 describe("Pay with Paidmark embed snippet", () => {
   it("is a copyable script tag for this origin and invoice", () => {
     wrap(<EmbedSnippet invoiceId={1008} />);
-    expect(screen.getByTestId("embed-snippet").textContent).toContain(`<script src="${window.location.origin}/embed/paidmark-button.js" data-invoice="1008" async></script>`);
+    const tag = `<script src="${window.location.origin}/embed/paidmark-button.js" data-invoice="1008"`;
+    expect(screen.getByTestId("embed-snippet").textContent).toContain(`${tag} data-locked="" async></script>`);
+    fireEvent.click(screen.getByLabelText("Pay button only"));
+    expect(screen.getByTestId("embed-snippet").textContent).toContain(`${tag} async></script>`);
   });
 });
 

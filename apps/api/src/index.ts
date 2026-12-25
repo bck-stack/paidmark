@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { errorMessage, type Deployment } from "@paidmark/sdk";
+import { PARCEL_FREE_SQUARES, errorMessage, type Deployment } from "@paidmark/sdk";
 import { Autopay } from "./autopay.js";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
 import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, readPublicText, scopedStore } from "./delivery.js";
 import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
+import { DEMO_LINK_SECRET } from "./demo-work.js";
+import { ReadyDesk } from "./ready-desk.js";
 import { ParcelDesk } from "./parcels.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
@@ -105,6 +107,12 @@ async function main(): Promise<void> {
     console.log(`[api] demo studio ${r.settled ? "took" : "asked for"} ${r.studioBps / 100}% of milestone ${milestoneIndex + 1} of invoice #${id} (${r.txHash})`);
     stateCache.invalidate();
     delivery.nudge();
+  }, async (id, milestoneIndex) => {
+    const r = await service.studioAnswerSeal(id, milestoneIndex);
+    if (!r) return;
+    console.log(`[api] demo studio opened its sealed offer for milestone ${milestoneIndex + 1} of invoice #${id} (${r.txHash})`);
+    stateCache.invalidate();
+    delivery.nudge();
   });
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {
@@ -132,10 +140,30 @@ async function main(): Promise<void> {
     (account) => service.homeDomain(account),
   );
 
+  // Locked work that waits for a visitor. A copy on a developer's machine starts its own when somebody asks for the first one.
+  const siteHost = process.env.PAIDMARK_PUBLIC_HOST?.trim() || process.env.RENDER_EXTERNAL_HOSTNAME?.trim();
+  const ready = new ReadyDesk(invoices, storeKey, siteHost || "localhost", {
+    make: (key, quiet) => service.prepareReadyInvoice(key, quiet, (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
+    untouched: async (id) => {
+      const [{ invoice }, views] = await Promise.all([service.getInvoice(id), parcels.view(id, DEMO_LINK_SECRET)]);
+      const v = views[0];
+      return invoice.status === "Funded" && v !== undefined && !v.locked && v.squares?.left === PARCEL_FREE_SQUARES;
+    },
+    hand: (account, current, next) => service.handOver(account, current, next),
+  });
+  try {
+    await ready.load();
+    if (siteHost) void ready.fill();
+  } catch (e) {
+    console.warn(`[api] the ready desk could not be loaded: ${errorMessage(e)}`);
+  }
+
   const app = createApp(service, {
     autopay,
+    ready,
     sellers,
     webDist: process.env.PAIDMARK_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"),
+    exampleHtml: join(REPO_ROOT, "examples", "locked-sale.html"),
     recoveryHtml: process.env.PAIDMARK_RECOVERY_HTML ?? join(REPO_ROOT, "recovery", "paidmark-refund-exit.html"),
     telegram: telegramOptions,
     reporter,

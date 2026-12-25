@@ -34,9 +34,7 @@ export class DemoWork {
     return sha256HexOf(hexToBytes(this.keyHex(id, idx)));
   }
 
-  /** The first milestone gets the first version, every later one the final artwork. */
-  private work(idx: number): Promise<Work> {
-    const n = Math.min(idx, 1);
+  private work(n: 0 | 1): Promise<Work> {
     let w = this.art.get(n);
     if (!w) {
       w = (async () => {
@@ -50,16 +48,18 @@ export class DemoWork {
     return w;
   }
 
-  parcel(id: number, idx: number): Promise<Parcel> {
-    const at = `${id}/${idx}`;
+  /** An invoice with one milestone is delivered with the final artwork at once. */
+  parcel(id: number, idx: number, onlyOne = false): Promise<Parcel> {
+    const first = idx === 0 && !onlyOne;
+    const at = `${id}/${idx}/${first}`;
     let p = this.parcels.get(at);
     if (!p) {
-      p = this.work(idx).then(({ file, preview, grid }) =>
+      p = this.work(first ? 0 : 1).then(({ file, preview, grid }) =>
         makeParcel({
           escrow: this.escrow,
           invoice: id,
           milestone: idx,
-          name: idx === 0 ? "north-quay-first-version.png" : "north-quay-final-artwork.png",
+          name: first ? "north-quay-first-version.png" : "north-quay-final-artwork.png",
           type: "image/png",
           file,
           preview: { bytes: preview, type: "image/webp" },

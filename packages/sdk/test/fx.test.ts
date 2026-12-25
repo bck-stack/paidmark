@@ -143,8 +143,9 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers all 41 codes", () => {
-    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(41);
+  it("covers all 42 codes", () => {
+    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(42);
+    expect(PAIDMARK_ERRORS[42]?.name).toBe("SealedOfferMismatch");
     expect(PAIDMARK_ERRORS[40]?.name).toBe("InvalidDateTerms");
     expect(PAIDMARK_ERRORS[41]?.name).toBe("FileKeyNeeded");
     expect(PAIDMARK_ERRORS[37]?.name).toBe("SecondPriceMissing");

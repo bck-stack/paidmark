@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Live USDC showcase invoice on the deployed escrow ("Bill in euros. Get
- * paid in USDC."), left Funded with 2 unreleased milestones for live testing:
+ * Live USDC showcase invoice on the deployed escrow, paid in
+ * euros and settled in USDC, left Funded with 2 unreleased milestones for live testing:
  *
  *   1. Creates a 5.00 EUR invoice settled in USDC: milestones 50/50, split
  *      80/15/5 to the demo studio, whose server hears about it and delivers.

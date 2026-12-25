@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { accountNames, sellerIdentity } from "./accounts";
-import { api, freshDemoInvoice, payOptions, getCancelCode, mapLimit, normalizeCancelCode, saveCancelCode } from "./api";
+import { api, freshDemoInvoice, payOptions, getCancelCode, normalizeCancelCode, saveCancelCode } from "./api";
 import { isAutomatedRun, orderInvoices } from "./tabs/EscrowTab";
 import { API_CREATOR, CONTRACTOR, MY_PASSKEY, TAX_VAULT, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice, makeState } from "./test/fixtures";
 
@@ -78,18 +78,3 @@ describe("invoice list ordering", () => {
   });
 });
 
-describe("mapLimit", () => {
-  it("keeps order and never runs more than the limit at once", async () => {
-    let active = 0;
-    let peak = 0;
-    const out = await mapLimit([1, 2, 3, 4, 5, 6], 2, async (n) => {
-      active++;
-      peak = Math.max(peak, active);
-      await new Promise((r) => setTimeout(r, 5));
-      active--;
-      return n * 10;
-    });
-    expect(out).toEqual([10, 20, 30, 40, 50, 60]);
-    expect(peak).toBe(2);
-  });
-});

@@ -242,7 +242,8 @@ async function main() {
     const r = await fetch(base + "/embed/paidmark-button.js");
     const js = await r.text();
     assert(r.ok && /javascript/.test(r.headers.get("content-type") ?? "") && r.headers.get("access-control-allow-origin") === "*", "not served as cross-origin JS");
-    assert(js.includes("/?invoice=") && !/fetch\(|innerHTML|https?:\/\//.test(js), "script is not dependency-free");
+    assert(js.includes("/?invoice=") && !/innerHTML|https?:\/\//.test(js), "script is not dependency-free");
+    assert(js.match(/fetch\(/g)?.length === 1 && js.includes("/embed/locked/"), "script asks for more than the card of a locked file");
     return `${js.length} bytes`;
   });
 
@@ -413,7 +414,7 @@ async function main() {
     assert(html.includes('<div id="root">') && receiptHtml.includes('<div id="root">'), "SPA not served");
     const asset = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
     const js = await (await fetch(base + asset)).text();
-    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Bill in euros. Get paid in digital euros."]) {
+    for (const needle of ["Verify SHA-256 in Browser", "Verify Stats SHA-256", "Run Live Check Now", "Share Verified Receipt", "Cross-Border Fee & FX Savings Calculator", "Your client pays.", "The file opens."]) {
       assert(js.includes(needle), `bundle is missing "${needle}"`);
     }
   });

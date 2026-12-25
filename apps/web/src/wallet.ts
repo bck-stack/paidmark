@@ -7,6 +7,7 @@
  *   `extractable: false`, kept as a CryptoKey object in IndexedDB. Page
  *   scripts can sign with it but cannot read the private key bytes.
  */
+import { inStore } from "./browserDb";
 import {
   bytesToHex,
   createBrowserPasskey,
@@ -47,28 +48,8 @@ interface WalletRecord {
   privateKey?: CryptoKey;
 }
 
-const DB = "paidmark";
-const STORE = "wallet";
 const KEY = "primary";
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const db = await openDb();
-  return new Promise<T>((resolve, reject) => {
-    const t = db.transaction(STORE, mode);
-    const req = fn(t.objectStore(STORE));
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  }).finally(() => db.close());
-}
+const tx = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => inStore("wallet", mode, fn);
 
 export async function loadWallet(): Promise<WalletRecord | null> {
   try {

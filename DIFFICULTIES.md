@@ -88,7 +88,7 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 
 ## 9. An absent arbiter, open cancels and zero-secret smoke runs
 
-**A silent arbiter could lock escrow forever.** The contractor protection above made a dispute block `refund_expired` until the arbiter called `resolve_dispute`. This broke my own promise of an API-free refund exit: if the arbiter disappeared, no one could ever move the disputed funds (finding 21). The fix is a deadline, not a new role. `dispute_milestone` now records `MilestoneDisputedAt(u64, u32)`, and the dispute blocks refunds only until `disputed_at + DISPUTE_TIMEOUT_SECS` (14 days). After that the permissionless `refund_expired` works again, also from the offline page. I deliberately left `claim_milestone_after_review` blocked on a disputed milestone: a timeout should return the money to where it came from, not decide the dispute for the contractor.
+**A silent arbiter could lock escrow forever.** The contractor protection above made a dispute block `refund_expired` until the arbiter called `resolve_dispute`. This broke my own promise of an API-free refund exit: if the arbiter disappeared, no one could ever move the disputed funds (finding 21). The fix is a deadline, not a new role. `dispute_milestone` now records `MilestoneDisputedAt(u64, u32)`, and the dispute blocks refunds only until `disputed_at + DISPUTE_TIMEOUT_SECS` (14 days). After that the permissionless `refund_expired` works again, also from the offline page. I deliberately left `claim_milestone_after_review` blocked on a disputed milestone: a timeout should return the money to where it came from, not decide the dispute for the contractor. (That was still unfair to one side; chapter 16 replaces it.)
 
 **The cancel route trusted everyone.** The API's relayer channel is the on-chain creator of every invoice it creates, so `cancel_invoice` always passed creator auth and `POST /api/invoices/:id/cancel` had no other check (finding 22). I did not want a database for one secret per invoice, so the code is stateless: `HMAC-SHA256(channel seed, "paidmark-invoice-cancel-v1|" || invoice id)`, the same pattern as the guardian recovery codes. Only the create response carries it; the browser keeps it in `localStorage`, and the cancel button appears only where the code is known.
 
@@ -151,3 +151,27 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 **One failed request at the start.** While recording these proofs the network dropped for a moment and the API did not come up at all: the very first account lookup had no second try, unlike every call to the RPC node. The same lookup also read a 503 as "no such account" (finding 53).
 
 **A payment that hung for a minute.** Trying the hosted site once more, I saw a visitor's payment hang while the account was being opened. My first guess was a fee that was too low for a busy network. The RPC node's fee figures said otherwise, and the same kind of transaction later went through at the minimum fee. The server log had the reason: Horizon had kept the request for 30 seconds and answered 504, the transaction was never on the ledger, and this one path had no second try. It uses the RPC node now, with the same envelope sent again. While checking the fix I found the next one of its kind: a node that accepts a connection and says nothing was waited for without end. Every call has a limit of 10 seconds per try now (finding 54).
+
+## 16. Making the file and the money change hands together
+
+**Two steps are one too many.** Until then the studio's server handed out the file after it saw the payment. Between the two steps the client had to trust a server. The obvious fix, publishing the key when the client approves, has a hole: who checks that it is the right key? Now the studio fixes the hash of the key at delivery, and the contract refuses to pay without a key that fits (`FileKeyNeeded`).
+
+**What does the client sign?** If the signature covered the key, the client would have to know the key before paying, and could simply use it. So `release_milestone` asks for a signature over the invoice and the milestone only (`require_auth_for_args`), and the key stands beside it. A wrong key cannot cost the client anything, because the call fails as a whole.
+
+**The error text knew too much.** When a simulated call fails, the network's answer repeats its arguments. One of them was the key of a file nobody had paid for, and my API passed error texts on.. Such texts now end at the server (finding 57).
+
+**A locked file can be rubbish.** A hash proves that a file did not change, not that it is a logo. For pictures the client may open five squares of its own choice, and all squares are fixed on the ledger before that choice. It is a sample and not a proof, and [`SECURITY.md`](SECURITY.md#locked-files) gives the odds.
+
+**The arbiter by default was me.** An invoice that named no arbiter was decided by my server's key, and after 14 days without a decision the client won. Neither is something two strangers would agree to. Now nobody decides unless the invoice names somebody. The two sides can agree on any split, and when they do not, a deadline ends it with a split that was on the invoice before the payment (finding 58).
+
+## 17. Two numbers nobody can see
+
+**Who says a number first loses ground.** Open offers worked and nobody wants to start. With sealed offers both sides fix a hash, then both open. If they overlap, the contract pays the middle.
+
+**The first version had two gaps.** After both had sealed, one side could wait for the other to open, then replace its own seal and open a better number. And an opened number is public, so anyone could open the same seal again after it was withdrawn and put back. Now any new or withdrawn seal voids every number opened before it, and an opened seal is used up. Both cases are contract tests.
+
+**The same bytes in three languages.** The seal is computed in the browser, in the scripts and in the contract. Fixed vectors for one invoice are checked in the TypeScript and the Rust tests, so a change on one side turns a test red.
+
+## 18. Starting with finished work
+
+A visitor should see the locked file at once, and a new invoice needs three transactions before there is one. So a few invoices are paid and delivered in advance. But then the server would hold the key that approves, and the button on the page would prove nothing. The way out was already in the account contract: the visitor's first touch replaces the server's key with their own through `rotate_passkey`, and the second touch approves with it. Both transactions are linked on the page.

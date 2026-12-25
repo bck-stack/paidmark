@@ -11,7 +11,7 @@
                                          simulate (enforcing), sign inner          __check_auth: WebAuthn + secp256r1_verify
                                          as relayer, wrap in FeeBumpTransaction  paidmark-escrow
                                          paid by sponsor, send, poll               invoices, W... deposits, milestones, splits,
-                                                                                   review window, reconcile, refund, requote
+                                                                                   locked files, disputes, date terms, refund   
                                                                                  paidmark-deposit-box
                                                                                    one address per invoice and payer
  GET /api/state, /quote  ------------->  read-only simulations                   paidmark-fx-guard
@@ -33,7 +33,7 @@
  /quote, /invoice, ...  --update-->   parse, run read-only handler
  callback button        --update-->   answerCallbackQuery, same handler
                         <--card----   sendMessage: HTML + inline_keyboard
- web_app button  ---------------------- opens <origin>/?invoice=1003&tg=1 -->  telegramWebApp.ts: ready, expand,
+ web_app button  ---------------------- opens <origin>/?invoice=<id>&tg=1 -->  telegramWebApp.ts: ready, expand,
                                                                                header/background colour, data-tg="1"
                                                                                passkey checkout as on the web
 ```
@@ -77,14 +77,15 @@ The passkey account is never a transaction source and never pays fees. The relay
 
 `W...` strkeys encode `contract_id (32 bytes) || invoice_id (u64, big-endian)` with version byte `22 << 3`. `deriveInvoiceAddress(escrow, id)` uses `encodeMuxedContractAddress(escrow, String(id))`; `encodeMuxedContractLocal` is a dependency-free twin used in the browser and cross-checked in tests.
 
-`deposit_for_invoice(payer, to_muxed, amount)`:
+`deposit_for_invoice(payer, to_muxed, amount, pay_symbol)`:
 
 1. `payer.require_auth()` (covers the nested token transfer).
 2. `to_muxed.address() == current_contract_address()` else `WrongContractAddress`.
 3. `invoice_id = to_muxed.id()` else `MissingInvoiceId`.
 4. Invoice must be `Draft` and unexpired; binds `payer` if unset, else must match.
-5. Live quote within `max_slippage_bps` of the creation quote, `amount >= live quote`.
-6. `token.transfer(payer, to_muxed, amount)`: the SAC credits the escrow and emits the muxed id in the transfer event.
+5. `pay_symbol` is the first token of the invoice or one of `also_accepts` (at most 3 more). Each has its own creation quote.
+6. The date terms set what is due (see below). Live quote within `max_slippage_bps` of the creation quote, `amount >= live quote`.
+7. `token.transfer(payer, to_muxed, amount)`: the SAC credits the escrow and emits the muxed id in the transfer event. An early payment discount goes back to the payer in the same call.
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
@@ -93,15 +94,16 @@ Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key 
 ```text
 payer account --> deposit_box(invoice, payer) = C... address   (derived in the browser, contract not deployed yet)
 any wallet    --> token.transfer(from, C..., amount)           (no memo, no signature on Paidmark)
-anyone        --> escrow.fund_from_box(invoice, payer)         deploys the box, owner-only pay() into the escrow, invoice Funded
+anyone        --> escrow.fund_from_box(invoice, payer, symbol) deploys the box, owner-only pay() into the escrow, invoice Funded,
+                                                               anything above the amount due back to the payer
 anyone        --> escrow.refund_box(invoice, payer, token)     once the invoice cannot take the money: back to the payer
 ```
 
-A token balance can sit on a contract address before the contract exists, so the address works as soon as it is computed; the first `fund_from_box` or `refund_box` deploys the 1.3 KB box. The address is `sha256(HashIdPreimage::ContractId(network, escrow, salt))` with `salt = sha256(invoice_id as 8 big-endian bytes || XDR(ScVal payer))`; `deriveDepositBoxAddress` in `@paidmark/sdk` computes it without the Stellar SDK and is checked against the SDK's XDR types and the deployed contract. Because the address names both the invoice and the payer, funding needs no signature and no arbiter. The API watches the addresses it showed in the last hour, so a payer can close the page after sending.
+A token balance can sit on a contract address before the contract exists, so the address works as soon as it is computed; the first `fund_from_box` or `refund_box` deploys the 1.3 KB box. The address is `sha256(HashIdPreimage::ContractId(network, escrow, salt))` with `salt = sha256(invoice_id as 8 big-endian bytes || XDR(ScVal payer))`; `deriveDepositBoxAddress` in `@paidmark/sdk` computes it without the Stellar SDK and is checked against the SDK's XDR types and the deployed contract. Because the address names both the invoice and the payer, funding needs no signature and no arbiter. The same address takes every token the invoice accepts. An overpayment or an early payment discount goes back in the transaction that funds the invoice; if the payer cannot receive it at that moment, it stays in the box for `refund_box`. The API watches the addresses it showed in the last hour, so a payer can close the page after sending.
 
 ## Plain transfers to the shared `W...` address
 
-`reconcile_direct_muxed_deposit(invoice_id, payer, tx_ref)` handles a plain SAC transfer that went to the escrow's own `W...` address. It locks `min(unallocated, max(live quote, creation quote))`, and accepts a deposit that an FX tick left slightly short, down to `max_slippage_bps` below both quotes, where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter, deposit_box_wasm)`; the arbiter (a dedicated API key on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
+`reconcile_direct_muxed_deposit(invoice_id, payer, pay_symbol, tx_ref)` handles a plain SAC transfer that went to the escrow's own `W...` address. It locks `min(unallocated, max(live quote, creation quote))`, and accepts a deposit that an FX tick left slightly short, down to `max_slippage_bps` below both quotes, where `unallocated = token.balance(escrow) - tracked[token]`. `tracked[token]` is the sum of all funded, unreleased escrow for that token, so funds already locked by other invoices can never be claimed twice. Authorization: `arbiter.require_auth()` for every invoice. The escrow is constructed as `__constructor(admin, fx_guard, arbiter, deposit_box_wasm)`; the arbiter (a dedicated API key on Testnet, replaceable by the admin through `set_arbiter`) verifies the CAP-67 SAC `transfer` event off chain (`from == payer`, `to == escrow`, `to_muxed_id == invoice_id`, `amount >= live quote`) and passes that transaction's 32-byte hash as `tx_ref`. `ReconciledTx(tx_ref) -> invoice_id` is stored and a reused `tx_ref` fails with `TxAlreadyReconciled` (#28). A permissionless path, even for payer-bound invoices, would let anyone point an invoice bound to themselves at someone else's deposit and cancel it.
 
 Unallocated money: an overpayment, a repeated or late transfer, or a deposit too small to fund the invoice stays outside every invoice (`balance - tracked`, reported per token as `unallocatedStroops` by `GET /api/stats`). `refund_unallocated_deposit(token, recipient, amount, tx_ref)` returns it: arbiter-only, `amount <= balance - tracked` (else `InsufficientUnallocated` #34), and `tx_ref` shares the `ReconciledTx` registry, so one transfer either funds an invoice or is refunded, never both. The API sends it only to the account that made the transfer. The 0-stroops-stranded invariant (`funded = released + held + refunded` per invoice, `tracked = sum held` per token) covers locked escrow.
 
@@ -130,41 +132,74 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 
 ## Milestones and splits
 
-- `release_milestone(id, index)` requires `payer.require_auth()`.
+- `release_milestone(id, index, file_key)` requires `payer.require_auth_for_args((id, index))`: the payer signs the milestone, and the key of a sealed file stands beside the signature (see "Sealed deliveries").
 - Payout is `funded * bps / 10_000` floored, except when this is the last unreleased milestone, which takes `funded - released` exactly (release order does not matter).
 - Each split share is `payout * bps / 10_000` floored, except the last recipient, which takes `payout - distributed`.
 - Recipients are paid one by one with `try_transfer`. A share that cannot be delivered (no USDC trustline, or frozen by the issuer) is recorded under `HeldShare(recipient, token)`, stays part of `tracked` and is announced by a `ShareHeld` event. `claim_held_share(recipient, token)` pays it later. Anyone may call it, and it can pay nobody else. An XLM share never waits for a closed account, because the transfer opens it again (CAP-73).
 - The result is stored as a `MilestoneReceipt` (payouts, USD value, locked rate, ledger, time).
 
-## Contractor review window
+## Date terms
+
+`DateTerms { early_until, early_bps, due_ts, late_bps }` is fixed at creation and visible before the payment. A payment until `early_until` sends `early_bps` of the amount back to the payer in the same transaction. A payment after `due_ts` costs `late_bps` more, once. Both rates are capped at 25% (`MAX_DATE_BPS`), and a due date is not the expiry: an unpaid invoice stays payable until `expiry_ts`. `Invoice.discount_amount` and `late_fee_e7` record what happened.
+
+`Invoice.document` holds the SHA-256 of an invoice the seller already issued. The file is read in the seller's browser and never uploaded.
+
+## Sealed deliveries
 
 ```text
-Funded --mark_milestone_delivered(file_hash) (splits[0], before expiry, one milestone at a time)--> Delivered (review until delivered_at + 7 days)
-Delivered --dispute_milestone (payer, inside window)--> Disputed
-Delivered --claim_milestone_after_review (anyone, after window)--> Released (0-dust split)
-Disputed --resolve_dispute(true) (arbiter)--> Released
-Disputed --resolve_dispute(false) (arbiter)--> Refunded (all money still held returns to the payer in the same transaction)
-Disputed --14 days without resolve_dispute (DISPUTE_TIMEOUT_SECS)--> refund_expired unblocked after expiry (claim stays blocked)
-any unreleased --release_milestone (payer)--> Released
+studio's browser                        ledger                                   client's browser
+----------------                        ------                                   ----------------
+file --AES-256-GCM, fresh key-->        mark_milestone_delivered(                takes the sealed file,
+sealed file, preview, squares             file_hash = SHA-256(slip),             opens 5 squares of its choice,
+slip = SHA-256 of each of them            key_hash  = SHA-256(key))              compares each with the slip
+upload to the API (checked once)
+                                        release_milestone(.., file_key)  <--     approves with a passkey
+                                          SHA-256(file_key) == key_hash
+                                          pays the splits, stores FileKey  -->   opens the file it already has
 ```
 
-- A delivery names the SHA-256 of the file (`MissingDeliveryHash` #35 for an empty one). The hash stays readable after the payout, so the client can compare the file it got with the file it was asked to approve.
+- The slip (`packages/sdk/src/parcel.ts`) is a JSON object in one fixed order. It names escrow, invoice, milestone, file name, type and size, and the SHA-256 of the finished file, the sealed file, the key, the preview, every square and the secret of the client's link. Its hash is what goes on the ledger, so the studio is bound to one file, one key and one set of squares before the client looks.
+- `release_milestone`, `claim_milestone_after_review`, `offer_split`, `open_offer`, `settle_lapsed_dispute` and `resolve_dispute` all end in `settle_milestone`. The first two need the key when `key_hash` is set (`FileKeyNeeded` #41): no payment for a file whose key is missing. `file_key` and `key_hash` are in `get_milestone_review`.
+- The upload comes after the ledger entry. The API compares the slip with the ledger, opens the file once with the key and refuses a delivery that does not open. It keeps the sealed file and the key, and gives out the key only when the contract reports the milestone as paid.
+- A picture is cut into up to 64 squares. The client may open 5 before paying. A square that differs from the slip shows before any money moves.
+- A split or an arbiter's decision carries no key. The API gives it to the client once the ledger shows the milestone as paid.
+- Every delivery has a key of its own, because the key is public once the milestone is paid.
+
+## Contractor review window and disputes
+
+```text
+Funded --mark_milestone_delivered (splits[0], before expiry, one milestone at a time)--> Delivered (review until delivered_at + 7 days)
+Delivered --dispute_milestone (payer, inside window)--> Disputed
+Delivered --claim_milestone_after_review (anyone, after window)--> Released
+any open  --release_milestone (payer)--> Released
+any open  --offer_split (payer and splits[0] name the same number)--> Split
+any open  --seal_offer by both, open_offer of both, the two overlap--> Split halfway
+Disputed  --resolve_dispute(true) (the arbiter the invoice names)--> Released
+Disputed  --resolve_dispute(false) (the arbiter the invoice names)--> Refunded, all money still held returns in the same transaction
+Disputed  --settle_lapsed_dispute (anyone, after decision_secs)--> Split by undecided_bps
+```
+
+- A delivery names the SHA-256 of its slip (`MissingDeliveryHash` #35 for an empty one). The hash stays readable after the payout.
 - While one milestone is under review, the next cannot be delivered. The client therefore never faces several review windows at once.
-- State lives in persistent keys `MilestoneDeliveredAt(invoice_id, index) -> u64`, `MilestoneDisputed(invoice_id, index) -> bool` and `MilestoneDisputedAt(invoice_id, index) -> u64`; the `Invoice` struct is unchanged. `get_milestone_review(invoice_id)` returns one `MilestoneReview { milestone_index, released, delivered_at, review_ends_at, disputed, disputed_at, dispute_timeout_at, file_hash }` per milestone (`dispute_timeout_at = disputed_at + 14 days`, both 0 unless disputed).
-- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while any unreleased milestone is delivered and in review, and with `MilestoneDisputed` (#30) while one is disputed and its 14-day arbiter timeout has not passed. After the timeout the dispute no longer blocks them, so an absent arbiter can never trap escrow. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32).
-- `claim_milestone_after_review` and `resolve_dispute(.., true)` share `release_inner` with `release_milestone`, so the 0-dust rules above hold for every release path. Any release clears the milestone's review keys except the file hash.
+- `DisputeTerms { arbiter, decision_secs, undecided_bps }` is fixed at creation. The arbiter is optional and is never this service unless the invoice names it. `decision_secs` lies between 1 hour and 30 days. When nobody settled the dispute by then, `undecided_bps` of the milestone goes to the contractor and the rest to the payer; anyone may send that transaction. The web app starts with no arbiter, 14 days and 50%.
+- `offer_split(id, index, from, bps)`: each side names the contractor's part. The second signature under the same number pays both sides in one transaction. `None` takes an offer back.
+- `seal_offer(id, index, from, hash)` fixes a number without showing it: `hash = SHA-256(id as u64 | index as u32 | 1 for the payer, 0 for the contractor | bps as u32 | 32-byte salt)`, big endian. `open_offer(id, index, by_payer, bps, salt)` needs no signature and works only when both sides have sealed. If the payer gives at least what the contractor takes, the middle is paid at once. If not, both numbers become ordinary offers. A new or withdrawn seal voids every number opened before it, and a wrong number or salt fails with `SealedOfferMismatch` (#42).
+- `get_milestone_review(invoice_id)` returns one `MilestoneReview` per milestone: delivery and review times, dispute times, `file_hash`, `key_hash`, `file_key`, both offers and both seals.
+- `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while a delivered milestone is unreleased and with `MilestoneDisputed` (#30) while a dispute is open. After the deadline of the dispute they settle it by the invoice's split first and return the rest. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32), `NoArbiter` (#39).
+- Every way out of a milestone uses the same payout code, so the 0-dust rules above hold for all of them, and any of them clears the review keys except the hashes and the file key.
 - API: `GET /api/invoices/:id` includes `milestoneReview`; `POST /api/invoices/:id/milestones/:idx/deliver/prepare` and `.../dispute/prepare` return a passkey challenge for the lead contractor or the payer, `POST /api/invoices/:id/milestones/submit` submits it, and `POST /api/invoices/:id/milestones/:idx/claim` relays the permissionless claim.
 
 ## Invariants
 
 1. `sum(milestone bps) == 10_000` and `sum(split bps) == 10_000`, 1 to 5 entries each, every entry `> 0`, no duplicate recipients.
-2. For every invoice: `released_amount + refunded_amount <= funded_amount`, and after completion `released_amount == funded_amount`.
+2. For every invoice: `released_amount + refunded_amount <= funded_amount`, and after completion the two are equal to it. A returned discount is not part of `funded_amount`.
 3. `tracked[token] == sum(funded - released - refunded)` over open invoices of that token, plus the shares that wait for a recipient (`HeldTotal(token)`).
 4. A milestone is released at most once; a `Completed` or `Refunded` invoice never moves funds again.
-5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or disputed less than 14 days ago.
+5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or in a dispute whose deadline has not passed.
 6. A deposit box pays only its own invoice or its own payer. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
-8. No escrow is locked forever: without the API or the arbiter, every unreleased milestone can leave escrow through the permissionless `claim_milestone_after_review` (delivered, undisputed, after the 7-day window) or `refund_expired` (after expiry, and for a disputed milestone once its 14-day arbiter timeout has passed).
+8. No escrow is locked forever: without the API or an arbiter, every unreleased milestone can leave escrow through a call anyone may send: `claim_milestone_after_review` (delivered, undisputed, after 7 days), `settle_lapsed_dispute` (disputed, after the invoice's own deadline) or `refund_expired` (after expiry). A sealed file needs its key for `claim_milestone_after_review`; the studio and the API both have it.
+9. A milestone with a `key_hash` is never released by the payer or by a claim unless the same transaction stores a key with that hash.
 
 ## Seller identity and cancel codes
 

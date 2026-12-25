@@ -35,9 +35,11 @@ export function recoveryFileOf(meta: Pick<WalletMeta, "accountAddress" | "rpId" 
  * with `empty` it starts with nothing.
  */
 export async function createPasskeyAccount(kind: "biometric" | "instant", recovery: RecoveryChoice, pay?: { invoiceId: number; symbol: string }, empty = false): Promise<WalletRecord> {
+  // The Stellar library is needed to make the owner's key, and only then. It loads while the device asks for a finger.
+  const rescue = recovery === "own" ? import("@paidmark/sdk/rescue") : null;
+  rescue?.catch(() => undefined);
   const pk: NewPasskey = kind === "biometric" ? await createBiometricPasskey() : await createInstantPasskey();
-  // The Stellar library is needed to make this key, and only then.
-  const own = recovery === "own" ? (await import("@paidmark/sdk/rescue")).newRecoveryKey() : null;
+  const own = rescue ? (await rescue).newRecoveryKey() : null;
   const r = await api.deployPasskey({
     credentialIdHex: bytesToHex(pk.credentialId),
     publicKeyHex65: bytesToHex(pk.publicKey),

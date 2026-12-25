@@ -5,6 +5,7 @@
  * without this copy the same file picked again gives the same delivery.
  */
 import { base64UrlDecode, base64UrlEncode } from "@paidmark/sdk/browser";
+import { inStore } from "./browserDb";
 import type { Preview } from "./preview";
 
 export interface Pending {
@@ -33,28 +34,11 @@ export function pendingParcel(escrow: string, id: number | string, idx: number):
   }
 }
 
-/** The packed delivery is too large for localStorage. */
-function files(mode: IDBTransactionMode): Promise<IDBObjectStore> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") return reject(new Error("this browser keeps no files"));
-    const open = indexedDB.open("paidmark", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("parcels");
-    open.onsuccess = () => resolve(open.result.transaction("parcels", mode).objectStore("parcels"));
-    open.onerror = () => reject(open.error ?? new Error("this browser keeps no files"));
-  });
-}
-
-const settled = <T>(r: IDBRequest<T>): Promise<T> =>
-  new Promise((resolve, reject) => {
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error ?? new Error("the browser's storage failed"));
-  });
-
 /** Keeps the packed delivery, or drops it with null. A browser that refuses still has the file to pick again. */
 export async function keepPacked(hash: string, packed: Uint8Array | null): Promise<void> {
   try {
-    const store = await files("readwrite");
-    await (packed ? settled(store.put(packed, hash)) : settled(store.delete(hash)));
+    // Too large for localStorage.
+    await inStore("parcels", "readwrite", (s): IDBRequest<IDBValidKey | undefined> => (packed ? s.put(packed, hash) : s.delete(hash)) as IDBRequest<IDBValidKey | undefined>);
   } catch {
     // Private windows may refuse.
   }
@@ -62,7 +46,7 @@ export async function keepPacked(hash: string, packed: Uint8Array | null): Promi
 
 export async function packedParcel(hash: string): Promise<Uint8Array | null> {
   try {
-    return (await settled<Uint8Array | undefined>((await files("readonly")).get(hash))) ?? null;
+    return (await inStore<Uint8Array | undefined>("parcels", "readonly", (s) => s.get(hash))) ?? null;
   } catch {
     return null;
   }

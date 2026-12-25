@@ -263,9 +263,9 @@ export const HELP_TEXT = [
 
 export const START_TEXT = [
   "<b>Paidmark</b>",
-  "Bill in euros. Get paid in digital euros.",
+  "Your client pays. The file opens.",
   "",
-  "Send one link. Your client pays without a wallet and without fees. The money waits in escrow until the client approves your work, then reaches you in seconds.",
+  "Bill in euros and send one link. The client sees your finished work locked, then approves it with a fingerprint. That one payment reaches you and opens the file, or neither happens.",
   "",
   "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
   "",

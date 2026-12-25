@@ -178,7 +178,7 @@ describe("checks that need no key", () => {
     async read<T>(_id: string, method: string) {
       const value: Record<string, unknown> = {
         list_invoice_ids: ["1001"],
-        get_invoice: { id: "1001", status: "Funded", pay_symbol: "USDC", pay_token: FX, milestones: [{ label: "a", bps: 10000 }], released: [false], splits: [], funded_amount: "50000000", released_amount: "0", refunded_amount: "0" },
+        get_invoice: { id: "1001", status: "Funded", pay_symbol: "USDC", pay_token: FX, milestones: [{ label: "a", bps: 10000 }], released: [false], splits: [], funded_amount: "50000000", released_amount: "0", dates: { early_until: "0", early_bps: 0, due_ts: "0", late_bps: 0 }, discount_amount: "0", late_fee_e7: "0", refunded_amount: "0" },
         get_receipts: [],
         tracked_balance: "50000000",
         total_held_shares: "0",

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>North Quay, brand sheets</title>
+<!--
+  A small shop that sells a locked file, as one page without a server of its own.
+  Paidmark's button script draws the card and follows the sale.
+
+  Every buyer gets an invoice of their own. That matters: the key of a paid file
+  is public on the ledger, so two buyers must never receive the same locked copy.
+
+  To sell your own work, put your Stellar account into SELLER and deliver from
+  Paidmark's page or with examples/sell-file.mjs. Without it the demo studio
+  answers and delivers by itself.
+-->
+<style>
+  body { margin: 0; background: #f4efe6; color: #1c1917; font: 17px/1.55 Georgia, serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 20px 72px; }
+  h1 { margin: 0 0 6px; font-size: 40px; line-height: 1.1; }
+  .sale { display: grid; grid-template-columns: 1fr; gap: 28px; margin-top: 32px; padding-top: 28px; border-top: 1px solid #d6cfc0; }
+  @media (min-width: 720px) { .sale { grid-template-columns: 1fr 360px; } }
+  button { padding: 13px 22px; border: 0; border-radius: 10px; background: #1c1917; color: #fff; font: 600 16px system-ui, sans-serif; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  small { color: #6b6459; }
+</style>
+</head>
+<body>
+<main>
+  <h1>North Quay</h1>
+  <p>Ready-made brand sheets: logo, colours and type for a small coffee roastery at the harbour.</p>
+  <div class="sale">
+    <div>
+      <h2>Brand sheet no. 7</h2>
+      <p>One PNG, 1600 pixels wide. You look at it, locked, before you approve. The approval pays the shop and opens the file.</p>
+      <button id="buy">Buy for 2 EUR</button>
+      <p><small id="note">Test money on Stellar Testnet.</small></p>
+    </div>
+    <div id="card"></div>
+  </div>
+</main>
+<script>
+  // On Paidmark's own site this page is served at /example/shop.
+  const PAIDMARK = location.pathname === "/example/shop" ? location.origin : "https://paidmark.onrender.com";
+  const SELLER = null; // "G..." or "C...", the account that gets paid
+
+  const buy = document.getElementById("buy");
+  const note = document.getElementById("note");
+
+  buy.onclick = async () => {
+    buy.disabled = true;
+    note.textContent = "Writing your invoice to Stellar...";
+    try {
+      const res = await fetch(PAIDMARK + "/api/invoices/create", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          reference: "Brand sheet no. 7",
+          currency: "EUR",
+          amount: "2",
+          pay: "USDC",
+          milestones: [{ label: "Brand sheet no. 7", bps: 10000 }],
+          ...(SELLER ? { splits: [{ recipient: SELLER, bps: 10000 }] } : { webhookUrl: "demo-studio" }),
+        }),
+      });
+      const invoice = await res.json();
+      if (!res.ok) throw new Error(invoice.error);
+
+      // This tag is all a page needs for one sale.
+      const tag = document.createElement("script");
+      tag.src = PAIDMARK + "/embed/paidmark-button.js";
+      tag.dataset.invoice = invoice.invoiceId;
+      tag.dataset.locked = "";
+      document.getElementById("card").replaceChildren(tag);
+      note.textContent = "Invoice #" + invoice.invoiceId + " is yours alone.";
+    } catch (e) {
+      note.textContent = "That did not work: " + e.message;
+      buy.disabled = false;
+    }
+  };
+</script>
+</body>
+</html>

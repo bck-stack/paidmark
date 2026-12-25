@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { deriveDepositBoxAddress } from "@paidmark/sdk/browser";
+import { deriveDepositBoxAddress, offerSeal } from "@paidmark/sdk/browser";
 import type { InvoiceView } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { invoicePayUri } from "./components/ExternalWalletPay";
 import { reviewReminder, timeLeft } from "./components/ReviewCard";
 import { ModeProvider } from "./mode";
+import { ownSeal } from "./sealedOffers";
 import { mockFetch } from "./test/fetchMock";
 import { DEMO_PAYER, ESCROW, MY_PASSKEY, TX, USDC_SAC, XLM_SAC, fakeSig, makeDetail, makeInvoice, makeState, makeWallet, quote } from "./test/fixtures";
 import { createPasskeyAccount } from "./passkeyAccount";
@@ -117,6 +118,11 @@ describe("the client's review", () => {
       [`POST /api/invoices/${inv.id}/milestones/0/dispute/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "dispute_milestone", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/0/resolve/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.arbiter, action: "resolve_dispute", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/0/offer/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "offer_split", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/milestones/0/seal/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "seal_offer", expiresAtLedger: 1 }),
+      [`POST /api/invoices/${inv.id}/milestones/0/open-offer`]: () => {
+        review = reviewOf({ released: true });
+        return { settled: true, txHash: TX, tx };
+      },
       [`POST /api/invoices/${inv.id}/settle-dispute`]: () => ({ txHash: TX, tx, receipt: {} }),
       [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
         review = after ?? reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400) });
@@ -182,6 +188,9 @@ describe("the client's review", () => {
     const offered = show(inv, open({}), makeWallet(), open({ payer_offer: 3000 }));
     expect((await screen.findByTestId("review-note")).textContent).toContain("This invoice has no arbiter");
     expect(screen.queryByTestId("arbiter")).toBeNull();
+    // Hidden is the default; an open offer is one tick away.
+    expect(screen.queryByTestId("split-offer")).toBeNull();
+    fireEvent.click(screen.getByTestId("split-secret"));
     fireEvent.change(screen.getByTestId("split-range"), { target: { value: "3000" } });
     expect(screen.getByTestId("split-parts").textContent).toBe("1.86 USDC back to you, 0.80 USDC to the studio");
     fireEvent.click(screen.getByTestId("split-offer"));
@@ -195,6 +204,39 @@ describe("the client's review", () => {
     expect((await screen.findByTestId("split-result-0")).textContent).toContain("1.33 USDC back to the client");
     expect(accepted.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 5000 });
     expect(screen.getByTestId("checkout-tx").textContent).toContain("Settled, both sides are paid");
+  });
+
+  it("hides the client's number in a seal and opens it once when the studio has sealed too", async () => {
+    localStorage.clear();
+    const at = String(now());
+    const open = (over: object) => reviewOf({ disputed: true, disputed_at: at, dispute_timeout_at: String(now() + 14 * 86_400), payer_offer: null, contractor_offer: null, payer_sealed: null, contractor_sealed: null, ...over });
+    const inv = makeInvoice({ payer: MY_PASSKEY, arbiter: null });
+    const after = open({});
+    const calls = show(inv, open({}), makeWallet(), after);
+    fireEvent.change(await screen.findByTestId("split-range"), { target: { value: "7000" } });
+    fireEvent.click(screen.getByTestId("split-seal"));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/milestones/submit"))).toBe(true));
+    const body = calls.find((c) => c.path.endsWith("/seal/prepare"))!.body as { side: string; seal: string };
+    const kept = ownSeal(1008, 0, "client")!;
+    expect(body).toEqual({ side: "client", seal: kept.seal });
+    expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("7000");
+    expect(kept.seal).toBe(await offerSeal({ invoice: 1008, milestone: 0, side: "client", studioBps: 7000, saltHex: kept.salt }));
+    cleanup();
+
+    // The page is opened again on the same device: only one seal so far, nothing is opened.
+    const alone = show(inv, open({ payer_sealed: kept.seal }));
+    expect((await screen.findByTestId("split-sealed")).textContent).toContain("The studio sees only that you made one");
+    expect(alone.some((c) => c.path.endsWith("/open-offer"))).toBe(false);
+    cleanup();
+
+    const both = open({ payer_sealed: kept.seal, contractor_sealed: "ef".repeat(32) });
+    const opened = show(inv, both);
+    await waitFor(() => expect(opened.filter((c) => c.path.endsWith("/open-offer")).map((c) => c.body)).toEqual([{ side: "client", studioBps: 7000, salt: kept.salt }]));
+    await waitFor(() => expect(ownSeal(1008, 0, "client")!.opened).toBeTruthy());
+    cleanup();
+    const again = show(inv, both);
+    expect((await screen.findByTestId("split-sealed")).textContent).toContain("It is open. Waiting for the studio");
+    expect(again.some((c) => c.path.endsWith("/open-offer"))).toBe(false);
   });
 
   it("lets anyone apply the invoice's own split once the time to settle is over", async () => {
@@ -275,7 +317,7 @@ describe("ClientCheckout", () => {
     expect(screen.getByTestId("checkout-splits").textContent).toContain("Tax Vault");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("USDC");
     expect(screen.getByTestId("checkout-seller").textContent).toContain("Demo relayer (quick demo)");
-    expect(screen.getByTestId("checkout-release").textContent).toBe("Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)");
+    expect(screen.getByTestId("checkout-release").textContent).toMatch(/^I already have the work, pay [\d.]+ (USDC|XLM)$/);
     expect(screen.getByTestId("checkout-release-note").textContent).toContain("paid by the server-held Testnet demo key, so anyone without a device can try it immediately");
     expect(screen.getByTestId("showcase-note")).toBeTruthy();
     expect(screen.queryByTestId("fresh-demo-banner")).toBeNull();
@@ -366,7 +408,7 @@ describe("ClientCheckout signer labels and Be the Client", () => {
     const inv = makeInvoice({ id: "1051", payer: MY_PASSKEY, reference: "Be the Client (my passkey, USDC)" });
     const calls = renderCheckout(inv, makeWallet());
     const button = await screen.findByTestId("checkout-release");
-    expect(button.textContent).toBe("Approve & Release Milestone with My Passkey (0 XLM Fee)");
+    expect(button.textContent).toMatch(/^I already have the work, pay [\d.]+ (USDC|XLM)$/);
     expect(screen.getByTestId("checkout-release-note").textContent).toContain("Signed by your instant browser passkey, created in this browser");
     expect(screen.getByTestId("checkout-release-note").textContent).toContain("no server holds it");
     expect(screen.queryByTestId("showcase-note")).toBeNull();
@@ -380,7 +422,7 @@ describe("ClientCheckout signer labels and Be the Client", () => {
   it("a demo-payer showcase invoice releases through the server demo key and says so", async () => {
     const calls = renderCheckout(makeInvoice({ id: "1003", pay_symbol: "XLM" }), makeWallet());
     const button = await screen.findByTestId("checkout-release");
-    expect(button.textContent).toBe("Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)");
+    expect(button.textContent).toMatch(/^I already have the work, pay [\d.]+ (USDC|XLM)$/);
     fireEvent.click(button);
     await screen.findByTestId("checkout-tx");
     const release = calls.find((c) => c.method === "POST")!;
@@ -461,7 +503,7 @@ describe("ClientCheckout: first-time client", () => {
     });
     fireEvent.click(button);
     await waitFor(() => expect(calls.some((c) => c.path.endsWith("/fund/submit"))).toBe(true));
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", "helper", { invoiceId: 1040, symbol: "USDC" });
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("biometric", "own", { invoiceId: 1040, symbol: "USDC" });
     expect(calls.find((c) => c.path.endsWith("/fund/prepare"))!.body).toEqual({ payer: makeWallet().meta.accountAddress, pay: "USDC" });
     expect(onWallet).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("checkout-tx")).toBeTruthy();
@@ -476,7 +518,7 @@ describe("ClientCheckout: first-time client", () => {
     expect(button.textContent).toBe("Pay with a New Passkey in This Browser");
     fireEvent.click(button);
     expect(await screen.findByText(/SlippageExceeded/)).toBeTruthy();
-    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", "helper", { invoiceId: 1040, symbol: "USDC" });
+    expect(createPasskeyAccount).toHaveBeenLastCalledWith("instant", "own", { invoiceId: 1040, symbol: "USDC" });
     expect(onWallet).toHaveBeenCalledTimes(1);
   });
 
@@ -534,7 +576,7 @@ describe("ClientCheckout: Freighter (Varial) extension", () => {
     Object.assign(extension, { installed: true, address: EXTERNAL, signed: [] });
     const calls = open(makeInvoice({ payer: PAYER }));
     const button = await screen.findByTestId("checkout-release");
-    expect(button.textContent).toBe("Approve & Release Milestone with Freighter (0 XLM Fee)");
+    expect(button.textContent).toMatch(/^I already have the work, pay [\d.]+ (USDC|XLM)$/);
     fireEvent.click(button);
     expect(await screen.findByText(/The wallet is on account GB3KJP...JRMA/)).toBeTruthy();
     Object.assign(extension, { address: PAYER, network: "Public Global Stellar Network ; September 2015" });

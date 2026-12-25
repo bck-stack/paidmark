@@ -73,7 +73,7 @@ describe("new API routes", () => {
       expect(r.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
       const js = await r.text();
       expect(js).toContain(EMBED_DEFAULT_LABEL);
-      expect(js).not.toMatch(/fetch\(|innerHTML|https?:\/\//);
+      expect(js).not.toMatch(/innerHTML|https?:\/\//);
     } finally {
       server.close();
     }

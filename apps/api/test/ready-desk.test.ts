@@ -1,0 +1,103 @@
+import { describe, expect, it, vi } from "vitest";
+import { bytesToHex, signWithSoftwarePasskey, verifyAssertionLocally } from "@paidmark/sdk";
+import { MemoryStore } from "../src/delivery.js";
+import { READY_LOAN_MS, READY_STOCK, ReadyDesk, deskKey, type ReadyWork } from "../src/ready-desk.js";
+
+const SECRET = new Uint8Array(32).fill(7);
+const VISITOR = { credentialIdHex: "aa".repeat(16), publicKeyHex65: `04${"11".repeat(64)}` };
+
+function desk(over: Partial<ReadyWork> = {}, store = new MemoryStore()) {
+  const clock = { at: 1_000_000 };
+  let next = 1000;
+  const work = {
+    make: vi.fn(async (key: { publicKey: Uint8Array }) => ({ id: ++next, account: `account of ${bytesToHex(key.publicKey).slice(0, 12)}` })),
+    untouched: vi.fn(async () => true),
+    hand: vi.fn(async () => ({ txHash: "f".repeat(64) })),
+    ...over,
+  };
+  const make = () => new ReadyDesk(store, SECRET, "paidmark.example", work as unknown as ReadyWork, () => clock.at, async (ms) => void (clock.at += ms));
+  return { d: make(), again: make, work, clock, store };
+}
+
+describe("ready desk", () => {
+  it("fills its stock, lends every invoice to one visitor only, and makes new ones", async () => {
+    const { d, work } = desk();
+    await d.fill();
+    expect(d.stock).toBe(READY_STOCK);
+    const lent = await Promise.all(Array.from({ length: READY_STOCK + 1 }, () => d.lend("paidmark.example")));
+    expect(new Set(lent.slice(0, READY_STOCK).map((l) => l!.invoiceId)).size).toBe(READY_STOCK);
+    expect(lent[READY_STOCK]).toBeNull();
+    await d.fill();
+    expect(work.make).toHaveBeenCalledTimes(2 * READY_STOCK);
+    expect(await d.lend("somewhere.else")).toBeNull();
+  });
+
+  it("gives the account to the visitor with the ticket, once", async () => {
+    const { d, work, again } = desk();
+    await d.fill();
+    const lent = (await d.lend("paidmark.example"))!;
+    await expect(d.take(lent.invoiceId, "wrong", VISITOR)).rejects.toMatchObject({ code: "NotYours" });
+    const [a, b] = await Promise.all([d.take(lent.invoiceId, lent.ticket, VISITOR), d.take(lent.invoiceId, lent.ticket, VISITOR)]);
+    expect(a).toEqual(b);
+    expect(a.account).toBe(lent.account);
+    expect(work.hand).toHaveBeenCalledTimes(1);
+    const other = { ...VISITOR, publicKeyHex65: `04${"22".repeat(64)}` };
+    await expect(d.take(lent.invoiceId, lent.ticket, other)).rejects.toMatchObject({ code: "AlreadyTaken" });
+    // After a restart the same visitor still gets the same answer, and nobody gets the invoice again.
+    const later = again();
+    await later.load();
+    expect(await later.take(lent.invoiceId, lent.ticket, VISITOR)).toEqual(a);
+    expect(work.hand).toHaveBeenCalledTimes(1);
+  });
+
+  it("lends an abandoned invoice again only while nobody opened a square of it", async () => {
+    const untouched = vi.fn(async (id: number) => id !== 1001);
+    const { d, clock } = desk({ untouched });
+    await d.fill();
+    const first = (await d.lend("paidmark.example"))!;
+    const second = (await d.lend("paidmark.example"))!;
+    await d.fill();
+    clock.at += READY_LOAN_MS + 1;
+    const now = [];
+    for (let i = 0; i <= READY_STOCK; i++) now.push(await d.lend("paidmark.example"));
+    const ids = now.map((l) => l?.invoiceId);
+    expect(first.invoiceId).toBe(1001);
+    expect(ids).not.toContain(1001);
+    expect(ids).toContain(second.invoiceId);
+    await expect(d.take(second.invoiceId, second.ticket, VISITOR)).rejects.toMatchObject({ code: "NotYours" });
+  });
+
+  it("keeps the relayer free while a visitor signs, even with an empty desk", async () => {
+    const madeAt: number[] = [];
+    const { d, clock } = desk({ make: vi.fn(async (_k, quiet) => (await quiet(), madeAt.push(clock.at), { id: 1000 + madeAt.length, account: "a" })) });
+    await d.fill();
+    const lent = [];
+    for (let i = 0; i < READY_STOCK; i++) lent.push((await d.lend("paidmark.example"))!);
+    const before = madeAt.length;
+    const pressed = clock.at;
+    await d.take(lent[0]!.invoiceId, lent[0]!.ticket, VISITOR);
+    await d.fill();
+    expect(madeAt[before]! - pressed).toBeGreaterThanOrEqual(20_000);
+  });
+
+  it("rests after a failure instead of trying again at once", async () => {
+    const { d, work, clock } = desk({ make: vi.fn(async () => Promise.reject(new Error("no answer"))) });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await d.fill();
+    await d.fill();
+    expect(work.make).toHaveBeenCalledTimes(1);
+    clock.at += 121_000;
+    await d.fill();
+    expect(work.make).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("derives a working key from the secret and a seed, and another one for another seed", async () => {
+    const [a, same, b] = await Promise.all([deskKey(SECRET, "ab".repeat(16), "paidmark.example"), deskKey(SECRET, "ab".repeat(16), "paidmark.example"), deskKey(SECRET, "cd".repeat(16), "paidmark.example")]);
+    expect(bytesToHex(a.publicKey)).toBe(bytesToHex(same.publicKey));
+    expect(bytesToHex(a.publicKey)).not.toBe(bytesToHex(b.publicKey));
+    const challenge = new Uint8Array(32).fill(3);
+    const sig = await signWithSoftwarePasskey(a, challenge);
+    expect(await verifyAssertionLocally(a.publicKey, sig)).toBe(true);
+  });
+});

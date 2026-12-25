@@ -31,16 +31,16 @@ interface VerifyResult {
 
 const RECOVERY_CHOICES: { id: RecoveryChoice; title: string; plain: string; technical: string }[] = [
   {
-    id: "helper",
-    title: "Paidmark helps me back in",
-    plain: "You keep a code. With it, this server puts a new key on the account; it cannot sign payments directly.",
-    technical: "CAP-71 guardian: a separate API key that can only invoke rotate_passkey (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. Rotation grants future signing power, so this is a Testnet trust model.",
-  },
-  {
     id: "own",
     title: "Only my own recovery file",
     plain: "Nobody else can get back in, this server included. The file works even if Paidmark is gone.",
     technical: "CAP-71 guardian: an ed25519 key made in this browser and written to your file. It signs rotate_passkey itself, from its own account and without Paidmark's API.",
+  },
+  {
+    id: "helper",
+    title: "Paidmark helps me back in",
+    plain: "You keep a code. With it, this server puts a new key on the account; it cannot sign payments directly.",
+    technical: "CAP-71 guardian: a separate API key that can only invoke rotate_passkey (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. Rotation grants future signing power, so this is a Testnet trust model.",
   },
   { id: "none", title: "No way back in", plain: "Lose the device and you lose the account.", technical: "No guardian: only the current passkey can rotate itself." },
 ];
@@ -60,7 +60,7 @@ export function PasskeyTab({
   const [busy, setBusy] = useState<"bio" | "soft" | "verify" | "recover" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
-  const [recovery, setRecovery] = useState<RecoveryChoice>("helper");
+  const [recovery, setRecovery] = useState<RecoveryChoice>("own");
   const [onChain, setOnChain] = useState<PasskeyAccountInfo | null>(null);
   const [recoveryInput, setRecoveryInput] = useState("");
   const [rotation, setRotation] = useState<(RotatePasskeyResult & { onChainMatches: boolean }) | null>(null);

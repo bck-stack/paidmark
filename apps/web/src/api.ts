@@ -87,6 +87,9 @@ export interface SelfTestResult {
   checks: { id: string; name: string; pass: boolean; value: string; ms: number }[];
 }
 
+/** A paid invoice as the books need it. */
+export type BookEntry = Pick<InvoiceDetail, "invoice" | "receipts" | "txs">;
+
 export interface InvoiceDetail {
   invoice: InvoiceView;
   receipts: MilestoneReceiptJson[];
@@ -134,6 +137,9 @@ export interface MilestoneReview {
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer?: number | null;
   contractor_offer?: number | null;
+  /** Hashes of offers nobody can read yet (`seal_offer`). */
+  payer_sealed?: string | null;
+  contractor_sealed?: string | null;
 }
 
 export interface PrepareInfo {
@@ -421,6 +427,13 @@ export class ApiError extends Error {
   }
 }
 
+/** A paid and delivered invoice, lent to this browser. The ticket proves it to the server. */
+export interface ReadyInvoice {
+  invoiceId: number;
+  account: string;
+  ticket: string;
+}
+
 /** Delays before retrying a GET that failed upstream (public Testnet RPC can briefly answer "preflight queue full"). */
 const GET_RETRY_MS = [800, 2000];
 
@@ -467,26 +480,6 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, hea
   }
   return answerOf<T>(res);
 }
-
-/**
- * Maps `fn` over `items` with at most `limit` calls in flight. Batch invoice
- * reads use it so they do not overflow the public Testnet RPC preflight queue.
- */
-export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
-/** In-flight limit for batch invoice reads. */
-export const INVOICE_READ_CONCURRENCY = 4;
 
 /**
  * Per-invoice cancel codes (`POST /api/invoices/create` returns one, and
@@ -538,6 +531,7 @@ export const api = {
     ),
   selfTest: () => call<SelfTestResult>("POST", "/api/self-test"),
   invoice: (id: number | string) => call<InvoiceDetail>("GET", `/api/invoices/${id}`),
+  books: () => call<{ entries: BookEntry[] }>("GET", "/api/books").then((r) => r.entries),
   deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; payWith?: string; rpId?: string; enableGuardian?: boolean; guardian?: string }) =>
     call<{
       accountAddress: string;
@@ -581,6 +575,9 @@ export const api = {
   fundPrepare: (id: number, payer: string, pay?: string) => call<PrepareInfo>("POST", `/api/invoices/${id}/fund/prepare`, { payer, pay }),
   fundSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: InvoiceJson }>("POST", `/api/invoices/${id}/fund/submit`, body),
+  readyLend: (rpId: string) => call<{ ready: ReadyInvoice | null }>("POST", "/api/ready", { rpId }),
+  readyTake: (id: number, body: { ticket: string; credentialIdHex: string; publicKeyHex65: string }) =>
+    call<{ account: string; txHash: string }>("POST", `/api/ready/${id}/take`, body),
   releasePrepare: (id: number, milestoneIndex: number) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/release/prepare`, { milestoneIndex }),
   releaseSubmit: (id: number, body: SignedRequest) =>
@@ -596,6 +593,11 @@ export const api = {
   /** Which split `side` would accept: the studio's part in basis points, or null to take an offer back. */
   offerPrepare: (id: number, milestoneIndex: number, side: SplitSide, studioBps: number | null) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/offer/prepare`, { side, studioBps }),
+  /** An offer whose number stays hidden until the other side has sealed one too; null withdraws it. */
+  sealPrepare: (id: number, milestoneIndex: number, side: SplitSide, seal: string | null) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/seal/prepare`, { side, seal }),
+  openOffer: (id: number, milestoneIndex: number, body: { side: SplitSide; studioBps: number; salt: string }) =>
+    call<{ settled: boolean; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/open-offer`, body),
   /** After the deadline of a dispute: the split the invoice names, without any signature. */
   settleDispute: (id: number) => call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/settle-dispute`),
   studioDeliver: (id: number) => call<{ delivered: { milestoneIndex: number; txHash: string } | null }>("POST", `/api/invoices/${id}/studio/deliver`),

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fromE7, taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@paidmark/sdk/browser";
-import { INVOICE_READ_CONCURRENCY, api, mapLimit, type AppState, type InvoiceDetail } from "../api";
+import { api, type AppState, type BookEntry } from "../api";
 import { usd } from "../format";
 import { download } from "../receipts";
 import { Badge, Button, Card, CardHeader, ErrorNote } from "./ui";
@@ -30,7 +30,7 @@ function Tile({ label, assets, pick, usdE7, testId, tone = "ink" }: { label: str
  * still held, refunded, and the 0-stroops-stranded invariant.
  */
 export function TaxSummaryCard({ state }: { state: AppState | null }) {
-  const [details, setDetails] = useState<InvoiceDetail[] | null>(null);
+  const [details, setDetails] = useState<BookEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const funded = useMemo(() => (state?.invoices ?? []).filter((i) => BigInt(i.funded_amount || "0") > 0n), [state]);
   // Refetch receipts only when a funded invoice changes, not on every state poll.
@@ -39,7 +39,8 @@ export function TaxSummaryCard({ state }: { state: AppState | null }) {
   useEffect(() => {
     if (!state) return;
     let live = true;
-    mapLimit(funded, INVOICE_READ_CONCURRENCY, (i) => api.invoice(Number(i.id)))
+    api
+      .books()
       .then((d) => {
         if (!live) return;
         setDetails(d);
@@ -57,7 +58,7 @@ export function TaxSummaryCard({ state }: { state: AppState | null }) {
         studioOps: [state.deployment.accounts.studioOps, state.demoStudio.studioOps],
       }
     : null;
-  const summary = details && roles ? taxSplitSummary(details.map((d) => ({ invoice: d.invoice, receipts: d.receipts })), roles) : null;
+  const summary = details && roles ? taxSplitSummary(details, roles) : null;
   const routedTotal = (r: RoleTotals) => r.contractor + r.tax + r.studio;
 
   return (

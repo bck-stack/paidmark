@@ -13,6 +13,7 @@ import {
   type Sep24Transaction,
 } from "@paidmark/sdk/browser";
 import { api, demoPaysEurc, openClientInvoice, type AnchorInfo, type AppState, type AutopayState, type CctpAttestation, type CctpConfig, type InvoiceView, type PayAsset } from "../api";
+import { linkSecret } from "../clientLink";
 import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
 import { CrossChainPay } from "./CrossChainPay";
@@ -65,25 +66,31 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
   return (
     <section className="min-w-0 rounded-2xl border border-line bg-white p-5 shadow-xl shadow-ink/5 sm:p-7" data-testid="live-checkout-banner">
       <div className="flex items-start justify-between gap-3 text-[13px] text-ink-faint">
-        <span>Invoice for your client</span>
-        <span>Logo design, final files</span>
+        <span>What your client sees</span>
+        <span>Brand sheet, final files</span>
       </div>
-      <p className="num mt-4 text-[44px] leading-none font-bold tracking-tight text-ink sm:text-[56px]">2.00 EUR</p>
-      <p className="num mt-2 min-h-6 text-[15px] text-ink-soft" data-testid="hero-usdc">
-        {euros ? "Your client pays 2.00 EURC. One euro stays one euro." : Number.isFinite(rate) ? `Your client pays ${(2 * rate).toFixed(2)} USDC at today's rate` : ""}
-      </p>
-      <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void pay(first)} busy={busy === first} disabled={busy !== null} testId="hero-pay">
-        {busy === first ? "Writing the invoice to Stellar..." : "Pay it as your client"}
-      </Button>
+      <a href={withMode("/?view=work", mode)} className="relative mt-3 block overflow-hidden rounded-xl border border-line" data-testid="hero-work-picture">
+        <img src="/work-locked.jpg" width={640} height={400} alt="The finished work, blurred until it is paid" className="block w-full" />
+        <span className="absolute inset-x-0 bottom-0 flex items-baseline justify-between bg-ink/70 px-4 py-2.5 text-white">
+          <span className="text-[14px]">Locked until paid</span>
+          <span className="num text-[22px] font-bold">2.00 EUR</span>
+        </span>
+      </a>
+      <a href={withMode("/?view=work", mode)} className="mt-4 block w-full rounded-xl border border-cobalt bg-cobalt py-3.5 text-center text-[16px] font-semibold text-white hover:bg-blue-800" data-testid="hero-work">
+        See the work, press your finger
+      </a>
+      <button type="button" onClick={() => void pay(first)} disabled={busy !== null} className="mt-3 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline" data-testid="hero-pay">
+        {busy === first ? "Writing the invoice to Stellar..." : euros ? "or start with a new invoice and pay 2.00 EURC" : `or start with a new invoice and pay ${Number.isFinite(rate) ? `${(2 * rate).toFixed(2)} ` : ""}USDC`}
+      </button>
       {euros && (
         <button
           type="button"
           onClick={() => void pay("USDC")}
           disabled={busy !== null}
-          className="mt-2.5 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline"
+          className="mt-1.5 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline"
           data-testid="hero-pay-usdc"
         >
-          {busy === "USDC" ? "Writing the invoice to Stellar..." : `or pay ${Number.isFinite(rate) ? `${(2 * rate).toFixed(2)} ` : ""}USDC at today's rate`}
+          {busy === "USDC" ? "Writing the invoice to Stellar..." : `the same in USDC: ${Number.isFinite(rate) ? (2 * rate).toFixed(2) : ""} at today's rate`}
         </button>
       )}
       <p className="mt-2 text-center text-[13px] text-ink-faint">Test money. No app, no wallet, no sign-up.</p>
@@ -120,15 +127,32 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
 
 /** Copyable "Pay with Paidmark" embed snippet for one invoice. */
 export function EmbedSnippet({ invoiceId }: { invoiceId: number }) {
-  const snippet = paidmarkEmbedSnippet(window.location.origin, invoiceId);
+  const [card, setCard] = useState(true);
+  const secret = linkSecret(invoiceId);
+  const snippet = paidmarkEmbedSnippet(window.location.origin, invoiceId, undefined, card ? secret : undefined);
   return (
     <div className="rounded-lg border border-line bg-paper p-3" data-testid="embed-snippet">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] font-semibold">Embed a "Pay with Paidmark (EUR -&gt; USDC)" button</p>
+        <p className="text-[13px] font-semibold">Sell this on your own website</p>
         <CopyButton text={snippet} label="Copy HTML" testId="embed-copy" />
       </div>
-      <pre className="mono mt-2 overflow-x-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{snippet}</pre>
-      <p className="mt-1 text-[11px] text-ink-faint">0 dependencies and 0 network requests: the script only inserts a link to this invoice's checkout.</p>
+      <div className="mt-2 flex flex-wrap gap-4 text-[13px]">
+        {([[true, "Card with the locked file"], [false, "Pay button only"]] as const).map(([value, label]) => (
+          <label key={label} className="flex min-h-11 items-center gap-2">
+            <input type="radio" name={`embed-${invoiceId}`} checked={card === value} onChange={() => setCard(value)} />
+            {label}
+          </label>
+        ))}
+      </div>
+      <pre className="mono mt-1 overflow-x-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{snippet}</pre>
+      <p className="mt-1 text-[12px] text-ink-soft">
+        {card
+          ? secret
+            ? "The tag carries the secret of your client's link, so everyone who opens that page sees the blurred preview. One invoice serves one buyer."
+            : "The card shows what the file costs and follows the sale. One invoice serves one buyer."
+          : "The script only inserts a link to this invoice and makes no request."}{" "}
+        <a className="underline" href="/example/shop" target="_blank" rel="noreferrer">See it in a small shop</a>
+      </p>
     </div>
   );
 }

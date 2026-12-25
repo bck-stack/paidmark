@@ -15,7 +15,7 @@ describe("TaxSummaryCard", () => {
       { recipient: USDC_STUDIO_OPS, bps: 500, amount: "1335527" },
     ];
     const receipt = { invoice_id: inv.id, milestone_index: 0, payout_amount: "26710524", payouts };
-    vi.spyOn(api, "invoice").mockResolvedValue(makeDetail(inv, { receipts: [receipt] } as never));
+    vi.spyOn(api, "books").mockResolvedValue([makeDetail(inv, { receipts: [receipt] } as never)]);
     render(<TaxSummaryCard state={makeState([inv])} />);
     expect((await screen.findByTestId("tax-vault")).textContent).toContain("4006578 stroops");
     expect(screen.getByTestId("tax-studio").textContent).toContain("1335527 stroops");

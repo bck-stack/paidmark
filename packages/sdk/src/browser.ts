@@ -20,6 +20,7 @@ export * from "./embed.js";
 export * from "./proof-check.js";
 export * from "./recovery-file.js";
 export * from "./parcel.js";
+export * from "./sealed-offer.js";
 export type * from "./deployment.js";
 export * from "./pay-options.js";
 export * from "./dates.js";

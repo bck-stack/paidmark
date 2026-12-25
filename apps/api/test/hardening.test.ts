@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Keypair, PaidmarkContractError, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
+import { Keypair, PaidmarkContractError, offerSeal, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
 import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
 import { LiveService, excessRefFor } from "../src/service.js";
 import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
@@ -728,6 +728,12 @@ describe("LiveService contractor review window", () => {
       ["offer_split", ACCOUNT, ACCOUNT, null],
     ]);
     expect(await codeOf(h.svc.milestonePrepare(1011, 1, "offer", { side: "client" }))).toBe("MissingOffer");
+    await h.svc.milestonePrepare(1011, 1, "seal", { side: "client", seal: "ab".repeat(32) });
+    await h.svc.milestonePrepare(1011, 1, "seal", { side: "studio", seal: null });
+    expect(prepared.slice(2).map((p) => (p as unknown[]).map((v) => (v instanceof Uint8Array ? Buffer.from(v).toString("hex") : v)))).toEqual([
+      ["seal_offer", ESCROW, ESCROW, "ab".repeat(32)],
+      ["seal_offer", ACCOUNT, ACCOUNT, null],
+    ]);
   });
 
   it("the demo studio takes half or more of a milestone, asks for half otherwise, and never answers twice", async () => {
@@ -751,6 +757,42 @@ describe("LiveService contractor review window", () => {
     review.payer_offer = null;
     expect(await h.svc.studioAnswerOffer(1011, 1)).toBeNull();
     expect(asked).toEqual([5_000, 6_000]);
+  });
+
+  it("the demo studio seals one half in answer to a sealed offer and opens it, once per seal", async () => {
+    const h = harness({ guardian: null });
+    const review = { milestone_index: 1, released: false, delivered_at: "5", payer_sealed: "ab".repeat(32) as string | null, contractor_sealed: null as string | null };
+    const opened: unknown[] = [];
+    let refuse: Error | null = null;
+    h.s.readInvoice = async () => funded([{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }]);
+    Object.assign(h.svc.chain as unknown as Record<string, unknown>, {
+      read: async (_c: string, method: string) => {
+        if (method === "open_offer" && refuse) throw refuse;
+        return { value: [{ ...review, milestone_index: 0, released: true }, review] };
+      },
+      invoke: async (o: { method: string; args: xdr.ScVal[] }) => {
+        expect(o.method).toBe("seal_offer");
+        review.contractor_sealed = Buffer.from(scValToNative(o.args[3]!) as Uint8Array).toString("hex");
+        return { hash: "cd".repeat(32), ledger: 1, returnValue: null };
+      },
+    });
+    (h.svc as unknown as Record<string, unknown>).relay = async (_c: string, _m: string, args: xdr.ScVal[]) => {
+      const [, , byPayer, studioBps, salt] = args.map((a) => scValToNative(a) as unknown);
+      opened.push([byPayer, studioBps]);
+      expect(await offerSeal({ invoice: 1011, milestone: 1, side: "studio", studioBps: studioBps as number, saltHex: Buffer.from(salt as Uint8Array).toString("hex") })).toBe(review.contractor_sealed);
+      return { hash: "cd".repeat(32), ledger: 1, returnValue: null };
+    };
+    expect(await h.svc.studioAnswerSeal(1011, 1)).toMatchObject({ settled: false });
+    const first = review.contractor_sealed;
+    refuse = new PaidmarkContractError("HostError: Error(Contract, #42)");
+    expect(await h.svc.studioAnswerSeal(1011, 1)).toBeNull();
+    refuse = null;
+    review.payer_sealed = "cd".repeat(32);
+    await h.svc.studioAnswerSeal(1011, 1);
+    expect(review.contractor_sealed).not.toBe(first);
+    expect(opened).toEqual([[false, 5_000], [false, 5_000]]);
+    review.payer_sealed = null;
+    expect(await h.svc.studioAnswerSeal(1011, 1)).toBeNull();
   });
 
   it("prepares mark_milestone_delivered for the lead contractor passkey account", async () => {

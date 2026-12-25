@@ -311,7 +311,10 @@ describe("roles, oracles, unallocated refunds and ecosystem rails (read-only)", 
     assert.equal(res.headers.get("access-control-allow-origin"), "*");
     const js = await res.text();
     assert.ok(js.includes("/?invoice="));
-    assert.ok(!/fetch\(|innerHTML|https?:\/\//.test(js));
+    assert.ok(!/innerHTML|https?:\/\//.test(js));
+    // Only the card with a locked file asks for anything, and only its own origin.
+    assert.deepEqual(js.match(/fetch\([^)]*/g)?.length, 1);
+    assert.ok(js.includes("/embed/locked/"));
   });
 });
 
@@ -503,7 +506,8 @@ describe("verified receipts, live stats and heartbeat", () => {
       "Run Live Check Now",
       "STATS INTEGRITY VERIFIED",
       "Cross-Border Fee & FX Savings Calculator",
-      "Bill in euros. Get paid in digital euros.",
+      "Your client pays.",
+      "The file opens.",
       "Issue with my Passkey (On-Chain Seller Identity, 0 XLM Fee)",
       "Cancel Invoice with my Passkey (0 XLM Fee)",
       "Approve & Release Milestone with My Passkey (0 XLM Fee)",
@@ -511,8 +515,6 @@ describe("verified receipts, live stats and heartbeat", () => {
       "Try with your own Passkey (Be the Client)",
       "Copy CLI Command",
       "0% protocol FX markup (excludes third-party fiat on/off-ramp fees)",
-      "Bill in euros. Settle 1:1 in EURC, or in USDC at a live rate.",
-      "Pay it as your client",
       "Bill a client of your own",
       "Live Stats",
     ]) {

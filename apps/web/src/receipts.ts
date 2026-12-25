@@ -1,5 +1,5 @@
 import { bookkeepingCsv, invoicePayLink, invoiceReceiptLink, type BookkeepingEntry, type InvoiceReceipt } from "@paidmark/sdk/browser";
-import type { InvoiceDetail } from "./api";
+import type { BookEntry, InvoiceDetail } from "./api";
 import { linkSecret } from "./clientLink";
 import { sellerSiteOf } from "./sellerSite";
 
@@ -30,7 +30,7 @@ export function receiptLink(invoiceId: number | string): string {
 export const RECEIPT_STATUSES = new Set(["Funded", "PartiallyReleased", "Completed", "Refunded"]);
 
 /** Milestone release tx hashes: recorded/relayed ones from the API plus this session's. */
-export function releaseTxs(d: InvoiceDetail, session: Record<number, string> = {}): Record<number, string> {
+export function releaseTxs(d: Pick<BookEntry, "txs">, session: Record<number, string> = {}): Record<number, string> {
   const out: Record<number, string> = {};
   for (const [k, v] of Object.entries(d.txs?.releases ?? {})) out[Number(k)] = v;
   return { ...out, ...session };
@@ -55,6 +55,7 @@ export function toReceipt(d: InvoiceDetail, escrowId: string, txByMilestone: Rec
     fundedLedger: inv.funded_ledger,
     status: inv.status,
     fundingTxHash: d.txs?.funding ?? undefined,
+    ...(inv.document ? { document: inv.document } : {}),
     milestones: d.receipts.map((r) => ({
       milestoneIndex: r.milestone_index,
       label: r.label,
@@ -68,7 +69,7 @@ export function toReceipt(d: InvoiceDetail, escrowId: string, txByMilestone: Rec
   };
 }
 
-export function toBookkeepingEntry(d: InvoiceDetail, session: Record<number, string> = {}): BookkeepingEntry {
+export function toBookkeepingEntry(d: BookEntry, session: Record<number, string> = {}): BookkeepingEntry {
   return {
     invoice: d.invoice,
     receipts: d.receipts,
@@ -78,7 +79,7 @@ export function toBookkeepingEntry(d: InvoiceDetail, session: Record<number, str
 }
 
 /** Bookkeeping CSV for already loaded invoice details. */
-export function bookkeepingCsvFor(details: InvoiceDetail[], session: Record<string, Record<number, string>> = {}): string {
+export function bookkeepingCsvFor(details: BookEntry[], session: Record<string, Record<number, string>> = {}): string {
   return bookkeepingCsv(details.map((d) => toBookkeepingEntry(d, session[d.invoice.id] ?? {})));
 }
 

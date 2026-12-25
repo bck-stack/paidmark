@@ -201,6 +201,10 @@ const stub: ApiService = {
     if (id === 1001) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
     return { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: `${action}(${id}, ${idx})`, expiresAtLedger: 1 };
   }),
+  openOffer: rec("openOffer", (id) => {
+    if (id === 1002) throw new HttpError(409, "open_offer rejected in simulation: SealedOfferMismatch", "SealedOfferMismatch");
+    return { settled: true, txHash: "ab".repeat(32), tx: {} } as never;
+  }),
   settleLapsedDispute: rec("settleLapsedDispute", () => ({ txHash: "ab".repeat(32), tx: {}, receipt: { milestone_index: 0 } })),
   claimMilestone: rec("claimMilestone", (id) => {
     if (id === 1002) throw new HttpError(422, "claim_milestone_after_review rejected in simulation: MilestonePendingReview", "MilestonePendingReview");
@@ -692,6 +696,14 @@ describe("contractor review window endpoints", () => {
     expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "offer", { side: "client", studioBps: 6000 }] });
     expect((await post("/api/invoices/1003/milestones/0/offer/prepare", { side: "client", studioBps: 10_001 })).status).toBe(400);
     expect((await post("/api/invoices/1003/settle-dispute")).status).toBe(200);
+    expect((await post("/api/invoices/1003/milestones/0/seal/prepare", { side: "studio", seal: "ab".repeat(32) })).status).toBe(200);
+    expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "seal", { side: "studio", seal: "ab".repeat(32) }] });
+    expect((await post("/api/invoices/1003/milestones/0/seal/prepare", { side: "studio", seal: "ab" })).status).toBe(400);
+    const open = { side: "client", studioBps: 6500, salt: "07".repeat(32) };
+    expect(await (await post("/api/invoices/1003/milestones/0/open-offer", open)).json()).toMatchObject({ settled: true });
+    expect(calls).toContainEqual({ name: "openOffer", args: [1003, 0, "client", 6500, "07".repeat(32)] });
+    expect((await post("/api/invoices/1003/milestones/0/open-offer", { ...open, salt: "07" })).status).toBe(400);
+    expect((await post("/api/invoices/1002/milestones/0/open-offer", open)).status).toBe(409);
     expect(calls).toContainEqual({ name: "settleLapsedDispute", args: [1003] });
     expect((await post("/api/invoices/1003/milestones/0/resolve/prepare")).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/9/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(400);

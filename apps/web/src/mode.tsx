@@ -24,12 +24,13 @@ export const COPY = {
   plain: {
     headerTagline: "Get paid in about 5 seconds",
     testnetBadge: "Test money only",
-    heroTitle: "Bill in euros. Get paid in digital euros.",
+    heroTitle: "Your client pays. The file opens.",
     heroSubtitle:
-      "Send one link. Your client pays with Face ID, without a wallet and without fees: one euro is one EURC, or USDC at today's rate. The money waits in escrow until the client approves your work, then reaches you in seconds.",
+      "Bill in euros and send one link. The client sees your finished work locked, then approves it with a fingerprint. That one payment reaches you and opens the file, or neither happens.",
     heroPoints: [
-      ["An address made for one client and one invoice.", "It can be paid from any wallet, with no memo to forget. Anything over the amount goes back to the paying account named on the invoice."],
-      ["Fair to both sides.", "The client sees the work before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
+      ["A wrong payment comes back.", "Every invoice has its own address and needs no memo. Whatever is sent above the amount returns in the same transaction."],
+      ["Euros stay euros.", "One euro is one EURC, or the client pays USDC at today's rate. No wallet, no fee."],
+      ["Fair to both sides.", "The client looks before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
     ],
     tabs: { passkey: "1. Sign in with FaceID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
     selfTestTitle: "Check that it all works live (5 seconds)",
@@ -72,6 +73,8 @@ export const COPY = {
         "milestone.disputed": "Milestone disputed",
         "milestone.dispute_resolved": "Dispute resolved",
         "milestone.split_offered": "Split offered",
+        "milestone.offer_sealed": "Offer sealed",
+        "milestone.offer_opened": "Sealed offer opened",
         "milestone.split": "Milestone split",
       } as Record<string, string>,
     },
@@ -79,11 +82,11 @@ export const COPY = {
   technical: {
     headerTagline: "Stablecoin invoicing and milestone escrow",
     testnetBadge: "Testnet only",
-    heroTitle: "Bill in euros. Settle 1:1 in EURC, or in USDC at a live rate.",
+    heroTitle: "release_milestone pays the studio and publishes the file key.",
     heroSubtitle:
-      "Passkey smart accounts (CAP-51) as payer and seller, one CAP-84 W... address per invoice, a Reflector rate cross-checked by Chainlink and RedStone, sponsored fee bumps, and milestone escrow with atomic splits.",
+      "The delivery is AES-256-GCM sealed and its key hash is on the ledger. The key travels in the call that moves the money, so both land in one transaction or neither does. Payer and seller are passkey accounts (CAP-51); invoices settle 1:1 in EURC, or in USDC at a live rate.",
     heroPoints: [
-      ["deposit_box(invoice, payer):", "a contract address derived from both, so a plain transfer without a memo or a signature funds the invoice, and any excess can only go back to that payer."],
+      ["fund_from_box(invoice, payer):", "a plain transfer to a contract address derived from both funds the invoice without a memo or a signature, and any excess returns to that payer in the same transaction."],
       ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. A dispute ends by offer_split from both sides, by the arbiter the invoice names, or at its deadline by the split it fixed at creation (settle_lapsed_dispute)."],
     ],
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },

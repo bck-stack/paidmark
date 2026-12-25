@@ -76,6 +76,7 @@ export function ReviewCard({
   onDispute,
   onDecide,
   onOffer,
+  onSeal,
   onSettle,
   onReload,
 }: {
@@ -96,6 +97,7 @@ export function ReviewCard({
   onDispute: () => void;
   onDecide: (payStudio: boolean) => void;
   onOffer: (studioBps: number | null) => void;
+  onSeal: (studioBps: number | null) => void;
   /** Applies the split the invoice names, once the deadline of the dispute has passed. */
   onSettle: () => void;
   onReload: () => void;
@@ -113,7 +115,7 @@ export function ReviewCard({
   const mine = review?.payer_offer ?? null;
   const theirs = review?.contractor_offer ?? null;
   // The demo studio's server hears of an offer and answers it, half at least.
-  const answering = !!studio && disputed && mine !== null && (theirs === null || mine > theirs);
+  const answering = !!studio && disputed && ((mine !== null && (theirs === null || mine > theirs)) || !!review?.payer_sealed);
 
   useEffect(() => {
     let live = true;
@@ -205,7 +207,7 @@ export function ReviewCard({
           <p className="mt-1.5 text-[12px] text-ink-faint">Anyone may press this. It needs no signature and can only pay the two sides of this invoice.</p>
         </div>
       )}
-      {disputed && !lapsed && ownKey && <SplitTalk key={index} side="client" share={share} symbol={inv.pay_symbol} mine={mine} theirs={theirs} busy={busy} waiting={answering && looks < GIVE_UP_AFTER} onOffer={onOffer} />}
+      {disputed && !lapsed && ownKey && <SplitTalk key={index} id={id} index={index} side="client" share={share} symbol={inv.pay_symbol} review={review} busy={busy} waiting={answering && looks < GIVE_UP_AFTER} onOffer={onOffer} onSeal={onSeal} onReload={onReload} />}
       {disputed ? (
         mayDecide && !lapsed && (
           <div className="rounded-lg border border-line bg-paper p-3" data-testid="arbiter">
@@ -224,8 +226,9 @@ export function ReviewCard({
       ) : (
         <div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="cobalt" onClick={onApprove} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || signer === null} testId="checkout-release">
-              {releaseLabel}
+            {/* Paying before anything arrived is possible, never the first thing on offer. */}
+            <Button variant={delivered ? "cobalt" : "secondary"} onClick={onApprove} busy={busy?.startsWith("Milestone") ?? false} disabled={busy !== null || signer === null} testId="checkout-release">
+              {delivered || !plain ? releaseLabel : `I already have the work, pay ${money(share)}`}
             </Button>
             {reviewOpen && ownKey && (
               <Button variant="secondary" onClick={onDispute} busy={busy === "dispute"} disabled={busy !== null} testId="checkout-dispute">

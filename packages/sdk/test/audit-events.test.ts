@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { auditEscrow, auditInvoice } from "../src/audit.js";
+import { auditEscrow, auditInvoice, readInvoices } from "../src/audit.js";
 import type { InvoiceJson, MilestoneReceiptJson } from "../src/deployment.js";
 import { cursorLedger, readContractEvents } from "../src/events.js";
 
@@ -93,6 +93,17 @@ describe("audit", () => {
     return { read, latestLedger: async () => ({ sequence: 9, protocolVersion: 30 }) } as never;
   };
   const ESCROW = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+
+  it("reads many invoices from storage at once and leaves out what does not exist", async () => {
+    const asked: number[] = [];
+    const readStored = async (_c: string, keys: unknown[]) => {
+      asked.push(keys.length);
+      return [invoice(), [first], null, null, invoice({ id: "1003" }), null];
+    };
+    const got = await readInvoices({ ...(chain(["0"]) as object), readStored } as never, ESCROW, [1001, 1002, 1003]);
+    expect(asked).toEqual([6]);
+    expect(got.map((s) => [s.invoice.id, s.receipts.length])).toEqual([[invoice().id, 1], ["1003", 0]]);
+  });
 
   it("compares the sum of all invoices with the contract's balance", async () => {
     // A valid token address is needed to encode the argument.

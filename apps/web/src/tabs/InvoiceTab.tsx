@@ -92,7 +92,7 @@ function SingleInvoice({
   const [reference, setReference] = useState("Q4 Design Retainer");
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
   const [amount, setAmount] = useState("10");
-  // "Bill in euros. Get paid in digital euros.": EURC is the default asset, at face value.
+  // EURC is the default asset, at face value.
   const [pay, setPay] = useState<PayAsset>("EURC");
   /** The client may pay in the other stablecoin too; euro invoices only. */
   const [either, setEither] = useState(true);

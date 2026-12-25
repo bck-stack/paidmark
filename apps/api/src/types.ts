@@ -145,6 +145,9 @@ export interface QuoteInfo extends FxQuoteJson {
   cpuInstructions: number;
 }
 
+/** A paid invoice as the books need it. */
+export type BookEntry = Pick<InvoiceDetail, "invoice" | "receipts" | "txs">;
+
 export interface InvoiceDetail {
   invoice: InvoiceView;
   receipts: MilestoneReceiptJson[];
@@ -201,16 +204,21 @@ export interface MilestoneReviewJson {
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer: number | null;
   contractor_offer: number | null;
+  /** Hashes of sealed offers (`seal_offer`), hex; null without one. */
+  payer_sealed: string | null;
+  contractor_sealed: string | null;
 }
 
 /** An action on a milestone that needs a signature: the contractor's, the payer's or the arbiter's. */
-export type MilestoneAction = "deliver" | "dispute" | "resolve" | "offer";
+export type MilestoneAction = "deliver" | "dispute" | "resolve" | "offer" | "seal";
 
 export interface MilestoneDetails {
   /** `deliver` */
   fileHash?: string;
   /** `deliver`: SHA-256 of the key the file is locked with. */
   keyHash?: string;
+  /** `seal`: hash of the sealed split, or null to withdraw it. */
+  seal?: string | null;
   /** `resolve` */
   payStudio?: boolean;
   /** `offer`: who makes it, and the contractor's part; null takes the offer back. */
@@ -667,6 +675,8 @@ export interface ApiService {
   /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details?: MilestoneDetails): Promise<PrepareInfo>;
   /** Permissionless once a dispute is past its deadline: the split the invoice names applies. */
+  /** Opens a sealed offer with its number and salt; `settled` when the two offers overlapped and the money moved. */
+  openOffer(id: number, milestoneIndex: number, side: "client" | "studio", studioBps: number, saltHex: string): Promise<{ settled: boolean; txHash: string; tx: TxInfo }>;
   settleLapsedDispute(id: number): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>;
   /** Demo studio invoices only: the studio delivers its next open milestone; null when there is nothing to deliver. */
   studioDeliver(id: number, fileHash: (milestoneIndex: number) => string): Promise<{ milestoneIndex: number; txHash: string; tx: TxInfo } | null>;
@@ -678,6 +688,8 @@ export interface ApiService {
   stats(): Promise<StatsInfo>;
   /** Every invoice and token balance of the escrow, recomputed from its own storage. */
   audit(): Promise<AuditReport>;
+  /** Every paid invoice with its receipts and transactions. */
+  books(): Promise<BookEntry[]>;
   statsCheck(): Promise<HeartbeatRun>;
   /** Arbiter-signed `refund_unallocated_deposit` of a verified, unallocated W... transfer back to its sender. */
   refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult>;

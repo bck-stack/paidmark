@@ -14,6 +14,7 @@ COPY apps apps
 COPY deployments deployments
 COPY scripts scripts
 COPY recovery recovery
+COPY examples examples
 RUN pnpm build
 
 FROM node:22-slim

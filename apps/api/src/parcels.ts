@@ -1,9 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { errorMessage, PARCEL_FREE_SQUARES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SQUARES_BYTES, openSealed, parcelHash, parcelProblem, unpackParcel, type ParcelSlip } from "@paidmark/sdk";
+import { errorMessage, fromE7, PARCEL_FREE_SQUARES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SQUARES_BYTES, openSealed, parcelHash, parcelProblem, unpackParcel, type LockedSale, type ParcelSlip } from "@paidmark/sdk";
 import type { DeliveryStore } from "./delivery.js";
 import { DEMO_LINK_SECRET, type DemoWork } from "./demo-work.js";
 import { squaresProblem } from "./squares.js";
-import { HttpError, type MilestoneReviewJson } from "./types.js";
+import { HttpError, type InvoiceDetail, type MilestoneReviewJson } from "./types.js";
 
 /**
  * Deliveries of studios that bill through Paidmark. The studio's browser seals
@@ -61,6 +61,20 @@ export async function keepingKey<T>(keyHex: string | null, run: () => Promise<T>
     }
     throw e;
   }
+}
+
+/** One sale as another website may show it: the step the buyer is at. */
+export function lockedSale(invoiceId: number, detail: InvoiceDetail, views: ParcelView[]): LockedSale {
+  const inv = detail.invoice;
+  const reviews = detail.milestoneReview ?? [];
+  const waiting = reviews.findIndex((r) => !r.released && !!r.file_hash);
+  const next = reviews.findIndex((r) => !r.released);
+  const at = waiting >= 0 ? waiting : inv.status === "Draft" ? -1 : next >= 0 ? next : reviews.length - 1;
+  const state = inv.status === "Draft" ? "unpaid" : inv.status === "Refunded" ? "ended" : inv.status === "Completed" ? "open" : waiting >= 0 ? "locked" : "working";
+  const step = inv.milestones[at];
+  const e7 = step ? (BigInt(inv.invoice_amount_e7) * BigInt(step.bps)) / 10_000n : BigInt(inv.invoice_amount_e7);
+  const view = views.find((v) => v.milestone === at);
+  return { invoiceId, state, label: step?.label ?? inv.reference, amount: `${Number(fromE7(e7)).toFixed(2)} ${inv.invoice_currency}`, preview: view && !view.locked ? view.preview : null };
 }
 
 /** One delivery, wherever its parts are kept. */
@@ -194,8 +208,9 @@ export class ParcelDesk {
     if (!this.demo) return null;
     const r = review ?? (await this.onLedger(id, idx));
     if (!r.key_hash || r.key_hash !== (await this.demo.keyHash(id, idx))) return null;
-    const parcel = await this.demo.parcel(id, idx);
-    // The demo's pictures were other ones when this invoice was delivered.
+    // The ledger says which of the two pictures it was. Neither fits when the demo had other ones at the time.
+    let parcel = await this.demo.parcel(id, idx);
+    if ((await parcelHash(parcel.slip)) !== r.file_hash) parcel = await this.demo.parcel(id, idx, true);
     if ((await parcelHash(parcel.slip)) !== r.file_hash) return null;
     let picked = this.demoPicked.get(key);
     if (!picked) {

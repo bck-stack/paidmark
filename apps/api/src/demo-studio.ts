@@ -36,6 +36,8 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
     private readonly work?: DeliverWork<T>,
     /** Answers a split the client offers for a milestone. */
     private readonly answerOffer?: (invoiceId: number, milestoneIndex: number) => Promise<unknown>,
+    /** Answers a sealed offer with one of its own, then opens it. */
+    private readonly answerSeal?: (invoiceId: number, milestoneIndex: number) => Promise<unknown>,
   ) {}
 
   async load(): Promise<void> {
@@ -84,6 +86,9 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
     }
     if (event.type === "milestone.split_offered" && typeof idx === "number") {
       this.answerOffer?.(id, idx).catch((e: unknown) => console.warn(`[demo-studio] the split offer for invoice #${id} was not answered: ${e instanceof Error ? e.message : String(e)}`));
+    }
+    if (event.type === "milestone.offer_sealed" && typeof idx === "number") {
+      this.answerSeal?.(id, idx).catch((e: unknown) => console.warn(`[demo-studio] the sealed offer for invoice #${id} was not answered: ${e instanceof Error ? e.message : String(e)}`));
     }
     return 204;
   }

@@ -8,11 +8,12 @@
  */
 import type { AutopayDraft, AutopayOrder } from "./autopay.js";
 import { STUDIO_MIN_SPLIT_BPS } from "./demo-studio.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { horizonAccount, horizonGet } from "./horizon.js";
 import { readInvoiceEvents } from "./ledger-events.js";
 import {
+  readInvoices,
   STATS_VERSION,
   auditEscrow,
   type AuditReport,
@@ -69,6 +70,7 @@ import {
   parseInvoiceAddress,
   scv,
   sigDataFromJson,
+  sigDataToJson,
   signWithSoftwarePasskey,
   toE7,
   validateBps,
@@ -91,6 +93,7 @@ import {
   type WithdrawalTransfer,
   type xdr,
   parcelHash,
+  offerSeal,
 } from "@paidmark/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
@@ -121,6 +124,7 @@ import {
   type DemoStudioAccounts,
   type DeployPasskeyResult,
   type HealthInfo,
+  type BookEntry,
   type InvoiceDetail,
   type InvoiceView,
   type MilestoneAction,
@@ -150,11 +154,22 @@ import {
 const STATE_CACHE_MS = 4_000;
 const STATS_CACHE_MS = 15_000;
 /** Invoices scanned for the stats invariant (ids 1001 onward). */
-const STATS_MAX_INVOICES = 300;
+/** Every invoice id the escrow has given out so far. */
+const upTo = (nextInvoiceId: string | number): number[] => Array.from({ length: Math.max(0, Number(nextInvoiceId) - 1001) }, (_, i) => 1001 + i);
 /** Heartbeat runs triggered through `POST /api/stats/check`, kept in memory only. */
 const MAX_SESSION_RUNS = 50;
 /** About 7 days of 5-second ledgers. */
 const TTL_WARN_LEDGERS = 120_960;
+/** What the invoices of the ready desk say. */
+const READY_INVOICE = {
+  reference: "North Quay brand sheet",
+  currency: "EUR",
+  amount: "2",
+  pay: "USDC",
+  slippageBps: 300,
+  expiryDays: 30,
+  milestones: [{ label: "Brand sheet", bps: 10_000 }],
+} as const satisfies CreateInvoiceInput;
 const PENDING_TTL_MS = 5 * 60_000;
 /** How long a payment signed before the money is there stays valid: one day. */
 const AUTOPAY_LEDGERS = 17_280;
@@ -215,7 +230,7 @@ interface Pending {
 const BOX_WATCH_MS = 60 * 60_000;
 const BOX_WATCH_MAX = 100;
 /** Actions submitted through the generic `submitPrepared`. */
-const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer"]);
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal"]);
 
 /** Serializes submissions so the relayer channel never races its sequence number. */
 class Mutex {
@@ -850,9 +865,7 @@ export class LiveService implements ApiService {
     const recent = Array.from({ length: Math.max(0, next - first) }, (_, i) => next - 1 - i);
     const showcase = this.d.invoices.map((i) => i.invoiceId).filter((id) => id < first);
     const ids = [...recent, ...showcase];
-    const invoices = (await Promise.all(ids.map((id) => this.readInvoice(id).catch(() => null)))).filter(
-      (x): x is InvoiceView => x !== null,
-    );
+    const invoices = (await this.invoicesOf(ids)).map((s) => s.invoice);
     const [sponsorBal, demoBal, demoEurc] = await Promise.all([
       horizonAccount(this.d.horizonUrl, this.sponsor.publicKey())
         .then((j) => j?.balances.find((b) => b.asset_type === "native")?.balance ?? null)
@@ -981,6 +994,8 @@ export class LiveService implements ApiService {
             file_key: r.file_key ?? null,
             payer_offer: r.payer_offer ?? null,
             contractor_offer: r.contractor_offer ?? null,
+            payer_sealed: r.payer_sealed ?? null,
+            contractor_sealed: r.contractor_sealed ?? null,
           }))
         : null;
     } catch (e) {
@@ -1571,10 +1586,11 @@ export class LiveService implements ApiService {
    * `deliver` is `mark_milestone_delivered` by the lead contractor (first
    * split recipient), `dispute` is `dispute_milestone` by the payer,
    * `resolve` is `resolve_dispute` by the arbiter the invoice names and
-   * `offer` is `offer_split` by either side.
+   * `offer` is `offer_split` and `seal` is `seal_offer` by either side.
    */
   async milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details: MilestoneDetails = {}): Promise<PrepareInfo> {
-    const { fileHash, keyHash, payStudio, side, studioBps } = details;
+    const { fileHash, keyHash, payStudio, side, studioBps, seal } = details;
+    if (action === "seal" && (!side || seal === undefined)) throw new HttpError(400, "a sealed offer needs side and seal", "MissingOffer");
     if (action === "offer" && (!side || studioBps === undefined)) throw new HttpError(400, "an offer needs side and studioBps", "MissingOffer");
     if (action === "resolve" && payStudio === undefined) throw new HttpError(400, "a decision needs payStudio", "MissingDecision");
     if (action === "deliver" && !fileHash) throw new HttpError(400, "a delivery needs the SHA-256 of the delivered file", "MissingDeliveryHash");
@@ -1585,11 +1601,13 @@ export class LiveService implements ApiService {
     if (milestoneIndex >= inv.milestones.length) throw new HttpError(400, "milestone index out of range", "InvalidMilestoneIndex");
     if (inv.released[milestoneIndex]) throw new HttpError(409, "milestone already released", "MilestoneAlreadyReleased");
     if (action === "resolve" && !inv.arbiter) throw new HttpError(409, `invoice ${id} names no arbiter: the two sides agree on a split, or the deadline settles it`, "NoArbiter");
+    const bySide = side === "studio" ? { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)" } : { signer: inv.payer, role: "payer" };
     const { signer, role, method } = {
       deliver: { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)", method: "mark_milestone_delivered" },
       dispute: { signer: inv.payer, role: "payer", method: "dispute_milestone" },
       resolve: { signer: inv.arbiter, role: "arbiter", method: "resolve_dispute" },
-      offer: side === "studio" ? { signer: inv.splits[0]?.recipient, role: "lead contractor (first split recipient)", method: "offer_split" } : { signer: inv.payer, role: "payer", method: "offer_split" },
+      offer: { ...bySide, method: "offer_split" },
+      seal: { ...bySide, method: "seal_offer" },
     }[action];
     if (!signer || !(await this.canSign(signer))) {
       throw new HttpError(409, `invoice ${id} ${role} is neither a Stellar account nor a passkey account; it must sign ${method} with its own wallet`, "Unauthorized");
@@ -1598,7 +1616,90 @@ export class LiveService implements ApiService {
     if (action === "deliver") args.push(scv.bytes(hexToBytes(fileHash!)), scv.option(keyHash ? scv.bytes(hexToBytes(keyHash)) : null));
     if (action === "resolve") args.push(scv.bool(payStudio!));
     if (action === "offer") args.push(scv.address(signer), scv.option(studioBps === null ? null : scv.u32(studioBps!)));
+    if (action === "seal") args.push(scv.address(signer), scv.option(seal === null ? null : scv.bytes(hexToBytes(seal!))));
     return this.prepare(action, id, signer, method, args);
+  }
+
+  /** Permissionless `open_offer`: whoever knows the number and the salt of a seal may show them. */
+  async openOffer(id: number, milestoneIndex: number, side: "client" | "studio", studioBps: number, saltHex: string): Promise<{ settled: boolean; txHash: string; tx: TxInfo }> {
+    const args = [scv.u64(id), scv.u32(milestoneIndex), scv.bool(side === "client"), scv.u32(studioBps), scv.bytes(hexToBytes(saltHex))];
+    try {
+      await this.chain.read(this.escrowId(), "open_offer", args);
+    } catch (e) {
+      const name = contractErrorName(e);
+      throw new HttpError(409, `open_offer rejected in simulation: ${name}`, name);
+    }
+    const r = await this.relay(this.escrowId(), "open_offer", args);
+    const settled = r.returnValue != null;
+    if (settled) this.noteTx(id, "release", r.hash, milestoneIndex);
+    this.stateCache = null;
+    return { settled, txHash: r.hash, tx: txInfo(r) };
+  }
+
+  /**
+   * The demo studio's answer to a sealed offer: it seals the least it would
+   * take, half, without knowing the other number, and then opens it.
+   */
+  studioAnswerSeal(id: number, milestoneIndex: number): Promise<{ settled: boolean; txHash: string } | null> {
+    return this.studioLock.run(async () => {
+      const [inv, reviews] = await Promise.all([this.readInvoice(id), this.readReview(id)]);
+      this.requireDemoStudio(inv);
+      const review = reviews?.[milestoneIndex];
+      if (!review || review.released || !review.payer_sealed) return null;
+      // One salt per round, so a second try after a failure opens the same seal.
+      const salt = createHmac("sha256", this.studio.contractor.rawSecretKey()).update(`paidmark-sealed-offer-v1:${this.escrowId()}:${id}/${milestoneIndex}/${review.payer_sealed}`).digest("hex");
+      const seal = await offerSeal({ invoice: id, milestone: milestoneIndex, side: "studio", studioBps: STUDIO_MIN_SPLIT_BPS, saltHex: salt });
+      const sealedBefore = review.contractor_sealed === seal;
+      if (!sealedBefore) {
+        await this.chain.invoke({
+          source: this.studio.contractor,
+          feeBump: this.sponsor,
+          contractId: this.escrowId(),
+          method: "seal_offer",
+          args: [scv.u64(id), scv.u32(milestoneIndex), scv.address(this.studio.contractor.publicKey()), scv.option(scv.bytes(hexToBytes(seal)))],
+        });
+      }
+      try {
+        return await this.openOffer(id, milestoneIndex, "studio", STUDIO_MIN_SPLIT_BPS, salt);
+      } catch (e) {
+        // The news of its own seal arrives here too, when it is open already.
+        if (sealedBefore && e instanceof HttpError && e.code === "SealedOfferMismatch") return null;
+        throw e;
+      }
+    });
+  }
+
+  /**
+   * An invoice of the ready desk: created, paid from the account that `key`
+   * controls, and delivered by the demo studio, which `report` tells about it.
+   */
+  async prepareReadyInvoice(key: SoftwarePasskey, quiet: () => Promise<void>, report: (id: number, ledger: number) => Promise<unknown>): Promise<{ id: number; account: string }> {
+    const created = await this.createInvoice(READY_INVOICE);
+    const id = created.invoiceId;
+    await quiet();
+    const { accountAddress: account } = await this.deployPasskey({
+      credentialIdHex: bytesToHex(key.credentialId),
+      publicKeyHex65: bytesToHex(key.publicKey),
+      rpId: key.rpId,
+      fundTestXlm: false,
+      payInvoiceId: id,
+    });
+    await quiet();
+    const prep = await this.fundPrepare(id, account);
+    await this.submitPrepared(prep.requestId, sigDataToJson(await signWithSoftwarePasskey(key, hexToBytes(prep.challengeHex32))));
+    await report(id, created.tx.ledger);
+    for (let tries = 40; tries > 0; tries--) {
+      if ((await this.readReview(id))?.[0]?.key_hash) return { id, account };
+      await new Promise((r) => setTimeout(r, 3_000));
+    }
+    throw new Error(`the demo studio did not deliver invoice #${id}`);
+  }
+
+  /** Replaces the first key of a ready account by the visitor's. */
+  async handOver(account: string, current: SoftwarePasskey, next: { credentialIdHex: string; publicKeyHex65: string }): Promise<{ txHash: string }> {
+    const r = await this.relay(account, "rotate_passkey", [scv.bytes(hexToBytes(next.credentialIdHex)), scv.bytes(hexToBytes(next.publicKeyHex65))], { [account]: this.passkeySigner(current) });
+    this.log(`ready account ${account} now belongs to its visitor (${r.hash})`);
+    return { txHash: r.hash };
   }
 
   /** 409 unless the demo studio is the lead contractor of the invoice, so its keys may act on it. */
@@ -1632,7 +1733,7 @@ export class LiveService implements ApiService {
       const milestoneIndex = inv.released.findIndex((r) => !r);
       const open = inv.status === "Funded" || inv.status === "PartiallyReleased";
       if (!open || milestoneIndex < 0 || reviews?.some((r) => !r.released && r.delivered_at !== "0")) return null;
-      const { slip } = await this.demoWork.parcel(id, milestoneIndex);
+      const { slip } = await this.demoWork.parcel(id, milestoneIndex, inv.milestones.length === 1);
       const r = await this.chain.invoke({
         source: this.studio.contractor,
         feeBump: this.sponsor,
@@ -2469,6 +2570,22 @@ export class LiveService implements ApiService {
     return value;
   }
 
+  /** Every paid invoice with its receipts and transactions. */
+  async books(): Promise<BookEntry[]> {
+    const { next_invoice_id: next } = (await this.chain.read<EscrowStatsJson>(this.escrowId(), "get_stats")).value;
+    return (await this.invoicesOf(upTo(next)))
+      .filter(({ invoice }) => BigInt(invoice.funded_amount) > 0n)
+      .map(({ invoice, receipts }) => {
+        const txs = this.txLog.get(Number(invoice.id));
+        return { invoice, receipts, txs: { funding: txs?.funding ?? null, releases: { ...txs?.releases } } };
+      });
+  }
+
+  private async invoicesOf(ids: number[]): Promise<{ invoice: InvoiceView; receipts: MilestoneReceiptJson[] }[]> {
+    const escrow = this.escrowId();
+    return (await readInvoices(this.chain, escrow, ids)).map(({ invoice, receipts }) => ({ invoice: { ...invoice, muxedAddress: deriveInvoiceAddress(escrow, Number(invoice.id)) }, receipts }));
+  }
+
   private async loadStats(): Promise<StatsInfo> {
     const escrow = this.escrowId();
     const [ledger, fx, stats, passkeyAccounts] = await Promise.all([
@@ -2477,23 +2594,10 @@ export class LiveService implements ApiService {
       this.chain.read<EscrowStatsJson>(escrow, "get_stats").then((r) => r.value),
       this.chain.read<number>(this.d.contracts.accountFactory.contractId, "total_accounts").then((r) => Number(r.value)),
     ]);
-    const next = Number(stats.next_invoice_id);
-    const last = Math.min(next - 1, 1000 + STATS_MAX_INVOICES);
-    const ids = Array.from({ length: Math.max(0, last - 1000) }, (_, i) => 1001 + i);
-    const invoices = (await Promise.all(ids.map((id) => this.readInvoice(id).catch(() => null)))).filter(
-      (x): x is InvoiceView => x !== null,
-    );
-    const receipts = new Map<string, MilestoneReceiptJson[]>();
-    await Promise.all(
-      invoices
-        .filter((i) => BigInt(i.released_amount) > 0n)
-        .map(async (i) => {
-          const r = await this.chain.read<MilestoneReceiptJson[]>(escrow, "get_receipts", [scv.u64(Number(i.id))]);
-          receipts.set(i.id, r.value);
-        }),
-    );
+    const stored = await this.invoicesOf(upTo(stats.next_invoice_id));
+    const invoices = stored.map((s) => s.invoice);
     const tax = taxSplitSummary(
-      invoices.map((i) => ({ invoice: i, receipts: receipts.get(i.id) ?? [] })),
+      stored,
       { taxVaults: [this.d.accounts.taxVault], studioOps: [this.d.accounts.studioOps] },
     );
 
@@ -2670,21 +2774,9 @@ export class LiveService implements ApiService {
 
     await run("slippage", "Slippage guard rejection (SlippageExceeded)", async () => {
       try {
-        await this.chain.read(this.escrowId(), "create_invoice", [
-          scv.address(this.channel.publicKey()),
-          scv.option(null),
-          scv.string("self-test"),
-          scv.symbol("EUR"),
-          scv.i128(toE7("10")),
-          scv.address(this.d.references.nativeXlmSac),
-          scv.symbol("XLM"),
-          scv.vec([]),
-          scv.u32(1_001),
-          scv.u64(Math.floor(Date.now() / 1000) + 86_400),
-          scv.vec([scv.struct({ label: scv.string("All"), bps: scv.u32(10_000) })]),
-          scv.vec([scv.struct({ recipient: scv.address(this.d.accounts.taxVault), bps: scv.u32(10_000) })]),
-          disputeTerms(null),
-        ]);
+        // Built like every real invoice, so this check follows the contract's signature.
+        const input: CreateInvoiceInput = { reference: "self-test", currency: "EUR", amount: "10", pay: "XLM", slippageBps: 1_001, expiryDays: 1, milestones: [{ label: "All", bps: 10_000 }], splits: [{ recipient: this.d.accounts.taxVault, bps: 10_000 }] };
+        await this.chain.read(this.escrowId(), "create_invoice", await this.invoiceArgs(this.channel.publicKey(), input));
       } catch (e) {
         const name = contractErrorName(e);
         if (name === "SlippageExceeded") return "simulated create_invoice with a 1,001 bps guard: rejected with SlippageExceeded (#15)";

@@ -3361,6 +3361,33 @@ fn seal(t: &T, id: u64, by_payer: bool, bps: u32, salt: u8) -> (BytesN<32>, Byte
 }
 
 #[test]
+fn a_seal_hashes_the_bytes_the_sdk_hashes() {
+    // packages/sdk/test/sealed-offer.test.ts checks the same two hashes.
+    let env = Env::default();
+    let salt = BytesN::from_array(&env, &[7; 32]);
+    for (by_payer, bps, hash) in [
+        (
+            true,
+            6_500,
+            "b5653748958a77dc50d52228ee7d60e5549ad75b30db72ea754e67899948f2f6",
+        ),
+        (
+            false,
+            4_000,
+            "e13b39e57eb02432bfcfd743a9b4b64a83caeae48f573cdad2e80e3da61cf4bd",
+        ),
+    ] {
+        let seal = crate::seal_of(&env, 1037, 2, by_payer, bps, &salt).to_array();
+        for (i, byte) in seal.iter().enumerate() {
+            assert_eq!(
+                *byte,
+                u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn sealed_offers_that_overlap_settle_halfway() {
     let t = T::new();
     let id = t.create(None);

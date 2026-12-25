@@ -253,6 +253,9 @@ export type ExternalSignature = WebAuthnSigData | { ed25519Signature: Uint8Array
  * The RPC client throws JSON-RPC error bodies (`{ code, message }`) as plain
  * objects; rethrow them as `Error`s so callers never print `[object Object]`.
  */
+/** The most keys one getLedgerEntries request takes. */
+const STORED_PER_READ = 200;
+
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
@@ -314,6 +317,21 @@ export class PaidmarkStellar {
       cpuInstructions: simInstructions(sim),
       latestLedger: sim.latestLedger,
     };
+  }
+
+  /**
+   * Persistent storage of a contract, read directly: up to 200 entries per
+   * request, where a contract call returns one. Null where nothing is stored.
+   */
+  async readStored<T = unknown>(contractId: string, keys: xdr.ScVal[]): Promise<(T | null)[]> {
+    const contract = new Address(contractId).toScAddress();
+    const ledgerKeys = keys.map((key) => xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData({ contract, key, durability: xdr.ContractDataDurability.persistent })));
+    const found = new Map<string, T>();
+    for (let i = 0; i < ledgerKeys.length; i += STORED_PER_READ) {
+      const { entries } = await guard(() => this.server.getLedgerEntries(...ledgerKeys.slice(i, i + STORED_PER_READ)));
+      for (const e of entries) if (e.val.type === "contractData") found.set(e.key.toXDR("base64"), scValToJson(e.val.contractData.val) as T);
+    }
+    return ledgerKeys.map((k) => found.get(k.toXDR("base64")) ?? null);
   }
 
   private async signEntries(

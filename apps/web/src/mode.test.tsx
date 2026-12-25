@@ -28,10 +28,12 @@ function Probe() {
 }
 
 describe("Plain and Technical copy", () => {
-  it("leads with the one-to-one EURC settlement in both modes", () => {
-    expect(COPY.plain.heroTitle).toBe("Bill in euros. Get paid in digital euros.");
-    expect(COPY.plain.heroSubtitle).toMatch(/one euro is one EURC, or USDC at today's rate/);
-    expect(COPY.plain.heroSubtitle).toMatch(/until the client approves your work/);
+  it("leads with the payment that opens the file, and says that a wrong payment comes back and one euro is one EURC", () => {
+    expect(COPY.plain.heroTitle).toBe("Your client pays. The file opens.");
+    expect(COPY.plain.heroSubtitle).toMatch(/That one payment reaches you and opens the file, or neither happens/);
+    const points = COPY.plain.heroPoints.flat().join(" ");
+    expect(points).toMatch(/One euro is one EURC, or the client pays USDC at today's rate/);
+    expect(points).toMatch(/above the amount returns in the same transaction/);
     expect(COPY.plain.invoiceBuilderSubtitle).toMatch(/USDC/);
     expect(COPY.technical.invoiceBuilderSubtitle).toMatch(/EURC \(EUR only, face value, the default\)/);
   });

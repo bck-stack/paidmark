@@ -12,9 +12,9 @@ import {
 } from "../src/index.js";
 
 describe("embeddable Pay with Paidmark button", () => {
-  it("is a 0-dependency script with no network calls and no innerHTML", () => {
+  it("is a 0-dependency script without innerHTML or a fixed address", () => {
     const js = paidmarkButtonScript();
-    expect(js).not.toMatch(/fetch\(|XMLHttpRequest|innerHTML|import\s|require\(|https?:\/\//);
+    expect(js).not.toMatch(/XMLHttpRequest|innerHTML|import\s|require\(|https?:\/\//);
     expect(js).toContain("/?invoice=");
     expect(js).toContain(JSON.stringify(EMBED_DEFAULT_LABEL));
     expect(js).toContain("textContent");
@@ -51,9 +51,48 @@ describe("embeddable Pay with Paidmark button", () => {
     expect(inserted).toHaveLength(1);
   });
 
+  it("draws the card of a locked file only for data-locked, and follows the sale", async () => {
+    const element = (tag: string) => ({ tag, style: {} as Record<string, string>, children: [] as unknown[], isConnected: true, setAttribute(k: string, v: string) { Object.assign(this, { [k]: v }); }, appendChild(c: unknown) { this.children.push(c); } });
+    type El = ReturnType<typeof element> & Record<string, unknown>;
+    const run = async (locked: string | null, answers: object[]) => {
+      const inserted: El[] = [];
+      const asked: unknown[][] = [];
+      const waits: (() => void)[] = [];
+      const doc = {
+        hidden: false,
+        createElement: element,
+        currentScript: { src: "https://pay.example.com/embed/paidmark-button.js", nextSibling: null, getAttribute: (k: string) => ({ "data-invoice": "1008", "data-locked": locked })[k] ?? null, parentNode: { insertBefore: (el: El) => inserted.push(el) } },
+      };
+      const fetchStub = async (...a: unknown[]) => (asked.push(a), { ok: true, json: async () => answers.shift() });
+      new Function("document", "fetch", "setTimeout", paidmarkButtonScript())(doc, fetchStub, (f: () => void) => waits.push(f));
+      await new Promise((r) => setTimeout(r, 0));
+      return { inserted, asked, waits };
+    };
+    const plain = await run(null, []);
+    expect(plain.asked).toEqual([]);
+    expect(plain.inserted[0]!.tag).toBe("a");
+
+    const sale = { invoiceId: 1008, label: "Brand sheet", amount: "2.00 EUR", preview: null };
+    const { inserted, asked, waits } = await run("s3cret/", [{ ...sale, state: "unpaid" }, { ...sale, state: "locked", preview: "data:image/webp;base64,AA" }, { ...sale, state: "open", preview: "https://evil.example/x.png" }]);
+    const [img, row, link] = inserted[0]!.children as El[];
+    expect(asked[0]).toEqual(["https://pay.example.com/embed/locked/1008", { headers: { "x-paidmark-link": "s3cret/" } }]);
+    expect(link!.href).toBe("https://pay.example.com/?invoice=1008#k=s3cret%2F");
+    expect(link!.textContent).toBe("Pay 2.00 EUR and lock it in");
+    expect((row!.children as El[]).map((e) => e.textContent)).toEqual(["Brand sheet", "2.00 EUR"]);
+    waits.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(img!.src).toBe("data:image/webp;base64,AA");
+    expect(link!.textContent).toBe("Look closer, approve and open it");
+    waits.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    // Paid: no further question, and never a picture from somewhere else.
+    expect([link!.textContent, img!.src, waits.length]).toEqual(["Paid. Open the file", "data:image/webp;base64,AA", 0]);
+  });
+
   it("builds an escaped copyable snippet", () => {
     expect(paidmarkEmbedSnippet("https://pay.example.com/", 1008)).toBe(`<script src="https://pay.example.com${EMBED_SCRIPT_PATH}" data-invoice="1008" async></script>`);
     expect(paidmarkEmbedSnippet("https://x.io", "7", 'Pay "now"')).toContain('data-label="Pay &quot;now&quot;"');
+    expect(paidmarkEmbedSnippet("https://x.io", 7, undefined, 's"k')).toContain('data-locked="s&quot;k"');
     expect(() => paidmarkEmbedSnippet("https://x.io", "abc")).toThrow();
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { fromE7, hexToBytes, quotedDue, receiptToCsv, receiptToJson, sigDataToJson, slippageBps, splitAmount } from "@paidmark/sdk/browser";
-import { INVOICE_READ_CONCURRENCY, api, getCancelCode, mapLimit, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
+import { api, getCancelCode, saveCancelCode, type AppState, type CancelResult, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
 import { PrintableReceipt } from "../components/PrintableReceipt";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, RecoveryDownload, ShareReceiptButtons, StatusPill, TxLink, inputBase, short } from "../components/ui";
@@ -12,6 +12,7 @@ import { DeliverPanel } from "../components/DeliverPanel";
 import { SplitTalk } from "../components/SplitTalk";
 import { cpu, currencyLabel, dayTime, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
+import { makeSeal } from "../sealedOffers";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
 
@@ -191,6 +192,22 @@ export function EscrowTab({
       setBusy(null);
     }
   };
+  const seal = async (idx: number, studioBps: number | null) => {
+    if (!inv) return;
+    setBusy(studioBps === null ? "drop-seal" : "seal-split");
+    setError(null);
+    try {
+      const id = Number(inv.id);
+      const made = studioBps === null ? null : await makeSeal(id, idx, "studio", studioBps);
+      const { tx } = await api.milestoneSubmit(id, await signPrepared(await api.sealPrepare(id, idx, "studio", made?.seal ?? null), wallet));
+      setLastTx({ ...tx, what: made ? `Sealed offer for milestone ${idx + 1} is on the ledger` : "Sealed offer taken back" });
+      await load(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
   const nowSecs = Math.floor(Date.now() / 1000);
   const day = (secs: string) => new Date(Number(secs) * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
@@ -293,8 +310,7 @@ export function EscrowTab({
     setBusy("bookkeeping");
     setError(null);
     try {
-      const funded = invoices.filter((i) => BigInt(i.funded_amount) > 0n);
-      const details = await mapLimit(funded, INVOICE_READ_CONCURRENCY, (i) => api.invoice(Number(i.id)));
+      const details = await api.books();
       download(`paidmark-bookkeeping-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv", bookkeepingCsvFor(details, txByMilestone));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -534,8 +550,10 @@ export function EscrowTab({
                       )}
                       {released ? (
                         <Badge tone="forest">Released</Badge>
+                      ) : canRelease && signerKind === null ? (
+                        !delivered && <Badge tone="muted">{canDeliver ? "Your turn" : "Waiting for the work"}</Badge>
                       ) : canRelease ? (
-                        <Button variant="cobalt" onClick={() => release(idx)} busy={busy === `release-${idx}`} disabled={signerKind === null || busy !== null} testId={`release-${idx}`}>
+                        <Button variant={delivered ? "cobalt" : "secondary"} onClick={() => release(idx)} busy={busy === `release-${idx}`} disabled={signerKind === null || busy !== null} testId={`release-${idx}`}>
                           {releaseLabel(signerKind)}
                         </Button>
                       ) : (
@@ -548,7 +566,7 @@ export function EscrowTab({
                       )}
                       {disputed && !disputeTimedOut && isLeadContractor && (
                         <div className="w-full">
-                          <SplitTalk side="studio" share={milestoneShares[idx] ?? 0n} symbol={inv.pay_symbol} mine={review.contractor_offer ?? null} theirs={review.payer_offer ?? null} busy={busy} onOffer={(bps) => void endDispute(idx, bps)} />
+                          <SplitTalk id={Number(inv.id)} index={idx} side="studio" share={milestoneShares[idx] ?? 0n} symbol={inv.pay_symbol} review={review} busy={busy} onOffer={(bps) => void endDispute(idx, bps)} onSeal={(bps) => void seal(idx, bps)} onReload={() => void load(Number(inv.id))} />
                         </div>
                       )}
                       {isLeadContractor && (canDeliver || review?.file_hash) && (
@@ -579,7 +597,7 @@ export function EscrowTab({
                 </p>
               )}
               {inv.status !== "Completed" && inv.status !== "Refunded" && inv.payer && signerKind === null && (
-                <p className="mt-2 text-[12px] text-ochre">The payer passkey for this invoice is not in this browser, so release is disabled.</p>
+                <p className="mt-2 text-[12px] text-ink-faint" data-testid="who-approves">{plain ? "Only the client can approve, with the key that paid." : "release_milestone needs the payer's signature; that key is not in this browser."}</p>
               )}
               {signerKind === "demo" && inv.status !== "Completed" && inv.status !== "Refunded" && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">

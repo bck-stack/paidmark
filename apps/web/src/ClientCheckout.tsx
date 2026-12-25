@@ -36,6 +36,7 @@ import { useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
 import { cpu, currencyLabel, pct, periodLabel, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
+import { makeSeal } from "./sealedOffers";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "./signer";
 import { connectStellarWallet } from "./stellarWallet";
 import { isBrowserPasskeyAvailable, type WalletRecord } from "./wallet";
@@ -56,8 +57,12 @@ const TX_LABEL: Record<string, string> = {
   "offer-split": "Your offer is on the ledger",
   "drop-split": "Offer taken back",
   "accept-split": "Settled, both sides are paid",
+  "seal-split": "Your sealed offer is on the ledger",
+  "drop-seal": "Sealed offer taken back",
   settle: "Settled by the terms of the invoice",
 };
+
+const DISPUTE_STEPS = new Set(["dispute", "offer-split", "drop-split", "seal-split", "drop-seal"]);
 
 type MarketQuote = FxQuoteJson & { cpuInstructions: number };
 
@@ -228,6 +233,9 @@ export function ClientCheckout({
     }
   };
 
+  // A step of a dispute is news only until the dispute is settled; the split itself is listed with the milestone.
+  const talkIsOver = !!lastTx && DISPUTE_STEPS.has(lastTx.what) && !detail.milestoneReview?.some((r) => r.disputed);
+
   const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id), inv.pay_symbol)).tx);
   // Every milestone of this invoice is already paid out (or it was
   // refunded), so there is nothing left to approve: make a fresh one.
@@ -279,7 +287,7 @@ export function ClientCheckout({
     run("Paid", async () => {
       try {
         setStep("Opening your account. The network fee is covered.");
-        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", { invoiceId: Number(inv.id), symbol: inv.pay_symbol });
+        const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "own", { invoiceId: Number(inv.id), symbol: inv.pay_symbol });
         onWallet(rec);
         setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
         return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true), inv.pay_symbol)).tx;
@@ -332,6 +340,13 @@ export function ClientCheckout({
       (tx) => accepting && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
     );
   };
+  const seal = (studioBps: number | null) =>
+    run(studioBps === null ? "drop-seal" : "seal-split", async () => {
+      const id = Number(inv.id);
+      const made = studioBps === null ? null : await makeSeal(id, nextMilestone, "client", studioBps);
+      const prep = await api.sealPrepare(id, nextMilestone, "client", made?.seal ?? null);
+      return (await api.milestoneSubmit(id, await signPrepared(prep, wallet))).tx;
+    });
   const settle = () => {
     const idx = nextMilestone;
     return run("settle", async () => (await api.settleDispute(Number(inv.id))).tx, (tx) => setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })));
@@ -341,7 +356,7 @@ export function ClientCheckout({
     setBusy("account");
     setError(null);
     try {
-      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", "helper", undefined, true));
+      onWallet(await createPasskeyAccount(biometric ? "biometric" : "instant", "own", undefined, true));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -435,7 +450,7 @@ export function ClientCheckout({
 
   return (
     <Shell>
-      {exhausted && (
+      {exhausted && Object.keys(sessionTxs).length === 0 && (
         <div className="mb-4 rounded-xl border border-cobalt/25 bg-cobalt-wash p-4" data-testid="fresh-demo-banner">
           <p className="text-[14px] font-bold text-cobalt">
             {inv.status === "Completed" ? `Invoice #${inv.id} is fully paid out.` : `Invoice #${inv.id} was refunded.`}
@@ -664,6 +679,7 @@ export function ClientCheckout({
               onDispute={() => void dispute()}
               onDecide={(payStudio) => void decide(payStudio)}
               onOffer={(studioBps) => void offer(studioBps)}
+              onSeal={(studioBps) => void seal(studioBps)}
               onSettle={() => void settle()}
               onReload={load}
             />
@@ -725,7 +741,7 @@ export function ClientCheckout({
               </div>
             </div>
           )}
-          {lastTx && (
+          {lastTx && !talkIsOver && (
             <div className="rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="checkout-tx">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="forest">{TX_LABEL[lastTx.what] ?? lastTx.what}</Badge>

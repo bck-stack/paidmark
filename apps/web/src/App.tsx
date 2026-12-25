@@ -6,6 +6,7 @@ import { CheckView } from "./CheckView";
 import { ReceiptView } from "./ReceiptView";
 import { RecoverView } from "./RecoverView";
 import { StatsView } from "./StatsView";
+import { WorkView } from "./WorkView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
 import { LiveCheckoutBanner } from "./components/Rails";
 import { SelfTest } from "./components/SelfTest";
@@ -17,6 +18,9 @@ import { ProofsTab } from "./tabs/ProofsTab";
 import { useMode, withMode } from "./mode";
 import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp";
 import { loadWallet, type WalletRecord } from "./wallet";
+
+/** A survey of 600 self-employed people by the bank Knab. */
+const LATE_PAYMENT_SOURCE = "https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments";
 
 const TABS = ["passkey", "invoice", "escrow", "proofs"] as const;
 
@@ -77,11 +81,12 @@ export function App() {
     if (tabLinked) document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView();
   }, [tabLinked]);
 
-  // Standalone views: `/?view=stats`, `/?view=check`, `/?view=recover`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
+  // Standalone views: `/?view=work`, `/?view=stats`, `/?view=check`, `/?view=recover`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
   const search = window.location.search;
   const view = new URLSearchParams(search).get("view");
   if (view === "stats") return <StatsView />;
   if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
+  if (view === "work") return <WorkView onWallet={setWallet} />;
   if (view === "check") return <CheckView state={state} error={stateError} />;
   const receiptId = parseInvoiceParam(search, "receipt");
   if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
@@ -112,6 +117,12 @@ export function App() {
             </h1>
             <p className="mt-5 max-w-[540px] text-[17px] leading-relaxed text-ink-soft sm:text-[19px]" data-testid="hero-subtitle">
               {copy.heroSubtitle}
+            </p>
+            <p className="mt-4 max-w-[540px] border-l-2 border-ochre pl-3 text-[15px] leading-relaxed text-ink-soft" data-testid="hero-late">
+              In a 2025 survey, 48% of Dutch freelancers had clients who paid late.{" "}
+              <a href={LATE_PAYMENT_SOURCE} target="_blank" rel="noreferrer" className="whitespace-nowrap text-ink-faint underline underline-offset-2 hover:text-ink">
+                Knab, 600 answers
+              </a>
             </p>
           </div>
           {/* On a phone the invoice comes right after the promise; from 1024 px it stands beside both text blocks. */}

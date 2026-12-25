@@ -168,6 +168,8 @@ export interface InvoiceReceipt {
   fundedLedger: number;
   status: string;
   fundingTxHash?: string;
+  /** SHA-256 of the seller's own invoice document, when the payment page was made from one. */
+  document?: string;
   milestones: ReceiptMilestone[];
 }
 

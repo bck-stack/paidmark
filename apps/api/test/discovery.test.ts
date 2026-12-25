@@ -78,7 +78,7 @@ describe("agent and integrator discovery", () => {
     expect(j.api.routes.every((x: { url: string }) => x.url.startsWith("https://paidmark.onrender.com/"))).toBe(true);
     expect(j.api.routes.map((x: { path: string }) => x.path)).toEqual(expect.arrayContaining(["/api/state", "/api/invoices", "/api/webhooks/events", "/api/webhooks/verify", "/api/webhooks/test", "/api/passkey/:accountId", "/api/passkey/rotate", "/api/invoices/:id/cancel"]));
     expect(j.webhooks).toMatchObject({ algorithm: "HMAC-SHA256", header: "X-Paidmark-Signature-256", keyFingerprint: hub.fingerprint });
-    expect(j.webhooks.eventTypes).toHaveLength(12);
+    expect(j.webhooks.eventTypes).toHaveLength(14);
     expect(j.webhooks.subscribe).toContain("webhookUrl");
     expect(j.telegram).toMatchObject({
       handle: "@paidmark_bot",
@@ -145,7 +145,7 @@ describe("discovery lists the USDC showcase and the passkey seller routes", () =
 
   it("links the USDC showcase checkout and explains passkey vs relayer seller identity", async () => {
     const t = (await rawGet(port, "/llms.txt", RENDER)).body;
-    expect(t).toContain("> Bill in euros, get paid in EURC one to one, or in USDC");
+    expect(t).toContain("> Your client pays. The file opens.");
     expect(t).toContain("- Client checkout (USDC showcase invoice): https://paidmark.onrender.com/?invoice=1008");
     expect(t).toContain("## Seller identity");
     expect(t).toContain("POST https://paidmark.onrender.com/api/invoices/prepare-create");

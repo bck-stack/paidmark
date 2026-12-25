@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proofs #28 to #32: what the terms of an invoice do once they are on the ledger.
+ * Proofs #28 to #33: what the terms of an invoice do once they are on the ledger.
  *
  *   split   #28  The client disputes; both sides sign the same split, and the second signature pays it out.
  *   lapsed  #29  Nobody decides a dispute; after the deadline anyone settles it as the invoice says.
@@ -10,7 +10,9 @@
  *   dates   #31  The same terms, paid early (discount returned in that transaction) and late (fee added once).
  *   parcel  #32  A sealed file is delivered; the payment puts its key on the ledger and the key opens it.
  *
- * Usage: node scripts/prove-terms.mjs [split lapsed token dates parcel]   (needs pnpm build and the deployer .env)
+ *   sealed  #33  Both sides seal a number nobody can read; when both are open and overlap, the middle is paid.
+ *
+ * Usage: node scripts/prove-terms.mjs [split lapsed token dates parcel sealed]   (needs pnpm build and the deployer .env)
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +22,8 @@ import {
   explorerTx,
   fromE7,
   hexToBytes,
+  newOfferSalt,
+  offerSeal,
   openSealed,
   parcelProblem,
   sha256HexOf,
@@ -103,6 +107,30 @@ const proofs = {
       invoiceId: id,
       studioBps: 6000,
       ...related([...txs, ["offer_split by the client", offer]]),
+    });
+  },
+
+  async sealed() {
+    const { id, client, seller, txs } = await disputed("Logo design (sealed offers)", {});
+    const sealed = async (who, side, studioBps) => {
+      const saltHex = newOfferSalt();
+      const seal = await offerSeal({ invoice: id, milestone: 0, side, studioBps, saltHex });
+      return { tx: await step(who, id, "seal", { side, seal }), open: { side, studioBps, salt: saltHex } };
+    };
+    const openAt = `/api/invoices/${id}/milestones/0/open-offer`;
+    const gives = await sealed(client, "client", 7000);
+    const takes = await sealed(seller, "studio", 5000);
+    const first = await post(openAt, takes.open);
+    assert(!first.settled, `#${id}: one open number moved money`);
+    const last = await post(openAt, gives.open);
+    const { invoice: inv } = await read(`/api/invoices/${id}`);
+    const total = BigInt(inv.funded_amount);
+    const paid = total - BigInt(inv.refunded_amount);
+    assert(last.settled && paid === (total * 6000n) / 10_000n, `#${id}: the seller got ${paid} of ${total}`);
+    record(33, `paidmark-escrow.open_offer #${id}: the client sealed at most 70% for the seller, the seller at least 50%; each number was opened only after both seals were on the ledger, and the second opening paid the middle, ${fromE7(paid)} XLM (60%) to the seller and ${fromE7(inv.refunded_amount)} XLM back to the client`, last, {
+      invoiceId: id,
+      studioBps: 6000,
+      ...related([...txs, ["seal_offer by the client", gives.tx], ["seal_offer by the seller", takes.tx], ["open_offer of the seller", first]]),
     });
   },
 

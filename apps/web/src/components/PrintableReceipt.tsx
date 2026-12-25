@@ -85,6 +85,12 @@ export function PrintableReceipt({ receipt, names = {} }: { receipt: InvoiceRece
               <td className="pr-mono">{r.fundingTxHash}</td>
             </tr>
           )}
+          {r.document && (
+            <tr>
+              <th>Invoice document</th>
+              <td className="pr-mono">SHA-256 {r.document}</td>
+            </tr>
+          )}
           <tr>
             <th>Network</th>
             <td>{r.network}</td>

@@ -6,13 +6,15 @@
  * - local machine paths,
  * - em dash or en dash characters,
  * - leftover task markers,
- * - a recovery/paidmark-refund-exit.html that loads anything from the network.
+ * - a recovery/paidmark-refund-exit.html that loads anything from the network,
+ * - a document whose tables or links disagree with deployments/testnet.json.
  *
  * Patterns are assembled from fragments so this file does not match itself.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { docProblems } from "./update-docs.mjs";
 import { RECOVERY_FILE, StrKey, auditRecoveryHtml } from "../packages/sdk/dist/index.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,7 +45,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-const problems = [];
+const problems = docProblems();
 const entries = walk(ROOT);
 let scanned = 0;
 for (const e of entries) {
