@@ -610,7 +610,7 @@ export function EscrowTab({
               )}
               {signerKind === "stellar" && inv.payer && inv.status !== "Completed" && inv.status !== "Refunded" && (
                 <p className="mt-2 text-[12px] text-ink-faint" data-testid="release-signer-note">
-                  The payer is the Stellar account <span className="mono">{short(inv.payer, 6, 6)}</span>. Its Freighter (Varial) extension signs each approval; the sponsor pays the fee.
+                  The payer is the Stellar account <span className="mono">{short(inv.payer, 6, 6)}</span>. Its Varial (Freighter) extension signs each approval; the sponsor pays the fee.
                 </p>
               )}
               {signerKind === "wallet" && wallet && inv.status !== "Completed" && inv.status !== "Refunded" && (

@@ -36,7 +36,7 @@ export function invoiceCliCommand(payToken: string, destination: string, amountS
 }
 
 /**
- * External wallet checkout. With the Freighter (Varial) extension the payer
+ * External wallet checkout. With the Varial (Freighter) extension the payer
  * signs the deposit itself, and the sponsor pays the network fee. For every
  * other wallet the payer names the account that owns the payment
  * and gets a deposit address derived, in this browser, from the invoice and
@@ -149,7 +149,7 @@ export function ExternalWalletPay({
       {extension && (!inv.payer || inv.payer.startsWith("G")) && (
         <div className="mb-4 border-b border-line pb-4" data-testid="stellar-wallet-pay">
           <Button variant="cobalt" onClick={onStellarWallet} busy={busy === "Paid"} disabled={busy !== null || !withinGuard} testId="stellar-wallet-pay-button">
-            Pay with Freighter (Varial)
+            Pay with Varial (Freighter)
           </Button>
           <p className="mt-1.5 text-[12px] text-ink-faint">
             {plain

@@ -236,7 +236,7 @@ New persistent entries start at the network minimum TTL. Contracts extend an ent
 
 ## Data flow of a passkey release
 
-A classic `G...` payer takes the same path. `prepare` also returns the `HashIdPreimage` (`authPreimageXdr`), the Freighter (Varial) extension signs its hash through `signAuthEntry`, and `submit` takes that signature as `walletSignatureBase64`. The payer never builds or pays for a transaction.
+A classic `G...` payer takes the same path. `prepare` also returns the `HashIdPreimage` (`authPreimageXdr`), the Varial (Freighter) extension signs its hash through `signAuthEntry`, and `submit` takes that signature as `walletSignatureBase64`. The payer never builds or pays for a transaction.
 
 1. Browser `POST /release/prepare {milestoneIndex}`.
 2. API builds the call with the relayer as source, simulates in recording mode, finds the auth entry for the passkey account, computes its payload with `authorizeEntry`, and returns `challengeHex32`.

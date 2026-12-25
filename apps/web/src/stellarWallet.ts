@@ -9,7 +9,7 @@ function check<T extends { error?: { message?: string } }>(r: T): T {
   return r;
 }
 
-/** Whether the Freighter extension (now also published as Varial) answers in this browser. */
+/** Whether the Varial extension (formerly Freighter) answers in this browser. */
 export async function hasStellarWallet(): Promise<boolean> {
   try {
     return (await (await extension()).isConnected()).isConnected;
@@ -21,7 +21,7 @@ export async function hasStellarWallet(): Promise<boolean> {
 /** Asks the wallet for its account; the payer approves this once per site. */
 export async function connectStellarWallet(): Promise<string> {
   const { requestAccess, getNetworkDetails } = await extension();
-  if (!(await hasStellarWallet())) throw new Error("The Freighter extension does not answer in this browser. Open this page where it is installed and unlocked.");
+  if (!(await hasStellarWallet())) throw new Error("The Varial (Freighter) extension does not answer in this browser. Open this page where it is installed and unlocked.");
   const { address } = check(await requestAccess());
   if (!address) throw new Error("The wallet did not share an account.");
   const { networkPassphrase } = check(await getNetworkDetails());

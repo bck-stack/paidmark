@@ -36,7 +36,7 @@ export function releaseSignerOf(
 /** Release button labels; they say who really signs. */
 export const RELEASE_LABEL = {
   wallet: "Approve & Release Milestone with My Passkey (0 XLM Fee)",
-  stellar: "Approve & Release Milestone with Freighter (0 XLM Fee)",
+  stellar: "Approve & Release Milestone with Varial (Freighter) (0 XLM Fee)",
   demo: "Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)",
   none: "Approve & Release Milestone with Passkey (0 XLM Fee)",
 } as const;

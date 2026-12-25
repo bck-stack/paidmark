@@ -160,7 +160,7 @@ export function ReviewCard({
   const share = splitAmount(BigInt(inv.funded_amount), inv.milestones.map((m) => m.bps))[index] ?? 0n;
   const held = BigInt(inv.funded_amount) - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
   const money = (stroops: bigint) => `${fromE7(stroops, 2)} ${inv.pay_symbol}`;
-  // An arbiter with a classic account signs in the Freighter extension, so the page cannot know who is looking.
+  // An arbiter with a classic account signs in the Varial (Freighter) extension, so the page cannot know who is looking.
   const mayDecide = demoArbiter || (!!inv.arbiter && (isArbiter || inv.arbiter.startsWith("G")));
   const ownKey = signer === "wallet" || signer === "stellar";
   const settleBy = Number(review?.dispute_timeout_at ?? 0);

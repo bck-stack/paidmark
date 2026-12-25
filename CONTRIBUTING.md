@@ -73,7 +73,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 - The fee sponsor, arbiter and guardian must stay three different keys; `deploy-testnet.mjs` and the smoke test refuse equal ones.
 - EUR is priced by the Reflector fiat feed. Never price an EUR invoice with `EURC/USD`; the Chainlink EURC/USD feed is only its cross-check. EURC settles EUR invoices at face value and must never read a price.
 - `mark_milestone_delivered` must refuse an empty file hash and a second milestone under review; `resolve_dispute(false)` must return everything the invoice still holds in the same transaction.
-- Release buttons must say who signs: `Approve & Release Milestone with My Passkey (0 XLM Fee)` only for the passkey in this browser, `Approve & Release Milestone with Freighter (0 XLM Fee)` for a classic `G...` payer, `Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)` for server-held demo keys (`src/signer.ts`).
+- Release buttons must say who signs: `Approve & Release Milestone with My Passkey (0 XLM Fee)` only for the passkey in this browser, `Approve & Release Milestone with Varial (Freighter) (0 XLM Fee)` for a classic `G...` payer, `Approve & Release as Demo Client (Server Test Key, 0 XLM Fee)` for server-held demo keys (`src/signer.ts`).
 - An unpaid checkout never invites a plain transfer to the shared `W...` address: its QR code opens the page, and transfers go to the payer's deposit address.
 - Demo top-ups are for passkey accounts and the server's own demo keys only; never send test funds to a `G...` account a visitor names.
 - Sponsor-paid demo funding stays capped at 50 EUR / 55 USD per invoice (`apps/api/src/demo-limits.ts`); keep showcase, fresh demo, smoke and E2E invoices below it.

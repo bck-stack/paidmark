@@ -670,7 +670,7 @@ export function ClientCheckout({
                   : releaseSigner === "wallet" && wallet
                     ? `Signed by ${ownKeyDescription(wallet, mode === "plain")}, created in this browser; no server holds it. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}). ${mode === "plain" ? "Paidmark's sponsor pays the network fee." : "The sponsor pays the fee through a FeeBumpTransaction."}`
                     : releaseSigner === "stellar"
-                      ? `Signed in the Freighter (Varial) extension by the account that paid. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the network fee.`
+                      ? `Signed in the Varial (Freighter) extension by the account that paid. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the network fee.`
                       : paidByExternalDemo
                         ? `This invoice was paid by the server's Testnet external wallet, so the server signs the release with that test key. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
                         : `This showcase invoice is paid by the server-held Testnet demo key, so anyone without a device can try it immediately; the server signs this approval, not your device. Releases milestone ${nextMilestone + 1} (${inv.milestones[nextMilestone]?.label}); the sponsor pays the fee.`
