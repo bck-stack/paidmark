@@ -117,9 +117,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 245, cli 17, api 360, web 174, income circuit 8 (804 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 245, cli 17, api 360, web 176, income circuit 8 (806 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 28 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (201); 1,005 tests in total with Vitest
+cargo test --workspace             # Rust unit and integration tests (201); 1,007 tests in total with Vitest
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json

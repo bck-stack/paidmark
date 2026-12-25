@@ -282,6 +282,25 @@ describe("the client's review", () => {
 });
 
 describe("an invoice in EURC", () => {
+  it("pays in USDC, and says so, when the demo's last test EURC went to another visitor", async () => {
+    const inv = makeInvoice({ id: "1043", status: "Draft", pay_symbol: "EURC", payer: null, invoice_amount_e7: "20000000", quoted_pay_amount_stroops: "20000000", quoted_fx_rate_e7: "10000000", funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0", also_accepts: [{ symbol: "USDC", token: USDC_SAC, quoted_pay_amount_stroops: "21400000", quoted_fx_rate_e7: "10700000" }] });
+    const calls = mockFetch({
+      "GET /api/invoices/1043": () => makeDetail(inv, { liveQuote: { ...quote("EURC"), pay_amount_stroops: "20000000" }, txs: { funding: null, releases: {} } }),
+      "GET /api/quote\\?.*": () => quote("EURC"),
+      "POST /api/invoices/1043/fund-demo": (b) => ((b as { pay: string }).pay === "USDC" ? { txHash: TX, tx, muxedAddress: "W", fundedStroops: "21400000", lockedRate: "1", topUpTxHash: null } : { __status: 409, error: "the demo has no test EURC left right now", code: "TestEurcOut" }),
+    });
+    render(
+      <ModeProvider>
+        <ClientCheckout invoiceId={1043} state={makeState([inv])} wallet={null} onWallet={onWallet} />
+      </ModeProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("checkout-pay-demo"));
+    expect((await screen.findByTestId("eurc-out")).textContent).toContain("the payment goes on in USDC");
+    await screen.findByTestId("checkout-tx");
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ pay: "EURC" }, { pay: "USDC" }]);
+    expect(screen.queryByText(/no test EURC left/)).toBeNull();
+  });
+
   it("shows no exchange rate, asks for the EURC of Circle's issuer, and opens a fresh one in EURC", async () => {
     renderCheckout(makeInvoice({ id: "1041", status: "Draft", pay_symbol: "EURC", payer: null, invoice_amount_e7: "20000000", quoted_pay_amount_stroops: "20000000", quoted_fx_rate_e7: "10000000", funded_amount: "0", funding_method: "None", locked_fx_rate_e7: "0" }));
     expect((await screen.findByTestId("checkout-one-to-one")).textContent).toContain("2.00 EUR is 2.00 EURC");

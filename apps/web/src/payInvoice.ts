@@ -3,6 +3,19 @@ import { signPrepared } from "./signer";
 import type { WalletRecord } from "./wallet";
 
 /**
+ * Runs `job` in `pay`, and once more in USDC when the demo has just given its last test EURC to somebody else.
+ * Nothing is signed at that point. `takesUsdc` says whether the invoice accepts USDC as well, and tells the payer.
+ */
+export async function orInUsdc<T>(pay: string, takesUsdc: () => boolean, job: (pay: string) => Promise<T>): Promise<T> {
+  try {
+    return await job(pay);
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.code !== "TestEurcOut" || !takesUsdc()) throw e;
+    return job("USDC");
+  }
+}
+
+/**
  * Pays an invoice from `payer`, in `pay` when it accepts several tokens: the passkey account of this browser, or the
  * account of a Stellar wallet extension. Both sign an exact amount; when a new
  * price lands while the payer is signing, that amount can be a few stroops

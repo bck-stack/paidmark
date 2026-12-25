@@ -21,7 +21,7 @@ import { DeliveredWork } from "./components/DeliveredWork";
 import { ReviewCard } from "./components/ReviewCard";
 import { createPasskeyAccount } from "./passkeyAccount";
 import { isTelegramMiniApp, openInBrowser } from "./telegramWebApp";
-import { payInvoice } from "./payInvoice";
+import { orInUsdc, payInvoice } from "./payInvoice";
 import { ExternalWalletPay } from "./components/ExternalWalletPay";
 import { PrintableReceipt } from "./components/PrintableReceipt";
 import { Qr } from "./components/Qr";
@@ -95,6 +95,7 @@ export function ClientCheckout({
   const [biometric, setBiometric] = useState<boolean | null>(null);
   const [step, setStep] = useState<string | null>(null);
   const [signAgain, setSignAgain] = useState(false);
+  const [eurcOut, setEurcOut] = useState(false);
   const [arrived, setArrived] = useState(false);
   const onArrived = useCallback(() => setArrived(true), []);
 
@@ -236,7 +237,13 @@ export function ClientCheckout({
   // A step of a dispute is news only until the dispute is settled; the split itself is listed with the milestone.
   const talkIsOver = !!lastTx && DISPUTE_STEPS.has(lastTx.what) && !detail.milestoneReview?.some((r) => r.disputed);
 
-  const payDemo = () => run("Paid", async () => (await api.fundDemo(Number(inv.id), inv.pay_symbol)).tx);
+  const takesUsdc = () => {
+    if (!acceptedSymbols(detail.invoice).includes("USDC")) return false;
+    setPayWith("USDC");
+    setEurcOut(true);
+    return true;
+  };
+  const payDemo = () => run("Paid", async () => (await orInUsdc(inv.pay_symbol, takesUsdc, (pay) => api.fundDemo(Number(inv.id), pay))).tx);
   // Every milestone of this invoice is already paid out (or it was
   // refunded), so there is nothing left to approve: make a fresh one.
   const refunded = inv.status === "Refunded";
@@ -280,7 +287,7 @@ export function ClientCheckout({
       setBusy(null);
     }
   };
-  const payWallet = () => run("Paid", async () => (await payInvoice(Number(inv.id), wallet!.meta.accountAddress, wallet, () => setSignAgain(true), inv.pay_symbol)).tx);
+  const payWallet = () => run("Paid", async () => (await orInUsdc(inv.pay_symbol, takesUsdc, (pay) => payInvoice(Number(inv.id), wallet!.meta.accountAddress, wallet, () => setSignAgain(true), pay))).tx);
   // First-time client: one press makes the passkey account and pays from it. If the
   // payment does not go through, the account stays and "Pay with my Passkey" is offered.
   const payNewPasskey = () =>
@@ -290,7 +297,7 @@ export function ClientCheckout({
         const rec = await createPasskeyAccount(biometric ? "biometric" : "instant", "own", { invoiceId: Number(inv.id), symbol: inv.pay_symbol });
         onWallet(rec);
         setStep(biometric ? "Your account is ready. Confirm the payment with your device." : "Your account is ready. Paying the invoice.");
-        return (await payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true), inv.pay_symbol)).tx;
+        return (await orInUsdc(inv.pay_symbol, takesUsdc, (pay) => payInvoice(Number(inv.id), rec.meta.accountAddress, rec, () => setSignAgain(true), pay))).tx;
       } finally {
         setStep(null);
       }
@@ -761,6 +768,11 @@ export function ClientCheckout({
           {signAgain && busy && (
             <p className="rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ochre" data-testid="sign-again" aria-live="polite">
               A new exchange rate arrived while you were signing. Please sign once more for the new amount.
+            </p>
+          )}
+          {eurcOut && (
+            <p className="rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ink-soft" data-testid="eurc-out" aria-live="polite">
+              The demo has just run out of test EURC. This invoice takes USDC as well, so the payment goes on in USDC.
             </p>
           )}
           <ErrorNote error={error} />
