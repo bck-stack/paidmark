@@ -3,7 +3,9 @@
  * and `paidmark-income` agree on. Making the proof itself is snarkjs' work;
  * everything it takes and returns passes through here.
  */
-import { poseidon1, poseidon2, poseidon3 } from "poseidon-lite";
+import { poseidon1 } from "poseidon-lite/poseidon1";
+import { poseidon2 } from "poseidon-lite/poseidon2";
+import { poseidon3 } from "poseidon-lite/poseidon3";
 import { sha256 } from "./bytes.js";
 
 /** Order of the BN254 scalar field. */

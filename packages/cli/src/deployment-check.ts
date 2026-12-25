@@ -24,6 +24,7 @@ const FILES = {
   escrow: "paidmark_escrow.wasm",
   passkeyAccount: "paidmark_passkey_account.wasm",
   depositBox: "paidmark_deposit_box.wasm",
+  income: "paidmark_income.wasm",
 } as const;
 
 /**
@@ -32,7 +33,7 @@ const FILES = {
  */
 export async function checkDeployment(server: WasmSource, d: Deployment, wasmDir?: string): Promise<WasmCheck[]> {
   return Promise.all(
-    (Object.keys(FILES) as (keyof typeof FILES)[]).map(async (name) => {
+    (Object.keys(FILES) as (keyof typeof FILES)[]).filter((name) => d.contracts[name]).map(async (name) => {
       const c = d.contracts[name] as { wasmHash: string; contractId?: string };
       const code = c.contractId ? await server.getContractWasmByContractId(c.contractId) : await server.getContractWasmByHash(c.wasmHash, "hex");
       const onLedger = sha256(code);

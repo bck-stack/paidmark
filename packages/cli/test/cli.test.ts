@@ -149,8 +149,8 @@ describe("commands", () => {
     const out: string[] = [];
     const inv = await cmdInvoice(stubChain(), deployment, "1001", (l) => out.push(l));
     expect(inv.status).toBe("Completed");
-    expect(out.join("\n")).toContain("milestone 1: Sign-off 50%  released");
-    expect(out.join("\n")).toContain("receipt m0");
+    expect(out.join("\n")).toContain("milestone 2: Sign-off 50%  released");
+    expect(out.join("\n")).toContain("receipt for milestone 1");
   });
 
   it("verify-passkey sends a real W3C assertion that verifies", async () => {
@@ -199,13 +199,13 @@ describe("checks that need no key", () => {
   it("verify-deployment compares ledger, record and local build", async () => {
     const code = new TextEncoder().encode("wasm");
     const wasmHash = createHash("sha256").update(code).digest("hex");
-    const d = { network: "testnet", contracts: Object.fromEntries(["fxGuard", "accountFactory", "escrow", "passkeyAccount", "depositBox"].map((k) => [k, { wasmHash }])) } as unknown as Deployment;
+    const d = { network: "testnet", contracts: Object.fromEntries(["fxGuard", "accountFactory", "escrow", "passkeyAccount", "depositBox", "income"].map((k) => [k, { wasmHash }])) } as unknown as Deployment;
     const server = { getContractWasmByContractId: async () => code, getContractWasmByHash: async () => code };
     const out: string[] = [];
     expect(await cmdVerifyDeployment(server, d, {}, (l) => out.push(l))).toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "wasm-"));
     try {
-      for (const n of ["fx_guard", "account_factory", "escrow", "passkey_account", "deposit_box"]) writeFileSync(join(dir, `paidmark_${n}.wasm`), n === "escrow" ? "other" : "wasm");
+      for (const n of ["fx_guard", "account_factory", "escrow", "passkey_account", "deposit_box", "income"]) writeFileSync(join(dir, `paidmark_${n}.wasm`), n === "escrow" ? "other" : "wasm");
       expect(await cmdVerifyDeployment(server, d, { "wasm-dir": dir }, (l) => out.push(l))).toBe(false);
       expect(out.filter((l) => l.startsWith("MISMATCH"))).toHaveLength(1);
     } finally {

@@ -36,7 +36,7 @@ function walk(dir, out = []) {
     const full = join(dir, name);
     const st = statSync(full);
     if (st.isDirectory()) {
-      if (SKIP_DIRS.has(name)) continue;
+      if (SKIP_DIRS.has(name) || full === join(ROOT, "circuits", "build")) continue;
       walk(full, out);
     } else if (!SKIP_FILES.has(name) && !BINARY.has(extname(name).toLowerCase())) {
       out.push({ file: full });

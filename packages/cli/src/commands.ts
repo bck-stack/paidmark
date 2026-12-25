@@ -193,10 +193,10 @@ export async function cmdInvoice(chain: Chain, d: Deployment, invoiceId: string 
   print(`deposit  ${deriveInvoiceAddress(d.contracts.escrow.contractId, invoiceId)}`);
   print(`amount   ${fromE7(inv.invoice_amount_e7, 2)} ${symbolToCurrency(inv.invoice_currency) ?? inv.invoice_currency}  settle in ${inv.pay_symbol}  slippage ${inv.max_slippage_bps} bps`);
   print(`funded   ${fromE7(inv.funded_amount, 7)} ${inv.pay_symbol}  released ${fromE7(inv.released_amount, 7)}  via ${inv.funding_method}`);
-  inv.milestones.forEach((m, i) => print(`  milestone ${i}: ${m.label} ${m.bps / 100}%  ${inv.released[i] ? "released" : "pending"}`));
+  inv.milestones.forEach((m, i) => print(`  milestone ${i + 1}: ${m.label} ${m.bps / 100}%  ${inv.released[i] ? "released" : "pending"}`));
   inv.splits.forEach((s) => print(`  split: ${s.recipient} ${s.bps / 100}%`));
   for (const r of receipts) {
-    print(`  receipt m${r.milestone_index}: ${fromE7(r.payout_amount, 7)} ${inv.pay_symbol} at ledger ${r.released_ledger}`);
+    print(`  receipt for milestone ${Number(r.milestone_index) + 1}: ${fromE7(r.payout_amount, 7)} ${inv.pay_symbol} at ledger ${r.released_ledger}`);
   }
   return inv;
 }

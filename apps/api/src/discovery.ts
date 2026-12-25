@@ -158,6 +158,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
       "paidmark-fx-guard": c.fxGuard,
       "paidmark-account-factory": c.accountFactory,
       "paidmark-escrow": c.escrow,
+      ...(c.income ? { "paidmark-income": c.income } : {}),
       "paidmark-passkey-account": { wasmHash: c.passkeyAccountWasmHash, note: "deployed per user by paidmark-account-factory" },
       reflectorOracle: c.reflectorOracle,
       nativeXlmSac: c.nativeXlmSac,

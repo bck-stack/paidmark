@@ -130,7 +130,7 @@ Passkey accounts are contracts, so they hold Circle Testnet USDC through the USD
 
 **An empty page is not the end.** `getEvents` looks at 10,000 ledgers per request, about 14 hours, and answers with an empty page when nothing matched there. The search for plain transfers stopped at the first short page, so a transfer that arrived a day after the invoice was made was never found. The reader now follows the cursor until it reaches the newest ledger; the whole 7-day window takes about 2 seconds.
 
-**The same source, two hashes.** Built on Windows, two of the five contracts differ from the Linux build of the same commit with the same compiler. A hash that only one computer can reproduce proves little, so the deployed files come from the CI build, the compiler version is pinned, and CI compares its own build with the code on the ledger.
+**The same source, two hashes.** Built on Windows, two of the then five contracts differ from the Linux build of the same commit with the same compiler. A hash that only one computer can reproduce proves little, so the deployed files come from the CI build, the compiler version is pinned, and CI compares its own build with the code on the ledger.
 
 ## 14. Protecting the client from the protection
 

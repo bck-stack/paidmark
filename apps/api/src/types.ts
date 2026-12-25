@@ -80,6 +80,7 @@ export interface HealthInfo {
     fxGuard: string;
     accountFactory: string;
     escrow: string;
+    income?: string;
     passkeyAccountWasmHash: string;
     reflectorOracle: string;
     reflectorFiatOracle?: string;

@@ -10,6 +10,7 @@ const codeList = (c: Contracts): { name: string; wasmHash: string; contractId?: 
   { name: "paidmark-escrow", ...c.escrow },
   { name: "paidmark-fx-guard", ...c.fxGuard },
   { name: "paidmark-account-factory", ...c.accountFactory },
+  ...(c.income ? [{ name: "paidmark-income", ...c.income }] : []),
   { name: "paidmark-passkey-account", wasmHash: c.passkeyAccount.wasmHash },
   ...(c.depositBox ? [{ name: "paidmark-deposit-box", wasmHash: c.depositBox.wasmHash }] : []),
 ];

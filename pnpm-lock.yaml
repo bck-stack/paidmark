@@ -59,6 +59,9 @@ importers:
       react-dom:
         specifier: ^19.0.0
         version: 19.3.1(react@19.3.1)
+      snarkjs:
+        specifier: 0.8.1
+        version: 0.8.1
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.0.0

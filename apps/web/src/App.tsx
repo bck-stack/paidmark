@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { parseInvoiceParam } from "@paidmark/sdk/browser";
 import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { CheckView } from "./CheckView";
+import { ProofView } from "./ProofView";
 import { ReceiptView } from "./ReceiptView";
 import { RecoverView } from "./RecoverView";
 import { StatsView } from "./StatsView";
@@ -21,6 +22,9 @@ import { loadWallet, type WalletRecord } from "./wallet";
 
 /** A survey of 600 self-employed people by the bank Knab. */
 const LATE_PAYMENT_SOURCE = "https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments";
+
+/** The proof code is large and only this page needs it. */
+const IncomeView = lazy(() => import("./IncomeView").then((m) => ({ default: m.IncomeView })));
 
 const TABS = ["passkey", "invoice", "escrow", "proofs"] as const;
 
@@ -81,12 +85,20 @@ export function App() {
     if (tabLinked) document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView();
   }, [tabLinked]);
 
-  // Standalone views: `/?view=work`, `/?view=stats`, `/?view=check`, `/?view=recover`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
+  // Standalone views: `/?view=work`, `/?view=stats`, `/?view=check`, `/?view=recover`, `/?view=income`, `/?view=proof&id=<n>`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
   const search = window.location.search;
   const view = new URLSearchParams(search).get("view");
   if (view === "stats") return <StatsView />;
   if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
   if (view === "work") return <WorkView onWallet={setWallet} />;
+  if (view === "income") {
+    return (
+      <Suspense>
+        <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />
+      </Suspense>
+    );
+  }
+  if (view === "proof") return <ProofView id={parseInvoiceParam(search, "id")} />;
   if (view === "check") return <CheckView state={state} error={stateError} />;
   const receiptId = parseInvoiceParam(search, "receipt");
   if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
@@ -192,6 +204,9 @@ export function App() {
           <span className="flex flex-wrap items-center gap-3">
             <a href={withMode("/?view=check", mode)} className="font-semibold text-cobalt hover:underline" data-testid="check-link">
               Check it yourself
+            </a>
+            <a href={withMode("/?view=income", mode)} className="font-semibold text-cobalt hover:underline" data-testid="income-link">
+              Prove your income
             </a>
             <a href={withMode("/?view=recover", mode)} className="font-semibold text-cobalt hover:underline" data-testid="recover-link">
               Lost your device?

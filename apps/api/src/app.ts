@@ -369,6 +369,8 @@ export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
  * Stellar's public servers. `blob:` is the paid picture that the page opened.
  */
 export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+/** The income prover runs in a worker of its own. Only that file may compile WebAssembly; the pages may not. */
+const PROVER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'";
 
 export function createApp(service: ApiService, opts: AppOptions = {}): express.Express {
   const app = express();
@@ -997,6 +999,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   );
   app.get("/api/income/openings/:owner", wrap((req) => income().opening(fieldElement.parse(req.params.owner))));
   app.post("/api/income/statements", writes, wrap((req) => income().prove(schemas.incomeProof.parse(req.body))));
+  app.post("/api/income/check", writes, wrap((req) => income().check(schemas.incomeProof.parse(req.body))));
   app.get("/api/income/statements/:id", wrap((req) => income().statement(schemas.statementId.parse(req.params.id))));
 
   // SDF Test Anchor rail: SEP-45 contract-account auth, SEP-24 USDC deposit and withdrawal.
@@ -1299,7 +1302,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     app.use((req, res, next) => {
       if (req.method === "GET" || req.method === "HEAD") {
         res.removeHeader("X-Frame-Options");
-        res.setHeader("Content-Security-Policy", SPA_CSP);
+        res.setHeader("Content-Security-Policy", req.path.startsWith("/assets/prover.worker-") ? PROVER_CSP : SPA_CSP);
       }
       next();
     });

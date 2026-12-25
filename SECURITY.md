@@ -88,6 +88,18 @@ A studio can seal the finished file in the browser and deliver it before the pay
 - Early payment discount and late fee are part of the invoice, capped at 25% each, and checked by the contract against the ledger clock. The checkout shows the amount due now and the next change.
 - An existing invoice (PDF or XML) is read in the browser. Only its amounts, reference, dates and SHA-256 leave the device; names, addresses and the file do not. Paidmark does not check whether such a document meets the tax rules of any country.
 
+## Income proofs
+
+`paidmark-income` holds no money and has no admin. A wrong statement is the damage it could do.
+
+- **What a statement says.** An account that was counted here received at least that many dollars from paid Paidmark invoices since that day. The contract adds them up from the escrow's receipts, each one once.
+- **What it does not say.** Who the person is, unless the words of the purpose name them. Whether a client is a friend: an invoice paid from the same account is refused, but a second account of the same person is not recognisable.
+- **The setup has one contributor.** The Groth16 keys start from a public powers-of-tau file, whose checksum is in `circuits/setup.json`, and one contribution of mine, closed with the hash of a Testnet ledger. If the random number of that contribution had been kept, false proofs would be possible. It was not written anywhere, but nobody can check that. Real money needs a setup with several independent people.
+- **What stays public.** `add` shows that an account counted certain invoices. The proof made afterwards does not name the account, so its reader learns one of all accounts that have counted. While few have, that hides little. The amount, the date and the hash of the purpose are public; short words could be guessed from their hash.
+- **What the server learns.** The secret and the proof's private inputs stay in the browser. The API hands out the opening of an owner and relays the proof, so its operator could connect the two by their timing. Anyone can call the contract directly instead.
+- **The secret.** It is kept in the browser, and its owner can save it as a file. Whoever has the file can prove that income as their own. The secret of the sample income is in the source, so anyone can make statements from it.
+- **WebAssembly.** The prover needs it. Only the file of its worker may compile WebAssembly (`'wasm-unsafe-eval'`), the pages themselves may not.
+
 ## The locked work on the first screen
 
 `/?view=work` shows an invoice that was paid and delivered in advance with test money, so that a visitor can start at the approval. The paying account's first key is derived from the server's secret. The visitor's first touch replaces it by the visitor's own passkey through `rotate_passkey`, signed by that first key; from then on the server cannot approve. Each visitor gets another invoice, held for 15 minutes. An invoice older than 4 days is not handed out.

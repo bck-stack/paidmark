@@ -44,6 +44,14 @@
       "wasmBytes": 1301,
       "uploadTx": null,
       "note": "Deployed per invoice and payer by paidmark-escrow"
+    },
+    "income": {
+      "contractId": "CC7XH37HROQBIVJS7QW4SKQZVLR7QP4EMDDEEBVNXLPNOYUCR4T76B4V",
+      "wasmHash": "7b9d8cb77c792ddfd0089861910c2d57e28b5e23b7f13206592652e28a233e0e",
+      "wasmBytes": 58653,
+      "uploadTx": "45cfa7ca27c8e939a31961f7e359b108a45fb09a76fc2f9502c5f5f9b820110c",
+      "deployTx": "c66d0dec2661bf4ab74eeb0090aae8c592c32163673bd5b8eb305833878e0a7a",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CC7XH37HROQBIVJS7QW4SKQZVLR7QP4EMDDEEBVNXLPNOYUCR4T76B4V"
     }
   },
   "references": {
@@ -1242,6 +1250,54 @@
           "txHash": "b41861a22a91104402bea79ea9941eaba4a4557a446f030c6acb3179a6f15eea"
         }
       ]
+    },
+    {
+      "step": 34,
+      "title": "paidmark-income.prove, statement 1: an account paid by two invoices shows an income of at least $5.00 with a zero-knowledge proof; the account, the invoices and the exact sum are in no part of the transaction",
+      "txHash": "cf6115886181c24aac83499b496f745062f1b6c6c24ff0300669b82833fcedd7",
+      "ledger": 6428127,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/cf6115886181c24aac83499b496f745062f1b6c6c24ff0300669b82833fcedd7",
+      "cpuInstructions": 32747439,
+      "feeChargedStroops": 270561,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "passkeyAuthEntries": 0,
+      "contract": "paidmark-income",
+      "statementId": 1,
+      "purpose": "Flat 12, application of a sample tenant",
+      "provingMs": 1136,
+      "refusals": [
+        {
+          "label": "one dollar more",
+          "code": "InvalidProof"
+        },
+        {
+          "label": "a day earlier",
+          "code": "InvalidProof"
+        },
+        {
+          "label": "another purpose",
+          "code": "InvalidProof"
+        },
+        {
+          "label": "a new proof for more than the sum",
+          "code": "the circuit has no solution"
+        }
+      ],
+      "relatedTxs": [
+        {
+          "label": "release_milestone #1045",
+          "txHash": "60a4af72127eb33c670109453a3afeb73fcf2cf3e7d2017fd2ea36924a560bc4"
+        },
+        {
+          "label": "release_milestone #1046",
+          "txHash": "d1b3a0f66a9ed03a466fb14b2ee53bc6729bf52523dac33372db45e1527db8e7"
+        },
+        {
+          "label": "add, signed by the freelancer's passkey",
+          "txHash": "be844df761bca0e5f63470dee97044652f7797900b0cb44010504759c175842b"
+        }
+      ]
     }
   ],
   "setupTransactions": [
@@ -2125,6 +2181,47 @@
         "liveUntilLedger": 7125050,
         "estimatedExpiry": "2027-02-03T10:01:52.565Z",
         "txHash": "c1c5149f032430e600693927471a51b13c9b29086ed72c864f8a5fadc170dc8b"
+      }
+    ]
+  },
+  "earlierRuns": {
+    "note": "Made before the current contracts were deployed; the documents link to them",
+    "transactions": [
+      {
+        "title": "anchor deposit on the hosted app, 2.7 USDC",
+        "txHash": "1b3ef7ed3f6134b6e89faf2a3a1d11d8e9ad0e51f1600ba750aff80cd987e359",
+        "ledger": 6405077,
+        "createdAt": "2026-12-23T18:04:03Z"
+      },
+      {
+        "title": "anchor withdrawal on the hosted app, 1 USDC",
+        "txHash": "72265157709e2920b39bf405af4dcdf3d19a91f70c6352da75564410352c8820",
+        "ledger": 6405080,
+        "createdAt": "2026-12-23T18:04:18Z"
+      },
+      {
+        "title": "CCTP mint_and_forward on the hosted app",
+        "txHash": "7209ca4f3e35f94c7014944f5d67ad32c61ec854ccaef93ee9c8175cfa351255",
+        "ledger": 6405079,
+        "createdAt": "2026-12-23T18:04:13Z"
+      },
+      {
+        "title": "invoice paid with that USDC",
+        "txHash": "dffbe5bc9df18e5106e23de5e30e1ae10e747ca181ae6f5a31b3baeee28fe83e",
+        "ledger": 6405081,
+        "createdAt": "2026-12-23T18:04:23Z"
+      },
+      {
+        "title": "milestone of that invoice released",
+        "txHash": "409a76f13ab92f4e0bb9e23f8d4b0940ec0982e856bfa13b5cb562017ab2658b",
+        "ledger": 6405083,
+        "createdAt": "2026-12-23T18:04:33Z"
+      },
+      {
+        "title": "first transaction of the deployer account",
+        "txHash": "7dd0fd63c153a886f5481ba3d6246b73e9a071c8b3be0f78081cb0654dab9460",
+        "ledger": 6383810,
+        "createdAt": "2026-12-22T12:31:47Z"
       }
     ]
   }

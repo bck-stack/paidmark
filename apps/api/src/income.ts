@@ -3,8 +3,8 @@
  * sends its transactions, so that the account behind a proof does not show up
  * as the sender. The secret never comes here; the proof is made in the browser.
  */
-import { DEMO_INCOME_SECRET, INCOME_PAYMENTS, PaidmarkContractError, errorMessage, incomeOwner, scv, type InvokeResult, type PaidmarkStellar, type xdr } from "@paidmark/sdk";
-import { HttpError, type BookEntry, type PrepareInfo } from "./types.js";
+import { DEMO_INCOME_SECRET, INCOME_PAYMENTS, PAIDMARK_ERRORS, PaidmarkContractError, incomeOwner, scv, type PaidmarkStellar, type xdr } from "@paidmark/sdk";
+import { HttpError, type BookEntry, type PrepareInfo, type TxInfo } from "./types.js";
 
 /** `MAX_INVOICES` of the contract. */
 const PER_TRANSACTION = 10;
@@ -53,7 +53,7 @@ interface Deps {
   chain: PaidmarkStellar;
   contractId: string;
   books: () => Promise<BookEntry[]>;
-  relay: (method: string, args: xdr.ScVal[], asStudio?: boolean) => Promise<InvokeResult>;
+  relay: (method: string, args: xdr.ScVal[], asStudio?: boolean) => Promise<{ returnValue: unknown; tx: TxInfo }>;
   prepare: (account: string, args: xdr.ScVal[]) => Promise<PrepareInfo>;
   /** Contractor of the demo studio, whose secret is public. */
   studio: string;
@@ -61,7 +61,7 @@ interface Deps {
 
 const bytes = (hex: string): xdr.ScVal => scv.bytes(new Uint8Array(Buffer.from(hex, "hex")));
 
-const refusal = (e: unknown): string => (e instanceof PaidmarkContractError ? (e.errorName ?? e.message) : errorMessage(e));
+const proofArgs = (p: IncomeProofInput): xdr.ScVal[] => [scv.u64(p.minUsdE7), scv.u64(p.since), bytes(p.purposeHex), scv.u256(p.root), scv.struct({ a: bytes(p.proof.a), b: bytes(p.proof.b), c: bytes(p.proof.c) })];
 
 /** The part of an invoice's receipts from number `from` on that went to `account`, as the contract counts it. */
 export function earned(entry: Pick<BookEntry, "receipts">, account: string, from: number): { usdE7: bigint; paidAt: number } {
@@ -86,8 +86,7 @@ export class IncomeDesk {
     try {
       return (await this.d.chain.read<T>(this.d.contractId, method, args)).value;
     } catch (e) {
-      const name = refusal(e);
-      if (name === "StatementNotFound") throw new HttpError(404, "Nothing is on the ledger under this number.", name);
+      if (e instanceof PaidmarkContractError && e.errorName === "StatementNotFound") throw new HttpError(404, "Nothing is on the ledger under this number.", e.errorName);
       throw e;
     }
   }
@@ -133,17 +132,23 @@ export class IncomeDesk {
     return this.demo;
   }
 
-  async prove(p: IncomeProofInput): Promise<IncomeStatementJson & { txHash: string }> {
-    const args = [scv.u64(p.minUsdE7), scv.u64(p.since), bytes(p.purposeHex), scv.u256(p.root), scv.struct({ a: bytes(p.proof.a), b: bytes(p.proof.b), c: bytes(p.proof.c) })];
-    // A wrong proof must not cost a transaction. Bytes that are no curve points stop the call without an error number.
+  /** Asks the contract without writing anything. */
+  async check(p: IncomeProofInput): Promise<{ accepted: boolean; reason: string | null; code: string | null }> {
     try {
-      await this.d.chain.read(this.d.contractId, "check", args);
+      await this.d.chain.read(this.d.contractId, "check", proofArgs(p));
+      return { accepted: true, reason: null, code: null };
     } catch (e) {
-      const name = refusal(e);
-      throw new HttpError(422, `The contract refused the proof: ${name}`, name);
+      if (!(e instanceof PaidmarkContractError)) throw e;
+      return { accepted: false, reason: (e.code !== null && PAIDMARK_ERRORS[e.code]?.message) || e.message, code: e.errorName };
     }
-    const r = await this.d.relay("prove", args);
-    return { ...(await this.statement(Number(r.returnValue))), txHash: r.hash };
+  }
+
+  async prove(p: IncomeProofInput): Promise<IncomeStatementJson & { txHash: string; tx: TxInfo }> {
+    // A wrong proof must not cost a transaction.
+    const { accepted, reason, code } = await this.check(p);
+    if (!accepted) throw new HttpError(422, `The contract refused the proof. ${reason}`, code ?? "InvalidProof");
+    const { returnValue, tx } = await this.d.relay("prove", proofArgs(p));
+    return { ...(await this.statement(Number(returnValue))), txHash: tx.txHash, tx };
   }
 
   async statement(id: number): Promise<IncomeStatementJson> {

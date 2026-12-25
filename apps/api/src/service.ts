@@ -828,6 +828,7 @@ export class LiveService implements ApiService {
         fxGuard: this.d.contracts.fxGuard.contractId,
         accountFactory: this.d.contracts.accountFactory.contractId,
         escrow: this.escrowId(),
+        ...(this.d.contracts.income ? { income: this.d.contracts.income.contractId } : {}),
         passkeyAccountWasmHash: this.d.contracts.passkeyAccount.wasmHash,
         reflectorOracle: this.d.references.reflectorOracle,
         reflectorFiatOracle: this.d.references.reflectorFiatOracle,
@@ -2592,7 +2593,10 @@ export class LiveService implements ApiService {
       chain: this.chain,
       contractId,
       books: () => this.books(),
-      relay: (method, args, asStudio) => this.relay(contractId, method, args, asStudio ? { [contractor.publicKey()]: contractor } : {}),
+      relay: async (method, args, asStudio) => {
+        const r = await this.relay(contractId, method, args, asStudio ? { [contractor.publicKey()]: contractor } : {});
+        return { returnValue: r.returnValue, tx: txInfo(r) };
+      },
       prepare: (account, args) => this.prepare("income", 0, account, "add", args, undefined, "count_income", contractId),
       studio: contractor.publicKey(),
     });

@@ -15,6 +15,7 @@ import type {
   Sep24Transaction,
   WebAuthnSigDataJson,
 } from "@paidmark/sdk/browser";
+import type { IncomeOpening } from "@paidmark/sdk/income";
 import { PAY_SYMBOLS, errorMessage, payProblem } from "@paidmark/sdk/browser";
 import { linkSecret } from "./clientLink";
 
@@ -427,6 +428,30 @@ export class ApiError extends Error {
   }
 }
 
+/** What an account can count towards its income proof. */
+export interface IncomeAccount {
+  account: string;
+  owner: string | null;
+  countable: { invoiceId: number; reference: string; usdE7: string; paidAt: number }[];
+}
+
+export interface IncomeStatement {
+  id: number;
+  minUsdE7: string;
+  since: number;
+  purposeHex: string;
+  provedAt: number;
+  contractId: string;
+}
+
+export interface IncomeProof {
+  minUsdE7: string;
+  since: number;
+  purposeHex: string;
+  root: string;
+  proof: { a: string; b: string; c: string };
+}
+
 /** A paid and delivered invoice, lent to this browser. The ticket proves it to the server. */
 export interface ReadyInvoice {
   invoiceId: number;
@@ -642,6 +667,16 @@ export const api = {
   submitRequote: (id: number, body: { prepareId: string } & WebAuthnSigDataJson) => call<RequoteResult>("POST", `/api/invoices/${id}/submit-requote`, body),
   receipt: (id: number | string) => call<ReceiptInfo>("GET", `/api/invoices/${id}/receipt`),
   stats: () => call<StatsInfo>("GET", "/api/stats"),
+  incomeAccount: (account: string) => call<IncomeAccount>("GET", `/api/income/accounts/${account}`),
+  incomeCount: (account: string, owner: string, invoices: number[]) => call<PrepareInfo>("POST", `/api/income/accounts/${account}/prepare`, { owner, invoices }),
+  incomeSubmit: (signed: SignedRequest) => call<{ txHash: string }>("POST", "/api/income/submit", signed),
+  incomeOpening: async (owner: string): Promise<IncomeOpening> => {
+    const o = await call<{ root: string; index: number; siblings: string[]; start: string; payments: { usdE7: string; paidAt: string }[] }>("GET", `/api/income/openings/${owner}`);
+    return { root: BigInt(o.root), index: o.index, siblings: o.siblings.map(BigInt), start: BigInt(o.start), payments: o.payments.map((p) => ({ usdE7: BigInt(p.usdE7), paidAt: BigInt(p.paidAt) })) };
+  },
+  incomeProve: (p: IncomeProof) => call<IncomeStatement & { txHash: string }>("POST", "/api/income/statements", p),
+  incomeCheck: (p: IncomeProof) => call<{ accepted: boolean; reason: string | null }>("POST", "/api/income/check", p),
+  incomeStatement: (id: number) => call<IncomeStatement>("GET", `/api/income/statements/${id}`),
   statsCheck: () => call<HeartbeatRun>("POST", "/api/stats/check"),
   depositBox: (id: number, payer: string) => call<DepositBoxInfo>("GET", `/api/invoices/${id}/deposit-box?payer=${payer}`),
   fundFromBox: (id: number, input: FundFromBoxInput) => call<LockedDeposit>("POST", `/api/invoices/${id}/fund-from-box`, input),

@@ -32,6 +32,7 @@ function contracts(dep) {
       fixed("paidmark-escrow", c.escrow),
       fixed("paidmark-account-factory", c.accountFactory),
       fixed("paidmark-fx-guard", c.fxGuard),
+      fixed("paidmark-income", c.income),
       many("paidmark-passkey-account", "one per user, deployed by the factory", c.passkeyAccount),
       many("paidmark-deposit-box", "one per invoice and payer, deployed by the escrow", c.depositBox),
     ],
@@ -60,6 +61,7 @@ const STEPS = [
   [20, "Return a transfer that came too late", "nobody, anyone may send it"],
   [21, "Decide a dispute", "the arbiter"],
   [33, "Open the second sealed offer and pay the middle", "nobody, both seals were signed before"],
+  [34, "Check an income proof and write it down", "nobody, the proof is enough"],
   [14, "Replace a lost passkey", "the guardian"],
 ];
 const xlm = (stroops) => (Number(stroops) / 1e7).toFixed(5);

@@ -10,6 +10,7 @@
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./browser": { "types": "./dist/browser.d.ts", "import": "./dist/browser.js" },
+    "./income": { "types": "./dist/income.d.ts", "import": "./dist/income.js" },
     "./rescue": { "types": "./dist/rescue.d.ts", "import": "./dist/rescue.js" }
   },
   "files": ["dist"],

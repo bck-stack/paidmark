@@ -313,13 +313,19 @@ fn only_the_paid_account_counts_and_only_for_one_secret() {
 }
 
 #[test]
-fn an_invoice_paid_by_the_earner_is_refused() {
+fn an_invoice_paid_by_the_earner_and_a_list_of_eleven_are_refused() {
     let t = T::new();
     t.books.pay(&1, &t.first, &t.first, &E7, &0);
     assert_eq!(
         t.income
             .try_add(&t.first, &t.word(&f::FIRST_OWNER), &t.ids(&[1])),
         Err(Ok(IncomeError::OwnPayment))
+    );
+    let eleven = t.ids(&[1; 11]);
+    assert_eq!(
+        t.income
+            .try_add(&t.first, &t.word(&f::FIRST_OWNER), &eleven),
+        Err(Ok(IncomeError::TooManyInvoices))
     );
     assert_eq!(t.income.earners(), 0);
 }

@@ -18,9 +18,11 @@
                                                                                    Reflector SEP-40 (EUR/USD fiat feed; XLM, USDC)
                                                                                    Chainlink proxy (EUR cross-check)
                                                                                    RedStone adapter (XLM, USDC cross-check)
+ snarkjs in a worker     --proof------>  relay prove, so the account is not      paidmark-income
+ makes an income proof                   the sender                                reads the escrow, Poseidon tree, BN254 pairing
 ```
 
-- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 37, mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 42, `paidmark-income` uses 61 to 69; mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
@@ -164,6 +166,25 @@ upload to the API (checked once)
 - A picture is cut into up to 64 squares. The client may open 5 before paying. A square that differs from the slip shows before any money moves.
 - A split or an arbiter's decision carries no key. The API gives it to the client once the ledger shows the milestone as paid.
 - Every delivery has a key of its own, because the key is public once the milestone is paid.
+
+## Income proofs
+
+```text
+head(0) = 0          head(n) = Poseidon(head(n-1), usd, paid_at)      one chain per earner, written by the contract
+leaf   = Poseidon(owner, head)                                        owner = Poseidon(secret)
+root   = Merkle root over 2^16 leaves                                 in contract storage, old roots stay valid for about a day
+
+public:   root, min_usd, since, SHA-256(purpose) mod r
+private:  secret, the path in the tree, the start of the chain and its last 32 payments
+shown:    the leaf is in the tree, the payments end in its head, those since `since` add up to min_usd or more
+```
+
+- **One chain per earner instead of one leaf per invoice.** The contract appends every receipt once (`Counted(invoice, account)`), so the circuit needs no check for doubles, and 32 payments fit into 15,006 constraints. Older payments stay behind the start of the chain.
+- **The contract reads the amounts itself.** `add` calls `get_invoice` and `get_receipts` of the escrow that was fixed at deployment. It takes no amount from the caller. It needs the signature of the account and refuses an invoice that this account paid.
+- **An account has one owner for good.** Otherwise the same payments could be shown under two secrets.
+- **The purpose is part of the proof.** `prove` takes the SHA-256 of the words, and the circuit binds it. The words themselves travel behind the `#` of the link.
+- **No admin and no money.** The contract cannot be changed, and nothing is paid into it. A new circuit needs a new contract.
+- **Byte order.** snarkjs writes the real part of a G2 coordinate first, the ledger reads the imaginary part first; `encodeProof` in `packages/sdk/src/income.ts` swaps them.
 
 ## Contractor review window and disputes
 

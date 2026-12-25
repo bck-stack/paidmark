@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
 import {
   BOOKKEEPING_COLUMNS,
+  DEMO_INCOME_SECRET,
   RECOVERY_FILE,
   StrKey,
   TAX_SUMMARY_COLUMNS,
@@ -37,6 +38,7 @@ import {
   PaidmarkStellar,
   auditRecoveryHtml,
   hexToBytes,
+  incomeOwner,
   scv,
   bookkeepingCsv,
   buildSep0007PayUri,
@@ -534,5 +536,25 @@ describe("verified receipts, live stats and heartbeat", () => {
     const diff = BigInt(s.xlmPreviewStroops) - BigInt(quote.body.pay_amount_stroops);
     // Same prices give the same stroops; a Reflector tick between the two reads moves it slightly.
     assert.ok((diff < 0n ? -diff : diff) * 100n <= BigInt(quote.body.pay_amount_stroops), `preview ${s.xlmPreviewStroops} vs quote ${quote.body.pay_amount_stroops}`);
+  });
+
+  it("the contract refuses the recorded income proof for any other amount", async () => {
+    const statement = await json("/api/income/statements/1");
+    assert.equal(statement.status, 200);
+    assert.equal(statement.body.contractId, deployment.contracts.income.contractId);
+    const page = await fetch(`${base}/?view=proof&id=1`);
+    assert.ok(!page.headers.get("content-security-policy").includes("wasm-unsafe-eval"));
+    const curvePoint = { a: `${"0".repeat(63)}1${"0".repeat(63)}2`, b: "0".repeat(256), c: `${"0".repeat(63)}1${"0".repeat(63)}2` };
+    const { root } = (await json(`/api/income/openings/${incomeOwner(DEMO_INCOME_SECRET)}`)).body;
+    // A proof made of points of the curve, and one of bytes that are no points at all.
+    for (const proof of [curvePoint, { ...curvePoint, a: "11".repeat(64) }]) {
+      const res = await fetch(`${base}/api/income/check`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ minUsdE7: "10000000", since: statement.body.since, purposeHex: statement.body.purposeHex, root, proof }),
+      });
+      const said = await res.json();
+      assert.deepEqual([res.status, said.accepted], [200, false], JSON.stringify(said));
+    }
   });
 });

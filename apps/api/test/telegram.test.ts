@@ -720,6 +720,12 @@ describe("Telegram Mini App framing headers", () => {
     server.close();
   });
 
+  it("lets only the income prover compile WebAssembly, and only in its own worker", async () => {
+    const csp = async (path: string) => (await fetch(base + path)).headers.get("content-security-policy") ?? "";
+    expect(await csp("/assets/prover.worker-Ab12.js")).toBe("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'");
+    for (const page of ["/", "/?view=income", "/assets/index-Ab12.js"]) expect(await csp(page)).not.toContain("unsafe-eval");
+  });
+
   it("lets Telegram Web frame the SPA routes", async () => {
     for (const p of ["/", "/?tg=1", "/?invoice=1003&tg=1", "/?receipt=1001&tg=1", "/?view=stats&tg=1", "/?tg=1&tab=audit", "/index.html"]) {
       const r = await fetch(base + p);

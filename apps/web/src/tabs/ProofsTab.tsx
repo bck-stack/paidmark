@@ -32,6 +32,7 @@ export function ProofsTab({ state }: { state: AppState | null }) {
     { name: "paidmark-fx-guard", c: d.contracts.fxGuard },
     { name: "paidmark-account-factory", c: d.contracts.accountFactory },
     { name: "paidmark-escrow", c: d.contracts.escrow },
+    ...(d.contracts.income ? [{ name: "paidmark-income", c: d.contracts.income }] : []),
   ];
   return (
     <div className="min-w-0 space-y-6">

@@ -131,8 +131,8 @@ export function invoicePayLink(origin: string, invoiceId: number | string, selle
   return `${origin.replace(/\/+$/, "")}/?invoice=${id}${sellerDomain ? `&from=${encodeURIComponent(sellerDomain)}` : ""}`;
 }
 
-/** Parses `?invoice=<id>` (or `?receipt=<id>` with `key`) from a URL search string; null when absent or invalid. */
-export function parseInvoiceParam(search: string, key: "invoice" | "receipt" = "invoice"): number | null {
+/** Parses `?invoice=<id>` (or `?receipt=<id>`, `?id=<id>` with `key`) from a URL search string; null when absent or invalid. */
+export function parseInvoiceParam(search: string, key: "invoice" | "receipt" | "id" = "invoice"): number | null {
   const raw = new URLSearchParams(search).get(key);
   if (raw === null || !/^\d{1,10}$/.test(raw)) return null;
   const n = Number(raw);

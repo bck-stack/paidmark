@@ -98,7 +98,7 @@ const FUNCTION_OF_TITLE = /^(paidmark-[a-z-]+)\.([a-z_]+)/;
 const FUNCTION_OF_LABEL = /^([a-z]+(?:_[a-z]+)+)\b/;
 
 export type RecordedProofs = Pick<Deployment, "proofs"> & {
-  contracts: Record<"fxGuard" | "accountFactory" | "escrow", { contractId: string }>;
+  contracts: Record<"fxGuard" | "accountFactory" | "escrow", { contractId: string }> & { income?: { contractId: string } };
 };
 
 /** Compares every recorded proof with the transaction on the ledger: outcome, ledger, contract, function, invoice, fee bump. */
@@ -107,6 +107,7 @@ export async function checkProofs(read: ReadTransaction, d: RecordedProofs, onCh
     "paidmark-fx-guard": d.contracts.fxGuard.contractId,
     "paidmark-account-factory": d.contracts.accountFactory.contractId,
     "paidmark-escrow": d.contracts.escrow.contractId,
+    ...(d.contracts.income ? { "paidmark-income": d.contracts.income.contractId } : {}),
   };
   const checkOne = async (p: Deployment["proofs"][number]): Promise<ProofCheck> => {
     const problems: string[] = [];

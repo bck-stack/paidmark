@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Extends the TTL of every ledger entry the Paidmark Testnet demo depends on:
- * - Wasm code of all 5 contracts (fx-guard, passkey-account, account-factory,
+ * - Wasm code of all 6 contracts (income, fx-guard, passkey-account, account-factory,
  *   escrow, deposit-box),
  * - contract instances of fx-guard, account-factory, escrow and the demo
  *   passkey accounts,
@@ -31,6 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   Address,
+  DEMO_INCOME_SECRET,
   Horizon,
   Keypair,
   Operation,
@@ -38,6 +39,7 @@ import {
   TESTNET,
   TransactionBuilder,
   friendbotFund,
+  incomeOwner,
   rpc,
   scv,
   xdr,
@@ -93,9 +95,11 @@ function wantedEntries() {
     { label: "paidmark-account-factory Wasm code", kind: "code", wasmHash: c.accountFactory.wasmHash, key: codeKey(c.accountFactory.wasmHash) },
     { label: "paidmark-escrow Wasm code", kind: "code", wasmHash: c.escrow.wasmHash, key: codeKey(c.escrow.wasmHash) },
     { label: "paidmark-deposit-box Wasm code", kind: "code", wasmHash: c.depositBox.wasmHash, key: codeKey(c.depositBox.wasmHash) },
+    { label: "paidmark-income Wasm code", kind: "code", wasmHash: c.income.wasmHash, key: codeKey(c.income.wasmHash) },
     { label: "paidmark-fx-guard instance", kind: "instance", key: instanceKey(c.fxGuard.contractId) },
     { label: "paidmark-account-factory instance", kind: "instance", key: instanceKey(c.accountFactory.contractId) },
     { label: "paidmark-escrow instance", kind: "instance", key: instanceKey(c.escrow.contractId) },
+    { label: "paidmark-income instance", kind: "instance", key: instanceKey(c.income.contractId) },
   ];
   const accounts = new Set([
     d.accounts.demoPayerPasskeyAccount,
@@ -123,6 +127,17 @@ function wantedEntries() {
     for (const m of [0, 1]) {
       list.push({ label: `escrow MilestoneFile(${id}, ${m})`, kind: "data", key: dataKey(c.escrow.contractId, scv.vec([scv.symbol("MilestoneFile"), scv.u64(id), scv.u32(m)])) });
     }
+  }
+  // Income proofs: the sample earner, the statements and the filled corner of the tree. Missing entries are skipped below.
+  const income = (label, name, ...args) => list.push({ label: `income ${label}`, kind: "data", key: dataKey(c.income.contractId, scv.vec([scv.symbol(name), ...args])) });
+  const sample = scv.u256(incomeOwner(DEMO_INCOME_SECRET));
+  income("Earner(sample)", "Earner", sample);
+  for (let i = 0; i < 40; i++) {
+    income(`Payment(sample, ${i})`, "Payment", sample, scv.u32(i));
+    income(`Statement(${i + 1})`, "Statement", scv.u64(i + 1));
+  }
+  for (let level = 0; level <= 16; level++) {
+    for (let index = 0; index <= 63 >> level; index++) income(`Node(${level}, ${index})`, "Node", scv.u32(level), scv.u32(index));
   }
   for (const [sym, token] of [
     ["XLM", d.references.nativeXlmSac],
