@@ -15,6 +15,7 @@ function ledger(o: { key?: string | null; bad?: BadPiece | null } = {}) {
   const review = { milestone_index: 0, released: false, awarded_at: "0", opened_at: "0", award_ends_at: "0", file_key: null } as unknown as MilestoneReviewJson;
   const calls: { method: string; args: unknown[] }[] = [];
   const swept: string[] = [];
+  const warned: string[] = [];
   const files: FileDesk = { has: async () => true, keyFor: async () => (o.key === undefined ? KEY : o.key), badPiece: async () => o.bad ?? null };
   const store = new MemoryStore();
   const make = () => {
@@ -30,19 +31,19 @@ function ledger(o: { key?: string | null; bad?: BadPiece | null } = {}) {
         if (method === "prove_bad_piece" || method === "reclaim_unopened") Object.assign(review, { awarded_at: "0", released: true });
         return { hash: `${method} tx`, returnValue: method === "settle_delivery" ? { milestone_index: 0 } : "100" } as unknown as InvokeResult;
       },
-      reviewOf: async () => [review],
+      reviewOf: async () => [{ ...review }],
       note: vi.fn(),
       onSwept: (kind, id, idx, tx) => void swept.push(`${kind} ${id}/${idx} ${tx}`),
       onChange: () => undefined,
       log: () => undefined,
-      warn: () => undefined,
+      warn: (text) => void warned.push(text),
       now: () => clock.secs * 1_000,
     });
     s.files = files;
     return s;
   };
   const award = () => Object.assign(review, { awarded_at: String(clock.secs), award_ends_at: String(clock.secs + 3 * DAYS) });
-  return { clock, review, calls, swept, store, make, award, names: () => calls.map((c) => c.method) };
+  return { clock, review, calls, swept, warned, store, make, award, names: () => calls.map((c) => c.method) };
 }
 
 describe("after the approval of a locked file", () => {
@@ -106,6 +107,23 @@ describe("after the approval of a locked file", () => {
     l.clock.secs += DAYS + 60;
     await s.sweep();
     expect(l.swept).toEqual(["returned 1/0 reclaim_unopened tx"]);
+  });
+
+  it("a sweep that waited behind the visitor's own request does not do the finished step again", async () => {
+    const l = ledger();
+    const s = l.make();
+    await s.load(l.store);
+    l.award();
+    let give = (_: string) => {};
+    s.files!.keyFor = () => new Promise((done) => (give = done));
+    const asked = [s.follow(1, 0), s.settle(1, 0, "5c".repeat(32))];
+    await vi.waitFor(async () => expect(await l.store.list("award:")).toHaveLength(1));
+    const swept = s.sweep();
+    await new Promise((next) => setTimeout(next, 10));
+    give(KEY);
+    await Promise.all([...asked, swept]);
+    expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
+    expect(l.warned).toEqual([]);
   });
 
   it("opens a file once, however many ask at the same time", async () => {

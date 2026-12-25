@@ -167,7 +167,12 @@ export class Settlement {
         }
         const late = this.secs() > Number(r.award_ends_at) + CLOCK_ROOM_SECS;
         if (r.opened_at === "0") {
-          if (await this.inTurn(id, idx, () => this.openIfHere(id, idx, r))) continue;
+          // The visitor's own request may have been ahead in line and finished this step.
+          const done = await this.inTurn(id, idx, async () => {
+            const now = await this.review(id, idx);
+            return !isAwarded(now) || now.opened_at !== "0" || !!(await this.openIfHere(id, idx, now));
+          });
+          if (done) continue;
           if (!late) continue;
           const back = await this.inTurn(id, idx, () => this.d.call("reclaim_unopened", pair(id, idx)));
           this.d.log(`invoice #${id}: no key came for milestone ${idx + 1}, the money went back (${back.hash})`);
