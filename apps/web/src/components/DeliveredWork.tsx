@@ -9,7 +9,8 @@ import { pct } from "../format";
 import { awarded, splitAward, startOpening, useOpening, type Opening } from "../opening";
 import { downloadBytes } from "../receipts";
 import { fileSize } from "./DeliverPanel";
-import { SamplePicker } from "./SamplePicker";
+import { NONE_YET, SamplePicker } from "./SamplePicker";
+import { isTelegramMiniApp, openInBrowser } from "../telegramWebApp";
 import { Button, ErrorNote, TxLink } from "./ui";
 
 type OpenView = ParcelView & { locked: false };
@@ -128,7 +129,17 @@ function OpenedFile({ id, view, label, review, symbol, onMoney }: { id: number; 
           >
             Save my file
           </Button>
-          {saved && <p className="mt-1.5 text-[12px] text-forest" data-testid={`parcel-saved-${slip.milestone}`}>Saved.</p>}
+          {isTelegramMiniApp() ? (
+            <>
+              {/* Telegram documents downloads from an address only, not of a file a page has opened itself. */}
+              <Button variant="secondary" className="ml-2" onClick={() => openInBrowser(new URLSearchParams(window.location.search).has("invoice") ? undefined : `/?invoice=${id}`)} testId={`parcel-browser-${slip.milestone}`}>
+                Save it in my browser
+              </Button>
+              {saved && <p className="mt-1.5 text-[12px] text-ink-soft" data-testid={`parcel-saved-${slip.milestone}`}>No file on this device? Telegram did not pass it on. Your browser will.</p>}
+            </>
+          ) : (
+            saved && <p className="mt-1.5 text-[12px] text-forest" data-testid={`parcel-saved-${slip.milestone}`}>Saved.</p>
+          )}
         </div>
       )}
       <ErrorNote error={o?.error ?? null} />
@@ -150,7 +161,7 @@ export function DeliveredWork({
   review,
   justPaid = false,
   arbiter = false,
-  firstSample = null,
+  firstSample = NONE_YET,
   waiting = null,
   onMoney,
 }: {
@@ -164,7 +175,7 @@ export function DeliveredWork({
   justPaid?: boolean;
   arbiter?: boolean;
   /** The sample the visitor pointed at before the delivery was here. */
-  firstSample?: number | null;
+  firstSample?: number[];
   /** What stands here until the delivery has been read. */
   waiting?: ReactNode;
   /** This device has confirmed the file or proved it broken, and the ledger moved the money. */

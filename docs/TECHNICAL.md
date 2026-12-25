@@ -129,9 +129,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # sdk 272, cli 18, api 388, web 201, income circuit 11 (890 tests; web runs in jsdom, no browser)
+pnpm test                          # sdk 272, cli 18, api 388, web 202, income circuit 11 (891 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 28 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (231); 1,121 tests in total
+cargo test --workspace             # Rust unit and integration tests (231); 1,122 tests in total
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json
@@ -331,7 +331,7 @@ Upstream errors from RPC or Horizon are returned as readable text with code `Ups
 
 - **Live stats and heartbeat.** `/?view=stats` shows cumulative on-chain totals, the 0-stroops-stranded invariant per asset, unallocated balances, the TTL horizon and live Reflector prices, each with a SHA-256 fingerprint the browser recomputes. `pnpm heartbeat` appends 15 read-only live runs (0 XLM) to `deployments/live-runs.json`.
 - **Webhook events.** `invoice.created`, `invoice.requoted`, `invoice.funded`, `milestone.delivered`, `milestone.disputed`, `milestone.split_offered`, `milestone.offer_sealed`, `milestone.offers_opened`, `milestone.split`, `milestone.dispute_resolved`, `milestone.awarded`, `milestone.opened`, `milestone.bad_file`, `milestone.never_opened`, `milestone.released`, `invoice.completed`, `invoice.refunded`, `invoice.overpayment_returned` and `invoice.reconciled`; delivery is described under [webhooks](#webhooks). `GET /api/webhooks/events`, `POST /api/webhooks/verify` and `POST /api/webhooks/test`.
-- **Telegram bot and Mini App.** The optional bot (`@paidmark_bot`, `POST /api/telegram/webhook`) answers `/start`, `/help`, `/quote`, `/invoice`, `/stats` and `/proofs` with HTML cards (every dynamic string escaped). `/watch <id>` sends a message when work arrives or money moves on that invoice, until `/stop`. The bot signs nothing and spends 0 XLM. Anything that moves funds opens the Mini App through a self-hosted bridge (`apps/web/src/telegramWebApp.ts`, no external script). Settings live in `.env` (`PAIDMARK_TELEGRAM_BOT_TOKEN`, `PAIDMARK_TELEGRAM_WEBHOOK_SECRET`, `PAIDMARK_PUBLIC_ORIGIN`); the webhook has to allow `message` and `callback_query`, or the buttons of the cards do nothing.
+- **Telegram bot and Mini App.** The optional bot (`@paidmark_bot`, `POST /api/telegram/webhook`) answers `/start`, `/help`, `/quote`, `/invoice`, `/stats` and `/proofs` with HTML cards (every dynamic string escaped). `/watch <id>` sends a message when work arrives or money moves on that invoice, until `/stop`. The bot signs nothing and spends 0 XLM. Anything that moves funds opens the Mini App through a self-hosted bridge (`apps/web/src/telegramWebApp.ts`, no external script). Telegram does not promise to save a file a page has opened itself, so inside Telegram the opened work also has a button that saves it from the visitor's own browser. Settings live in `.env` (`PAIDMARK_TELEGRAM_BOT_TOKEN`, `PAIDMARK_TELEGRAM_WEBHOOK_SECRET`, `PAIDMARK_PUBLIC_ORIGIN`); the webhook has to allow `message` and `callback_query`, or the buttons of the cards do nothing.
 - **Agent discovery.** `/llms.txt` and `/.well-known/paidmark.json` list contracts, routes, seller identity flows, showcase invoices, webhook spec and every proof transaction, built from the live origin.
 
 ## Repository layout

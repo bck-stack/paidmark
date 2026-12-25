@@ -18,16 +18,20 @@ export type SampleState = "open" | "waiting" | "busy" | "free" | "shut";
 
 export const sampleName = (s: Pick<ParcelSamples, "grid" | "labels">, n: number): string => (s.grid ? `square ${n + 1}` : s.labels[n] || `part ${n + 1}`);
 
+export const NONE_YET: number[] = [];
+
 /**
  * The locked work in parts. The client opens a few of its own choice. Each one
  * arrives sealed, is opened on this device and has to be what the studio put
  * on the ledger before it could know the choice.
  */
-export function SamplePicker({ id, slip, samples, label, preview, start, first = null, onWrong }: { id: number; slip: ParcelSlip; samples: ParcelSamples; label: string; preview: string | null; start: OpenSamples; first?: number | null; onWrong: (problem: string) => void }) {
+export function SamplePicker({ id, slip, samples, label, preview, start, first = NONE_YET, onWrong }: { id: number; slip: ParcelSlip; samples: ParcelSamples; label: string; preview: string | null; start: OpenSamples; first?: number[]; onWrong: (problem: string) => void }) {
   const [state, setState] = useState(start);
   const [shown, setShown] = useState<Shown[]>([]);
   const [big, setBig] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  // Tapped while another one was still opening; they follow in the order they were tapped.
+  const [queue, setQueue] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const urls = useRef<string[]>([]);
   const index = slip.milestone;
@@ -83,7 +87,8 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
 
   const tap = async (n: number) => {
     if (shown.some((s) => s.n === n)) return setBig(n);
-    if (state.left === 0 || busy !== null || state.waiting.includes(n)) return;
+    if (state.left === 0 || busy === n || state.waiting.includes(n)) return;
+    if (busy !== null) return setQueue((q) => (q.includes(n) || q.length >= state.left - (state.opened.some((o) => o.n === busy) ? 0 : 1) ? q : [...q, n]));
     setBusy(n);
     setError(null);
     try {
@@ -93,20 +98,26 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(null);
+      setQueue([]);
     }
   };
+  useEffect(() => {
+    if (busy !== null || !queue.length) return;
+    setQueue(queue.slice(1));
+    void tap(queue[0]!);
+  });
 
   const tapped = useRef(false);
   useEffect(() => {
-    if (first === null || tapped.current) return;
+    if (!first.length || tapped.current) return;
     tapped.current = true;
-    if (!start.opened.some((o) => o.n === first)) void tap(first);
+    setQueue(first.filter((n) => !start.opened.some((o) => o.n === n)).slice(0, start.left));
   });
 
   const look = shown.find((s) => s.n === big) ?? null;
   const thing = samples.grid ? "square" : "part";
   const free = Math.min(PARCEL_FREE_SAMPLES, samples.sizes.length);
-  const stateOf = (n: number): SampleState => (shown.some((s) => s.n === n) ? "open" : state.waiting.includes(n) ? "waiting" : busy === n ? "busy" : state.left > 0 ? "free" : "shut");
+  const stateOf = (n: number): SampleState => (shown.some((s) => s.n === n) ? "open" : state.waiting.includes(n) ? "waiting" : busy === n || queue.includes(n) ? "busy" : state.left > 0 ? "free" : "shut");
   return (
     <div data-testid={`samples-${index}`}>
       <p className="mb-2 text-[13px]" data-testid={`samples-left-${index}`}>
@@ -135,7 +146,7 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
                   <button
                     type="button"
                     onClick={() => void tap(n)}
-                    disabled={s === "shut" || (s !== "open" && busy !== null)}
+                    disabled={s === "shut"}
                     aria-label={s === "open" ? `${text}, open` : `Open ${text}`}
                     className={`max-w-full rounded-md border px-2 py-1 text-left text-[12px] break-anywhere ${s === "open" ? (big === n ? "border-cobalt bg-cobalt text-white" : "border-cobalt bg-white text-cobalt") : s === "waiting" || s === "busy" ? "animate-pulse border-line bg-white" : s === "free" ? "border-line bg-white hover:border-ink" : "border-line text-ink-faint"}`}
                     data-testid={`sample-${index}-${n}`}

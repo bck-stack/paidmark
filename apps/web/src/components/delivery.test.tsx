@@ -167,13 +167,33 @@ describe("what the client sees", () => {
     const onMoney = vi.fn();
     show(approved(confirm), { onMoney });
     fireEvent.click(await screen.findByTestId("parcel-save-0"));
-    await screen.findByTestId("parcel-saved-0");
+    expect((await screen.findByTestId("parcel-saved-0")).textContent).toBe("Saved.");
+    expect(screen.queryByTestId("parcel-browser-0")).toBeNull();
     expect(saved.calls).toEqual([{ name: "logo.svg", body: WORK }]);
     await waitFor(() => expect(text("parcel-money-0")).toContain("the studio is paid"));
     expect(await sha256HexOf(Uint8Array.from(Buffer.from(settle.mock.calls[0]![2], "hex")))).toBe(confirm);
     expect(onMoney).toHaveBeenCalledOnce();
     expect(part).toHaveBeenCalledTimes(2);
     expect(key).toHaveBeenCalledTimes(1);
+  });
+
+  it("inside Telegram it does not claim a file was saved, and offers the visitor's own browser", async () => {
+    document.documentElement.dataset.tg = "1";
+    const openLink = vi.fn();
+    window.Telegram = { WebApp: { openLink } };
+    try {
+      answer(view());
+      parts();
+      vi.spyOn(api, "parcelKey").mockResolvedValue({ keyHex: parcel.keyHex, waitsFor: null });
+      show(approved("ee".repeat(32)));
+      fireEvent.click(await screen.findByTestId("parcel-save-0"));
+      expect((await screen.findByTestId("parcel-saved-0")).textContent).not.toContain("Saved");
+      fireEvent.click(screen.getByTestId("parcel-browser-0"));
+      expect(openLink).toHaveBeenCalledWith(`${location.origin}/?invoice=1052`);
+    } finally {
+      delete document.documentElement.dataset.tg;
+      delete window.Telegram;
+    }
   });
 
   it("proves a piece that is not as promised, and the money comes back", async () => {
@@ -273,6 +293,17 @@ describe("what the client sees", () => {
     fireEvent.click(screen.getByTestId("sample-0-4"));
     expect(screen.getByTestId("sample-big-0").querySelector("img")!.getAttribute("alt")).toContain("square 5 of Logo");
     expect(tap).toHaveBeenCalledTimes(5);
+
+    // Tapped quickly one after another: none is lost, and a sixth is not asked for.
+    cleanup();
+    opened = [];
+    tap.mockClear();
+    show();
+    await screen.findByTestId("sample-0-0");
+    for (const n of [4, 1, 5, 0, 2, 3]) fireEvent.click(screen.getByTestId(`sample-0-${n}`));
+    for (const n of [4, 1, 5, 0, 2]) await screen.findByLabelText(`Square ${n + 1}, open`);
+    expect(tap.mock.calls.map((c) => c[2])).toEqual([4, 1, 5, 0, 2]);
+    expect(text("samples-left-0")).toContain("Those were your squares");
 
     cleanup();
     opened = [];

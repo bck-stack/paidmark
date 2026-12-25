@@ -78,7 +78,8 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
   const [txs, setTxs] = useState<{ key?: string; approval?: string }>({});
   const [error, setError] = useState<string | null>(null);
   const [again, setAgain] = useState(false);
-  const [first, setFirst] = useState<number | null>(null);
+  // Squares tapped before the invoice of this visit was there.
+  const [first, setFirst] = useState<number[]>([]);
   const alive = useRef(true);
   const borrowing = useRef<Promise<ReadyInvoice> | null>(null);
   const waited = useRef(false);
@@ -259,8 +260,8 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
               : ["Your logo is finished. It opens when you approve.", "You are the client. Your money already waits in the contract, and the studio has delivered. Look first, then decide."];
 
   const tapFirst = (n: number) => {
-    setFirst(n);
-    void borrow().catch(() => setFirst(null));
+    setFirst((f) => (f.includes(n) || f.length === PARCEL_FREE_SAMPLES ? f : [...f, n]));
+    void borrow().catch(() => setFirst([]));
   };
   const borrowed = !!loan && !!detail && (!!review?.file_hash || !!opening);
 
@@ -269,7 +270,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
       <p className="mb-2 text-[13px]">
         The finished work is here, locked. <strong>Tap any {PARCEL_FREE_SAMPLES} squares</strong> to see them as they are.
       </p>
-      <LockedPicture grid={WORK_GRID} preview="/work-locked.jpg" label="the work" index={0} stateOf={(n) => (first === n ? "busy" : first === null ? "free" : "shut")} onTap={tapFirst} />
+      <LockedPicture grid={WORK_GRID} preview="/work-locked.jpg" label="the work" index={0} stateOf={(n) => (first.includes(n) ? "busy" : first.length < PARCEL_FREE_SAMPLES ? "free" : "shut")} onTap={tapFirst} />
     </div>
   );
   return (
