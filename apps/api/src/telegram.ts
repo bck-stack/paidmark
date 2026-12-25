@@ -313,7 +313,14 @@ function failure(e: unknown, what: string, log: (line: string) => void): string 
   return `${what} failed: Stellar Testnet did not answer, please try again shortly.`;
 }
 
+/** Telegram's command menu sends a command without its values: such a command answers with an example. */
+async function exampleCard(show: (service: ApiService, args: string[]) => Promise<Omit<BotCard, "command">>, service: ApiService, args: string[], usage: string): Promise<Omit<BotCard, "command">> {
+  const shown = await show(service, args);
+  return { ...shown, reply: `${shown.reply}\n\n<i>This is an example. ${usage}</i>` };
+}
+
 async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotCard, "command">> {
+  if (args.length === 0) return exampleCard(quoteCard, service, ["250", "EUR", "USDC"], "Ask for your own amount: /quote 40 USD XLM");
   if (args.length < 2 || args.length > 3) return card(QUOTE_USAGE);
   let [amountRaw, currencyRaw] = args as [string, string];
   // Accept "/quote EUR 250" as well.
@@ -351,6 +358,7 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
 }
 
 async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<BotCard, "command">> {
+  if (args.length === 0) return exampleCard(invoiceCard, service, ["1003"], "Look at another invoice by its number: /invoice &lt;id&gt;");
   if (args.length !== 1 || !/^\d{1,10}$/.test(args[0]!.replace(/^#/, ""))) return card(INVOICE_USAGE);
   const id = Number(args[0]!.replace(/^#/, ""));
   if (id < 1 || id > 2 ** 32) return card(INVOICE_USAGE);

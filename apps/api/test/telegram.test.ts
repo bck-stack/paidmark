@@ -282,7 +282,7 @@ describe("telegram inline keyboards", () => {
 
   it("errors and usage hints carry no buttons", async () => {
     expect((await card("/invoice 404")).buttons).toEqual([]);
-    expect((await card("/quote")).buttons).toEqual([]);
+    expect((await card("/quote 25")).buttons).toEqual([]);
   });
 
   it("maps callback data to read-only commands and rejects anything else", () => {
@@ -344,8 +344,7 @@ describe("telegram commands", () => {
   });
 
   it.each([
-    ["/quote", /^Usage: \/quote &lt;amount&gt;/],
-    ["/quote 25", /^Usage: \/quote/],
+    ["/quote 25", /^Usage: \/quote &lt;amount&gt;/],
     ["/quote 25 EUR XLM extra", /^Usage: \/quote/],
     ["/quote abc EUR", /^Amount must be/],
     ["/quote 0 EUR", /^Amount must be/],
@@ -392,8 +391,19 @@ describe("telegram commands", () => {
     expect(statusLabel("SomethingNew")).toBe("SomethingNew");
   });
 
+  it("answers /quote and /invoice with an example when Telegram's command menu sends them without values", async () => {
+    const quote = await reply("/quote");
+    expect(quote).toContain("Live Reflector FX Quote");
+    expect(quote).toContain("This is an example. Ask for your own amount: /quote 40 USD XLM");
+    const invoice = await reply("/invoice");
+    expect(invoice).toContain("<b>Invoice #1003</b>");
+    expect(invoice).toContain("Look at another invoice by its number: /invoice &lt;id&gt;");
+    expect(calls).toEqual([{ name: "quote", args: ["EUR", "250", "USDC"] }, { name: "getInvoice", args: [1003] }]);
+    expect(await reply("/invoice 1003")).not.toContain("example");
+  });
+
   it("/invoice validates the id and maps not-found and upstream failures", async () => {
-    for (const t of ["/invoice", "/invoice abc", "/invoice 0", "/invoice 1 2", "/invoice 99999999999"]) {
+    for (const t of ["/invoice abc", "/invoice 0", "/invoice 1 2", "/invoice 99999999999"]) {
       expect(await reply(t)).toMatch(/^Usage: \/invoice/);
     }
     expect(calls).toHaveLength(0);
