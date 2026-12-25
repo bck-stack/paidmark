@@ -18,7 +18,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Rust tests | `cargo test --workspace` | 231 passed |
 | Wasm | `node scripts/build-contracts.mjs` (Docker) | 6 files whose hashes match `deployments/testnet.json` |
 | Types | `pnpm typecheck` | 0 errors |
-| TypeScript tests | `pnpm test` | 888 passed (sdk 271, cli 18, api 387, web 201, income circuit 11) |
+| TypeScript tests | `pnpm test` | 889 passed (sdk 272, cli 18, api 387, web 201, income circuit 11) |
 | Build | `pnpm build` | SDK, CLI, API, web app, then the offline refund page |
 | End to end | `pnpm test:e2e` | 28 passed; built API against live Testnet, read-only |
 | Run | `pnpm start` | `http://127.0.0.1:8788` |

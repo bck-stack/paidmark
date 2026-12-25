@@ -252,7 +252,7 @@ describe("confirmSigned", () => {
 const HASH = Buffer.from(tx.hash()).toString("hex");
 describe("two public nodes", () => {
   const sent = (status: string, latestLedger = 9) => ({ result: { status, hash: HASH, latestLedger, latestLedgerCloseTime: "0", ...(status === "ERROR" ? { errorResultXdr: "AAAAAAAAAGT////7AAAAAA==" } : {}) } });
-  const at = (latestLedger: number, status = "NOT_FOUND") => ({ result: { status, latestLedger } });
+  const at = (latestLedger: number) => ({ result: { status: "NOT_FOUND", latestLedger } });
   let second: HttpServer;
   afterEach(() => new Promise((r) => second.close(r)));
   async function pair(first: Parameters<typeof nodeAnswering>, other: Parameters<typeof nodeAnswering>) {
@@ -288,6 +288,15 @@ describe("two public nodes", () => {
     expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 8 });
     expect(b.calls()).toBe(2);
     node.closeAllConnections();
+  });
+
+  it("does not show the past when the first node falls behind the second", async () => {
+    const { server, b } = await pair([503, at(8), at(8)], [at(9), at(9), 503]);
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 9 });
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 9 });
+    expect(b.calls()).toBe(2);
+    // With no other answer, an old one is better than none.
+    expect(await server.getTransaction(HASH)).toMatchObject({ latestLedger: 8 });
   });
 
   it("asks for the number of the newest ledger, not for the ledger", async () => {

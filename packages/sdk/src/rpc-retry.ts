@@ -193,10 +193,13 @@ async function askNodes<T>(server: rpc.Server, name: string, ask: (node: rpc.Ser
   return firstAnswer(
     async () => {
       const answer = await ask(server);
-      isBehind(answer);
+      const behind = isBehind(answer);
       if (Date.now() - start > SECOND_AFTER_MS) slowUntil.set(slow, Date.now() + SLOW_FOR_MS);
       else slowUntil.delete(slow);
-      return answer;
+      if (!behind || !isRead) return answer;
+      // The other node has shown a newer ledger, perhaps the one with the transaction this question is about.
+      const newer = await ask(other).catch(() => null);
+      return newer === null || isBehind(newer) ? answer : newer;
     },
     async () => {
       // It may be a ledger behind the first one; a second later it is not.
