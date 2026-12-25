@@ -7,6 +7,7 @@
  * therefore never hold XLM for fees.
  */
 import type { AutopayDraft, AutopayOrder } from "./autopay.js";
+import { DEMO_STUDIO } from "./delivery.js";
 import { STUDIO_MIN_SPLIT_BPS } from "./demo-studio.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -37,6 +38,8 @@ import {
   type HeartbeatRun,
   Asset,
   CURRENCY_SYMBOL,
+  signPriceTag,
+  type PriceTag,
   Keypair,
   Operation,
   StrKey,
@@ -462,6 +465,14 @@ export class LiveService implements ApiService {
     this.log(`${this.lanes.size} sending accounts open`);
   }
 
+  demoPriceTag(): Promise<PriceTag> {
+    const { contractor } = this.studio;
+    return signPriceTag(
+      { networkPassphrase: this.chain.networkPassphrase, escrow: this.escrowId(), payTo: contractor.publicKey(), name: "Brand sheet no. 7", currency: "EUR", amount: "2", pay: "USDC", notify: DEMO_STUDIO, until: null },
+      contractor,
+    );
+  }
+
   studioAccounts(): DemoStudioAccounts {
     return { contractor: this.studio.contractor.publicKey(), taxVault: this.studio.taxVault.publicKey(), studioOps: this.studio.studioOps.publicKey() };
   }
@@ -631,7 +642,7 @@ export class LiveService implements ApiService {
     return hash;
   }
 
-  private escrowId(): string {
+  escrowId(): string {
     return this.d.contracts.escrow.contractId;
   }
 
@@ -1234,15 +1245,14 @@ export class LiveService implements ApiService {
       auth_count: number;
       rotation_count: number;
       created_ledger: number;
-      recovery_delay_secs: number;
-      require_verification: boolean;
+      recovery_delay_secs?: number;
+      require_verification?: boolean;
     };
     let recovery: { credential_id: string; public_key: string; ready_at: string } | null;
     try {
-      [signer, recovery] = await Promise.all([
-        this.chain.read<typeof signer>(accountId, "get_signer").then((x) => x.value),
-        this.chain.read<typeof recovery>(accountId, "get_recovery").then((x) => x.value),
-      ]);
+      signer = (await this.chain.read<typeof signer>(accountId, "get_signer")).value;
+      // An account of an earlier release has no waiting time, and no such function.
+      recovery = signer.recovery_delay_secs === undefined ? null : (await this.chain.read<typeof recovery>(accountId, "get_recovery")).value;
     } catch (e) {
       throw new HttpError(404, `${accountId} is not a deployed paidmark-passkey-account (${contractErrorName(e)})`, "PasskeyAccountNotFound");
     }
@@ -1253,8 +1263,8 @@ export class LiveService implements ApiService {
       rpIdHashHex: signer.rp_id_hash ?? null,
       guardian: signer.guardian ?? null,
       guardianIsApiGuardian: signer.guardian === this.guardian.publicKey(),
-      recoveryDelaySecs: Number(signer.recovery_delay_secs),
-      requireVerification: signer.require_verification,
+      recoveryDelaySecs: Number(signer.recovery_delay_secs ?? 0),
+      requireVerification: signer.require_verification ?? false,
       recovery: recovery && { credentialIdHex: recovery.credential_id, publicKeyHex: recovery.public_key, readyAt: Number(recovery.ready_at) },
       authCount: Number(signer.auth_count),
       rotationCount: Number(signer.rotation_count),
@@ -2753,13 +2763,26 @@ export class LiveService implements ApiService {
   /** Every paid invoice with its receipts and transactions. */
   async books(): Promise<BookEntry[]> {
     const { next_invoice_id: next } = (await this.chain.read<EscrowStatsJson>(this.escrowId(), "get_stats")).value;
-    return (await this.invoicesOf(upTo(next)))
+    return this.entriesOf(upTo(next));
+  }
+
+  async booksPage(after: number, limit: number): Promise<{ entries: BookEntry[]; next: number | null }> {
+    const { next_invoice_id: next } = (await this.chain.read<EscrowStatsJson>(this.escrowId(), "get_stats")).value;
+    const rest = upTo(next).filter((id) => id > after);
+    const ids = rest.slice(0, limit);
+    return { entries: await this.entriesOf(ids), next: rest.length > limit ? ids[limit - 1]! : null };
+  }
+
+  private async entriesOf(ids: number[]): Promise<BookEntry[]> {
+    return (await this.invoicesOf(ids))
       .filter(({ invoice }) => BigInt(invoice.funded_amount) > 0n)
       .map(({ invoice, receipts }) => {
         const txs = this.txLog.get(Number(invoice.id));
         return { invoice, receipts, txs: { funding: txs?.funding ?? null, releases: { ...txs?.releases } } };
       });
   }
+
+  private readonly closed = new Map<number, { invoice: InvoiceView; receipts: MilestoneReceiptJson[] }>();
 
   /** Income proofs, once the deployment has the contract for them. */
   get income(): IncomeDesk | null {
@@ -2781,9 +2804,18 @@ export class LiveService implements ApiService {
     return this.incomeDesk;
   }
 
+  /** Reads only what can still change: an invoice that is completed or refunded, with every receipt valued, stays as it is. */
   private async invoicesOf(ids: number[]): Promise<{ invoice: InvoiceView; receipts: MilestoneReceiptJson[] }[]> {
     const escrow = this.escrowId();
-    return (await readInvoices(this.chain, escrow, ids)).map(({ invoice, receipts }) => ({ invoice: { ...invoice, muxedAddress: deriveInvoiceAddress(escrow, Number(invoice.id)) }, receipts }));
+    const open = ids.filter((id) => !this.closed.has(id));
+    const fresh = new Map(
+      (await readInvoices(this.chain, escrow, open)).map(({ invoice, receipts }) => [Number(invoice.id), { invoice: { ...invoice, muxedAddress: deriveInvoiceAddress(escrow, Number(invoice.id)) }, receipts }]),
+    );
+    for (const [id, x] of fresh) {
+      const settled = x.invoice.status === "Completed" || x.invoice.status === "Refunded";
+      if (settled && x.receipts.every((r) => BigInt(r.payout_amount) === 0n || BigInt(r.payout_usd_e7) > 0n)) this.closed.set(id, x);
+    }
+    return ids.map((id) => this.closed.get(id) ?? fresh.get(id)).filter((x) => x !== undefined);
   }
 
   private async loadStats(): Promise<StatsInfo> {

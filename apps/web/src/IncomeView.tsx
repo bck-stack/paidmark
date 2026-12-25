@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bytesToHex } from "@paidmark/sdk/browser";
-import { DEMO_INCOME_SECRET, incomeInputs, incomeOwner, incomeSince, purposeHash, type IncomeOpening } from "@paidmark/sdk/income";
+import { DEMO_INCOME_SECRET, incomeInputs, incomeNullifier, incomeOwner, incomeSince, payersSince, purposeHash, type IncomeOpening } from "@paidmark/sdk/income";
 import { ApiError, api, type IncomeAccount, type IncomeStatement } from "./api";
 import { PageShell } from "./components/Header";
 import { Qr } from "./components/Qr";
 import { Button, CopyButton, ErrorNote, Segmented, TxLink, inputClass } from "./components/ui";
-import { loadProver, proveIncome } from "./income/prove";
+import { loadProver, preloadProver, proveIncome } from "./income/prove";
 import { ensureIncomeSecret, keepIncomeSecret, loadIncomeSecret, parseSecretFile, secretFileText } from "./income/secret";
-import { day, dollars, monthsAgo, parseDollars, proofLink, roundBelow } from "./income/words";
+import { dollars, monthsAgo, parseDollars, proofLink, roundBelow, sentence } from "./income/words";
 import { download } from "./receipts";
 import { signPrepared } from "./signer";
 import type { WalletRecord } from "./wallet";
@@ -26,7 +26,10 @@ interface Made extends IncomeStatement {
   /** Kept for the attempt to claim more with it. */
   proof: { a: string; b: string; c: string };
   root: string;
+  nullifier: string;
 }
+
+const STEPS = ["Load the prover", "Make the proof in this browser", "The contract checks it"] as const;
 
 /** `/?view=income`: one sentence about an income, checked by a contract, without the clients behind it. */
 export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
@@ -36,7 +39,12 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
   const [opening, setOpening] = useState<IncomeOpening | null>(null);
   const [span, setSpan] = useState<Span>("3");
   const [amount, setAmount] = useState<string | null>(null);
+  /** Null: as many as there are. */
+  const [payers, setPayers] = useState<number | null>(null);
   const [purpose, setPurpose] = useState("");
+  const [at, setAt] = useState(-1);
+  const [part, setPart] = useState(0);
+  const [earners, setEarners] = useState<number | null>(null);
   const [step, setStep] = useState<string | null>(null);
   const [made, setMade] = useState<Made | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +55,10 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
 
   useEffect(() => {
     document.title = "Prove your income | Paidmark";
+    api.incomeEarners().then(setEarners, () => undefined);
+    // After the page itself has loaded.
+    const t = setTimeout(preloadProver, 1_500);
+    return () => clearTimeout(t);
   }, []);
 
   const read = useCallback(async () => {
@@ -65,6 +77,8 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
 
   const since = useMemo(() => monthsAgo(Number(span)), [span]);
   const sum = opening ? incomeSince(opening.payments, BigInt(since)) : 0n;
+  const allPayers = opening ? payersSince(opening.payments, BigInt(since)) : 0;
+  const minPayers = Math.max(1, Math.min(payers ?? allPayers, allPayers));
   const suggested = roundBelow(sum);
   const text = amount ?? (suggested > 0n ? dollars(suggested).slice(1) : "");
   const min = parseDollars(text);
@@ -95,22 +109,27 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
     setError(null);
     setMade(null);
     try {
-      setStep("Loading the prover");
-      await loadProver();
-      setStep("Your browser makes the proof");
+      setStep("Working on it");
+      setAt(0);
+      await loadProver(setPart);
+      setAt(1);
       const hash = await purposeHash(purpose);
-      const inputs = incomeInputs(own ? secret! : DEMO_INCOME_SECRET, opening, { minUsdE7: min, since: BigInt(since), purpose: hash });
+      const key = own ? secret! : DEMO_INCOME_SECRET;
+      const claim = { minUsdE7: min, since: BigInt(since), minPayers, purpose: hash };
+      const inputs = incomeInputs(key, opening, claim);
       const proof = await proveIncome(inputs);
-      setStep("The contract checks it");
+      setAt(2);
       const root = String(opening.root);
-      const s = await api.incomeProve({ minUsdE7: String(min), since, purposeHex: bytesToHex(hash), root, proof });
-      setMade({ ...s, proof, root, link: proofLink(location.origin, s.id, purpose.trim()) });
+      const nullifier = String(incomeNullifier(key, claim));
+      const s = await api.incomeProve({ minUsdE7: String(min), since, minPayers, purposeHex: bytesToHex(hash), nullifier, root, proof });
+      setMade({ ...s, proof, root, nullifier, link: proofLink(location.origin, s.id, purpose.trim()) });
     } catch (e) {
       // Others counted a payment while the page was open for more than a day.
       if (e instanceof ApiError && e.code === "UnknownRoot") void read();
       setError(errText(e));
     } finally {
       setStep(null);
+      setAt(-1);
     }
   };
 
@@ -177,6 +196,19 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
                   <span className="mb-1.5 block text-[14px] font-semibold">in the last</span>
                   <Segmented value={span} options={[...SPANS]} onChange={setSpan} testIdPrefix="income-span" />
                 </div>
+                {allPayers > 1 && (
+                  <label className="block">
+                    <span className="mb-1.5 block text-[14px] font-semibold">by at least</span>
+                    <select className={`${inputClass} max-w-[240px]`} value={minPayers} onChange={(e) => setPayers(Number(e.target.value))} data-testid="income-payers">
+                      {Array.from({ length: allPayers }, (_, i) => allPayers - i).map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1 ? "do not say how many" : `${n} different accounts`}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="mt-1.5 block text-[13px] text-ink-faint">Money from one account only says less than money from several.</span>
+                  </label>
+                )}
                 <label className="block">
                   <span className="mb-1.5 block text-[14px] font-semibold">Who is it for?</span>
                   <input className={inputClass} placeholder="Flat 12, application of Ana Lopes" maxLength={120} value={purpose} onChange={(e) => setPurpose(e.target.value)} data-testid="income-purpose" />
@@ -185,6 +217,16 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
                 <Button variant="cobalt" className="w-full rounded-xl py-3.5 text-[16px]" onClick={() => void make()} busy={step !== null} disabled={!ready} testId="income-make">
                   {step ?? "Make the proof"}
                 </Button>
+                {at >= 0 && (
+                  <ol className="space-y-1.5 text-[13px]" aria-live="polite" data-testid="income-steps">
+                    {STEPS.map((s, i) => (
+                      <li key={s} className={i < at ? "text-forest" : i === at ? "font-semibold" : "text-ink-faint"}>
+                        {i < at ? "✓" : `${i + 1}.`} {s}
+                        {i === 0 && at === 0 && part > 0 ? `, ${Math.floor(part * 100)}%` : ""}
+                      </li>
+                    ))}
+                  </ol>
+                )}
               </>
             )}
             <ErrorNote error={error} />
@@ -199,7 +241,7 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
           </section>
 
           <aside className="min-w-0">
-            {made ? <MadeProof made={made} /> : <Preview min={enough ? min : null} since={since} purpose={purpose.trim()} />}
+            {made ? <MadeProof made={made} /> : <Preview min={enough ? min : null} since={since} minPayers={minPayers} purpose={purpose.trim()} earners={earners} />}
           </aside>
         </div>
       </div>
@@ -207,15 +249,15 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
   );
 }
 
-function Preview({ min, since, purpose }: { min: bigint | null; since: number; purpose: string }) {
+function Preview({ min, since, minPayers, purpose, earners }: { min: bigint | null; since: number; minPayers: number; purpose: string; earners: number | null }) {
   return (
     <div className="rounded-2xl border border-dashed border-line p-5 sm:p-6" data-testid="income-preview">
       <p className="text-[13px] text-ink-faint">What they will read</p>
       <p className="mt-2 text-[24px] leading-snug font-bold tracking-tight text-balance">
-        Paid at least {min === null ? "..." : dollars(min)} since {day(since)}.
+        {min === null ? "Paid at least ..." : sentence({ minUsdE7: min, since, minPayers })}
       </p>
       <p className="mt-2 text-[14px] break-anywhere text-ink-soft">For: {purpose || "..."}</p>
-      <p className="mt-5 border-t border-line pt-4 text-[14px] leading-relaxed text-ink-soft">They will not read your clients, your invoices, your account or the exact sum. The website does not learn the secret behind it either.</p>
+      <p className="mt-5 border-t border-line pt-4 text-[14px] leading-relaxed text-ink-soft">They will not read your clients, your invoices, your account or the exact sum. The website does not learn the secret behind it either.{earners !== null && earners > 1 ? ` The proof belongs to one of ${earners} incomes counted here, and does not say which. On a test network that number is small.` : ""}</p>
     </div>
   );
 }
@@ -230,8 +272,8 @@ function MadeProof({ made }: { made: Made }) {
   const cheat = async () => {
     setBusy(true);
     try {
-      const { purposeHex, since, proof, root } = made;
-      const r = await api.incomeCheck({ minUsdE7: String(more), since, purposeHex, root, proof });
+      const { purposeHex, since, minPayers, nullifier, proof, root } = made;
+      const r = await api.incomeCheck({ minUsdE7: String(more), since, minPayers, purposeHex, nullifier, root, proof });
       setTried(r.accepted ? "The contract accepted it. That must not happen; please report it." : `Refused by the contract: ${r.reason}`);
     } catch (e) {
       setTried(errText(e));
@@ -243,7 +285,7 @@ function MadeProof({ made }: { made: Made }) {
     <div ref={card} className="scroll-m-4 rounded-2xl border border-forest/30 bg-forest-wash p-5 sm:p-6" data-testid="income-made">
       <p className="text-[13px] font-semibold text-forest">Checked by the contract</p>
       <p className="mt-2 text-[24px] leading-snug font-bold tracking-tight text-balance">
-        Paid at least {dollars(made.minUsdE7)} since {day(made.since)}.
+        {sentence(made)}
       </p>
       <div className="mt-4 flex flex-wrap items-start gap-4">
         <a href={made.link} target="_blank" rel="noreferrer" className="rounded-lg border border-line bg-white p-1.5" aria-label="Open the proof">

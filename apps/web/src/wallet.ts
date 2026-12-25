@@ -35,11 +35,11 @@ export interface WalletMeta {
   rpIdHashHex?: string | null;
   /** CAP-71 recovery guardian registered on the account (null or absent: none). */
   guardian?: string | null;
-  /** Recovery code for `POST /api/passkey/rotate`; keep a copy outside this browser. */
+  /** Recovery code for `POST /api/passkey/recover`; keep a copy outside this browser. */
   recoveryCode?: string | null;
-  /** Number of guardian rotations applied to this account. */
+  /** How often the key of this account was replaced. */
   rotationCount?: number;
-  /** Last guardian rotation transaction. */
+  /** The transaction that put this key on the account, after a recovery. */
   lastRotationTxHash?: string | null;
 }
 
@@ -82,6 +82,37 @@ export interface NewPasskey {
   publicKey: Uint8Array;
   rpId: string;
   privateKey?: CryptoKey;
+  /** The device checked a face, a finger or a PIN when it made the key. */
+  userVerified?: boolean;
+}
+
+/** A key that was asked for on an account and has to wait for its time. */
+export interface WaitingKey {
+  account: string;
+  key: NewPasskey;
+  /** Unix seconds. */
+  readyAt: number;
+  rpIdHashHex: string | null;
+  guardian: string | null;
+  recoveryCode: string | null;
+}
+
+const WAITING = "waiting";
+
+export async function loadWaitingKey(): Promise<WaitingKey | null> {
+  try {
+    return ((await tx("readonly", (s) => s.get(WAITING))) as WaitingKey | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveWaitingKey(w: WaitingKey): Promise<void> {
+  await tx("readwrite", (s) => s.put(w, WAITING));
+}
+
+export async function dropWaitingKey(): Promise<void> {
+  await tx("readwrite", (s) => s.delete(WAITING));
 }
 
 /** Instant Browser P-256 passkey with a non-extractable private key. */
@@ -93,7 +124,7 @@ export async function createInstantPasskey(): Promise<NewPasskey> {
 
 export async function createBiometricPasskey(): Promise<NewPasskey> {
   const p = await createBrowserPasskey({ rpName: "Paidmark", rpId: location.hostname, userName: `paidmark-${Date.now()}` });
-  return { kind: "browser", credentialId: p.credentialId, publicKey: p.publicKey, rpId: p.rpId };
+  return { kind: "browser", credentialId: p.credentialId, publicKey: p.publicKey, rpId: p.rpId, userVerified: p.userVerified };
 }
 
 export function toMeta(p: NewPasskey, accountAddress: string, extra: Partial<WalletMeta> = {}): WalletMeta {
@@ -108,25 +139,6 @@ export function toMeta(p: NewPasskey, accountAddress: string, extra: Partial<Wal
     fundingTxHash: null,
     feeSponsoredStroops: null,
     ...extra,
-  };
-}
-
-/**
- * The wallet after a CAP-71 guardian rotation: same `C...` account, new
- * passkey. Recovery metadata (guardian, code, RP ID pin) carries over.
- */
-export function rotatedWallet(prev: WalletRecord, next: NewPasskey, rotation: { txHash: string; rotationCount: number }): WalletRecord {
-  return {
-    meta: {
-      ...prev.meta,
-      kind: next.kind,
-      credentialIdHex: bytesToHex(next.credentialId),
-      publicKeyHex: bytesToHex(next.publicKey),
-      rpId: next.rpId,
-      rotationCount: rotation.rotationCount,
-      lastRotationTxHash: rotation.txHash,
-    },
-    privateKey: next.privateKey,
   };
 }
 

@@ -11,7 +11,16 @@ const LABEL: Record<string, string> = {
   "milestone.delivered": "Work delivered",
   "milestone.disputed": "Milestone disputed",
   "milestone.dispute_resolved": "Dispute resolved",
+  "milestone.split_offered": "Split offered",
+  "milestone.offer_sealed": "Offer sealed",
+  "milestone.offers_opened": "Sealed offers opened",
+  "milestone.awarded": "Approved, money set aside",
+  "milestone.opened": "File key on the ledger",
+  "milestone.bad_file": "Bad file proven, money back",
+  "milestone.never_opened": "No key came, money back",
+  "milestone.split": "Milestone split",
   "milestone.released": "Milestone paid out",
+  "invoice.overpayment_returned": "Overpayment returned",
   "invoice.completed": "All paid out",
   "invoice.refunded": "Client refunded",
 };
@@ -113,7 +122,7 @@ export function StudioServer({
             ? plain
               ? recovered
                 ? "Nothing was lost. The payment waited on Stellar, and the server heard about it as soon as it was back."
-                : "It is told about every step. Take it offline, approve a payment, and see what happens: your file opens all the same."
+                : "It is told about every step. Take it offline, approve the work, and see what happens: your file opens all the same."
               : "It gets every escrow event. Take it offline (503), release a milestone, and bring it back: events are read from the ledger, so none is lost."
             : waiting.length > 0
               ? "The payment is on Stellar. The server is down and does not know yet. Bring it back and the news arrives."

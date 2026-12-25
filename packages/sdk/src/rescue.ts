@@ -20,6 +20,7 @@ import { PaidmarkStellar, TESTNET, friendbotFund, scv, type InvokeResult } from 
 import { importSoftwarePasskey, rpIdHash, signWithSoftwarePasskey, type SoftwarePasskey } from "./webauthn.js";
 
 export { PaidmarkStellar } from "./stellar.js";
+export { awardState, type AwardState } from "./award.js";
 
 export interface HeldToken {
   symbol: "XLM" | "USDC" | "EURC";

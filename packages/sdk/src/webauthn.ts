@@ -35,6 +35,8 @@ export interface PasskeyPublicInfo {
   credentialId: Uint8Array;
   publicKey: Uint8Array;
   rpId: string;
+  /** The device checked a face, a finger or a PIN when it made the key. */
+  userVerified?: boolean;
 }
 
 export interface SoftwarePasskey extends PasskeyPublicInfo {
@@ -412,8 +414,10 @@ export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Pr
   const rpId = opts.rpId ?? globalThis.location.hostname;
   const userName = opts.userName ?? "paidmark-user";
   const user = { id: randomBytes(16) as BufferSource, name: userName, displayName: userName };
-  const cred = (await withUserVerificationFallback((userVerification) =>
-    navigator.credentials.create({
+  let userVerified = false;
+  const cred = (await withUserVerificationFallback((userVerification) => {
+    userVerified = userVerification === "required";
+    return navigator.credentials.create({
       publicKey: {
         challenge: randomBytes(32) as BufferSource,
         rp: { name: opts.rpName ?? "Paidmark", id: rpId },
@@ -423,8 +427,8 @@ export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Pr
         attestation: "none",
         timeout: 60_000,
       },
-    }),
-  )) as PublicKeyCredential | null;
+    });
+  })) as PublicKeyCredential | null;
   if (!cred) throw new Error("passkey creation was cancelled");
   const response = cred.response as AuthenticatorAttestationResponse;
   let publicKey: Uint8Array;
@@ -434,7 +438,7 @@ export async function createBrowserPasskey(opts: BrowserPasskeyOptions = {}): Pr
   } else {
     publicKey = extractPublicKeyFromAttestation(new Uint8Array(response.attestationObject));
   }
-  return { kind: "browser", credentialId: new Uint8Array(cred.rawId), publicKey, rpId };
+  return { kind: "browser", credentialId: new Uint8Array(cred.rawId), publicKey, rpId, userVerified };
 }
 
 /** Signs a 32-byte challenge with a registered platform passkey. */

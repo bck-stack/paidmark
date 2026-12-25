@@ -3,7 +3,7 @@ import { sha256HexOf } from "@paidmark/sdk/browser";
 import { api, explorerContract, type IncomeStatement } from "./api";
 import { PageShell } from "./components/Header";
 import { ErrorNote } from "./components/ui";
-import { day, dollars, purposeOf } from "./income/words";
+import { day, purposeOf, sentence } from "./income/words";
 import { useMode, withMode } from "./mode";
 
 /** `/?view=proof&id=<n>#for=<words>`: what the landlord or the bank opens. */
@@ -44,7 +44,7 @@ export function ProofView({ id }: { id: number | null }) {
       <div data-testid="proof-view">
         <section className={`rounded-2xl border p-6 sm:p-8 ${good ? "border-forest/30 bg-forest-wash" : "border-ochre/40 bg-ochre-wash"}`}>
           <h1 className="text-[30px] leading-[1.15] font-bold tracking-tight text-balance sm:text-[40px]" data-testid="proof-sentence">
-            Paid at least {dollars(statement.minUsdE7)} since {day(statement.since)}.
+            {sentence(statement)}
           </h1>
           <p className="mt-4 text-[16px] leading-relaxed text-ink-soft">A contract on Stellar checked this on {day(statement.provedAt)}. The person who made the proof chose not to show who paid.</p>
           <div className="mt-5 border-t border-ink/10 pt-4 text-[15px]" data-testid="proof-purpose">
@@ -72,11 +72,11 @@ export function ProofView({ id }: { id: number | null }) {
         <div className="mt-8 grid gap-6 text-[15px] leading-relaxed text-ink-soft sm:grid-cols-2">
           <section>
             <h2 className="font-semibold text-ink">What you can rely on</h2>
-            <p className="mt-1.5">The amount adds up from invoices that were paid through Paidmark's contract. The contract read them itself, each one once.</p>
+            <p className="mt-1.5">The amount adds up from invoices that were paid through Paidmark's contract. The contract read them itself, each one once. A payment from the account that was paid does not count.</p>
           </section>
           <section>
             <h2 className="font-semibold text-ink">What it does not tell you</h2>
-            <p className="mt-1.5">Who the clients are, and whether one of them is a friend. A name counts only if the words above contain it. The dollars on this site are test money.</p>
+            <p className="mt-1.5">Who the clients are, and whether one of them is a friend or the person's own second account. The contract counts accounts, not people. A name counts only if the words above contain it. The dollars on this site are test money.</p>
           </section>
         </div>
         <p className="mt-8 border-t border-line pt-4 text-[14px] text-ink-soft">

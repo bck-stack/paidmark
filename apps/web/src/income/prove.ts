@@ -1,19 +1,42 @@
 import { encodeProof, type Groth16Proof } from "@paidmark/sdk/income";
 
-const FILES = ["/zk/income.wasm", "/zk/income.zkey"] as const;
-let files: Promise<ArrayBuffer[]> | null = null;
+/** Filled in by the build: address and size of the circuit and its proving key. */
+declare const __PROVER_FILES__: { url: string; size: number }[];
 
-/** The circuit and its proving key, about 11 MB together. Fetched once, when somebody is about to make a proof. */
-export function loadProver(): Promise<ArrayBuffer[]> {
-  files ??= Promise.all(
-    FILES.map(async (f) => {
-      const res = await fetch(f);
-      if (!res.ok) throw new Error(`The prover did not load (${res.status}). Try again.`);
-      return res.arrayBuffer();
+let files: Promise<ArrayBuffer[]> | null = null;
+let loaded = 0;
+const watchers = new Set<(part: number) => void>();
+
+async function load(url: string): Promise<ArrayBuffer> {
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`The prover did not load (${res.status}). Try again.`);
+  const total = __PROVER_FILES__.reduce((n, f) => n + f.size, 0);
+  const counted = res.body.pipeThrough(
+    new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(chunk, out) {
+        loaded += chunk.length;
+        for (const w of watchers) w(Math.min(1, loaded / total));
+        out.enqueue(chunk);
+      },
     }),
   );
-  files.catch(() => (files = null));
-  return files;
+  return new Response(counted).arrayBuffer();
+}
+
+/** The circuit and its proving key, 12 MB and half of that on the way. Fetched once; `onPart` hears how much is here, from 0 to 1. */
+export function loadProver(onPart?: (part: number) => void): Promise<ArrayBuffer[]> {
+  if (onPart) watchers.add(onPart);
+  if (!files) {
+    loaded = 0;
+    files = Promise.all(__PROVER_FILES__.map((f) => load(f.url)));
+    files.catch(() => (files = null));
+  }
+  return files.finally(() => onPart && watchers.delete(onPart));
+}
+
+/** Starts the download while the visitor still fills in the form, unless the device asks to save data. */
+export function preloadProver(): void {
+  if (!(navigator as { connection?: { saveData?: boolean } }).connection?.saveData) loadProver().catch(() => undefined);
 }
 
 /** Makes the proof in this browser. */

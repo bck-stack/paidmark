@@ -32,10 +32,11 @@ import { namedSite } from "./sellerSite";
 import { ReturnDeposit } from "./components/ReturnDeposit";
 import { StudioServer } from "./components/StudioServer";
 import { Brand, HeaderBar, ModeToggle, OpenStudioLink, PAGE_PAD } from "./components/Header";
-import { useMode, withMode } from "./mode";
+import { useAmount, useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
 import { cpu, currencyLabel, pct, periodLabel, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
+import { awarded, newConfirmation, type Opening } from "./opening";
 import { makeSeal } from "./sealedOffers";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "./signer";
 import { connectStellarWallet } from "./stellarWallet";
@@ -81,6 +82,7 @@ export function ClientCheckout({
   wallet: WalletRecord | null;
   onWallet: (w: WalletRecord) => void;
 }) {
+  const money = useAmount();
   const { mode } = useMode();
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [market, setMarket] = useState<MarketQuote | null>(null);
@@ -98,6 +100,8 @@ export function ClientCheckout({
   const [eurcOut, setEurcOut] = useState(false);
   const [arrived, setArrived] = useState(false);
   const onArrived = useCallback(() => setArrived(true), []);
+  /** Milestones whose locked file was approved while this page was open. A proof of a broken file clears them on the ledger. */
+  const seenAwarded = useRef(new Set<number>());
 
   const load = useCallback(async () => {
     try {
@@ -187,6 +191,8 @@ export function ClientCheckout({
   const paidByExternalDemo = !!externalAccount && inv.payer === externalAccount;
   const demoPayable = withinDemoFundingCap(inv.invoice_currency, inv.invoice_amount_e7);
   const nextMilestone = inv.released.findIndex((r) => !r);
+  detail.milestoneReview?.forEach((r, i) => awarded(r) && seenAwarded.current.add(i));
+  const nextAwarded = awarded(detail.milestoneReview?.[nextMilestone]);
   const txByMilestone = releaseTxs(detail, sessionTxs);
   const fundingTx = detail.txs?.funding ?? null;
 
@@ -305,17 +311,23 @@ export function ClientCheckout({
   const payStellar = () => run("Paid", async () => (await payInvoice(Number(inv.id), await connectStellarWallet(), null, () => setSignAgain(true), inv.pay_symbol)).tx);
   const release = () => {
     const idx = nextMilestone;
+    const locked = !!detail.milestoneReview?.[idx]?.key_hash;
     return run(
-      `Milestone ${idx + 1} released`,
+      `Milestone ${idx + 1} ${locked ? "approved" : "released"}`,
       async () => {
         if (releaseSigner === "wallet" || releaseSigner === "stellar") {
-          const prep = await api.releasePrepare(Number(inv.id), idx);
+          const prep = await api.releasePrepare(Number(inv.id), idx, locked ? await newConfirmation(Number(inv.id), idx) : undefined);
           return (await api.releaseSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
         }
         return (await api.releaseDemo(Number(inv.id), idx)).tx;
       },
-      (tx) => setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
+      // A locked file is paid for by the transaction that follows its check.
+      (tx) => !locked && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
     );
+  };
+  const onMoney = (idx: number) => (o: Opening) => {
+    if (o.money === "paid" && o.txHash) setSessionTxs((m) => ({ ...m, [idx]: o.txHash! }));
+    void load();
   };
 
   const dispute = () =>
@@ -509,7 +521,7 @@ export function ClientCheckout({
           <p className="num mt-2 text-[14px] text-ink-soft">
             {isDraft ? "Amount due now: " : untouched ? "Locked in escrow: " : "Paid: "}
             <span className="font-semibold text-ink">
-              {fromE7(dueStroops, 4)} {inv.pay_symbol}
+              {money(dueStroops, 4)} {inv.pay_symbol}
             </span>
             {oneToOne && <span className="text-ink-faint"> 1 EUR is 1 EURC, no exchange rate</span>}
             {!isDraft && !oneToOne && inv.locked_fx_rate_e7 !== "0" && (
@@ -520,7 +532,7 @@ export function ClientCheckout({
             )}
             {BigInt(inv.discount_amount) > 0n && (
               <span className="block text-forest" data-testid="checkout-discount">
-                Paid early: {fromE7(inv.discount_amount, 4)} {inv.pay_symbol} came back to the client
+                Paid early: {money(inv.discount_amount, 4)} {inv.pay_symbol} came back to the client
               </span>
             )}
             {BigInt(inv.late_fee_e7) > 0n && (
@@ -530,7 +542,7 @@ export function ClientCheckout({
             )}
             {!isDraft && !untouched && stillLocked > 0n && (
               <span className="block" data-testid="checkout-still-locked">
-                Still in escrow: {fromE7(String(stillLocked), 4)} {inv.pay_symbol}
+                Still in escrow: {money(String(stillLocked), 4)} {inv.pay_symbol}
               </span>
             )}
           </p>
@@ -658,9 +670,12 @@ export function ClientCheckout({
             </p>
           )}
           {detail.milestoneReview?.map(
-            (r, i) => r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n) && <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} ledgerHash={r.file_hash} keyHash={r.key_hash ?? null} fileKey={r.file_key ?? null} released justPaid={lastTx?.what === `Milestone ${i + 1} released`} />,
+            (r, i) =>
+              (seenAwarded.current.has(i) || (r.released && r.file_hash && (!receiptOf(i) || paidOut(i) > 0n))) && (
+                <DeliveredWork key={i} id={Number(inv.id)} index={i} label={inv.milestones[i]?.label ?? `Milestone ${i + 1}`} symbol={inv.pay_symbol} review={r} justPaid={/^Milestone (\d+) (released|approved)$/.exec(lastTx?.what ?? "")?.[1] === String(i + 1)} onMoney={onMoney(i)} />
+              ),
           )}
-          {active && nextMilestone >= 0 && (
+          {active && nextMilestone >= 0 && !nextAwarded && (
             <ReviewCard
               inv={inv}
               review={detail.milestoneReview?.[nextMilestone] ?? null}
@@ -728,8 +743,8 @@ export function ClientCheckout({
                 {lastDeposit.transfer && (
                   <KV k="Plain transfer (no memo)" v={<TxLink hash={lastDeposit.transfer.txHash} />} />
                 )}
-                {lastDeposit.transfer && <KV k="Sent" v={`${fromE7(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
-                <KV k="Locked into escrow" v={`${fromE7(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
+                {lastDeposit.transfer && <KV k="Sent" v={`${money(lastDeposit.transfer.amountStroops, 7)} ${inv.pay_symbol}`} />}
+                <KV k="Locked into escrow" v={`${money(lastDeposit.fundedStroops, 7)} ${inv.pay_symbol}`} />
                 {BigInt(lastDeposit.discountStroops ?? 0) > 0n && (
                   <KV k="Discount for paying early, sent back to you" v={<span data-testid="deposit-discount">{fromE7(lastDeposit.discountStroops!, 7)} {inv.pay_symbol} <TxLink hash={lastDeposit.txHash} /></span>} />
                 )}
@@ -738,7 +753,7 @@ export function ClientCheckout({
                     k="Too much, sent back to you"
                     v={
                       <span data-testid="deposit-returned">
-                        {fromE7(lastDeposit.returned.amountStroops, 7)} {inv.pay_symbol} <TxLink hash={lastDeposit.returned.txHash} />
+                        {money(lastDeposit.returned.amountStroops, 7)} {inv.pay_symbol} <TxLink hash={lastDeposit.returned.txHash} />
                       </span>
                     }
                   />
@@ -803,7 +818,7 @@ export function ClientCheckout({
                       <span className="mt-1 block text-ink-soft">{fromE7(paidOut(i), 2)} {inv.pay_symbol} to the studio</span>
                       <span className="block text-ink-soft">{fromE7(milestoneShares[i]! - paidOut(i), 2)} {inv.pay_symbol} back to the client</span>
                     </span>
-                  ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
+                  ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : awarded(detail.milestoneReview?.[i]) ? <Badge tone="cobalt">Approved, file opening</Badge> : detail.milestoneReview?.[i]?.disputed ? <Badge tone="brick">Disputed</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
                 </li>
               ))}
             </ol>
@@ -820,7 +835,7 @@ export function ClientCheckout({
                   <span className="num shrink-0 text-right">
                     <span className="font-semibold">{pct(s.bps)}</span>
                     <span className="block text-[11px] text-ink-faint">
-                      {fromE7(splitShares[i] ?? 0n, 4)} {inv.pay_symbol}
+                      {money(splitShares[i] ?? 0n, 4)} {inv.pay_symbol}
                     </span>
                   </span>
                 </li>
@@ -865,7 +880,7 @@ function Shell({ children }: { children: ReactNode }) {
   const { mode } = useMode();
   return (
     <div className="min-h-screen">
-      <HeaderBar width="max-w-[760px]" brand={<Brand href={withMode("/", mode)} />} aside={<OpenStudioLink href={withMode("/", mode)} />}>
+      <HeaderBar width="max-w-[760px]" brand={<Brand href={withMode("/", mode)} />} aside={<OpenStudioLink href={withMode("/?tab=passkey", mode)} />}>
         <ModeToggle />
         <span className="whitespace-nowrap rounded-full border border-cobalt/25 bg-cobalt-wash px-2.5 py-1 font-semibold text-cobalt">Testnet Protocol 30</span>
       </HeaderBar>

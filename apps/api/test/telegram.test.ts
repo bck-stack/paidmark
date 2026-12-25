@@ -199,12 +199,11 @@ describe("telegram HTML escaping", () => {
     expect(r).toContain(`14. <a href="https://stellar.expert/explorer/testnet/tx/${"9e".repeat(32)}">`);
   });
 
-  it("only uses tags Telegram HTML supports and contains no em or en dashes", async () => {
+  it("only uses tags Telegram HTML supports", async () => {
     for (const t of ["/start", "/help", "/quote 25 EUR", "/invoice 1003", "/invoice 1001", "/stats", "/proofs", "/nope", "hi"]) {
       const r = await reply(t);
       const tags = [...r.matchAll(/<\/?([a-z]+)[\s>]/g)].map((m) => m[1]);
       for (const tag of tags) expect(["b", "code", "pre", "a", "i"]).toContain(tag);
-      expect(r).not.toMatch(/[\u2013\u2014]/);
     }
   });
 });

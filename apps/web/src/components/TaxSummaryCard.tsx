@@ -2,12 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { fromE7, taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@paidmark/sdk/browser";
 import { api, type AppState, type BookEntry } from "../api";
 import { usd } from "../format";
+import { useAmount, useMode } from "../mode";
 import { download } from "../receipts";
 import { Badge, Button, Card, CardHeader, ErrorNote } from "./ui";
 
 type Pick = (a: AssetTaxTotals) => bigint;
 
 function Tile({ label, assets, pick, usdE7, testId, tone = "ink" }: { label: string; assets: AssetTaxTotals[]; pick: Pick; usdE7?: bigint; testId: string; tone?: "ink" | "forest" | "cobalt" | "ochre" }) {
+  const money = useAmount();
+  const plain = useMode().mode === "plain";
   const color = { ink: "text-ink", forest: "text-forest", cobalt: "text-cobalt", ochre: "text-ochre" }[tone];
   return (
     <div className="min-w-0 rounded-lg border border-line px-4 py-3" data-testid={testId}>
@@ -15,8 +18,8 @@ function Tile({ label, assets, pick, usdE7, testId, tone = "ink" }: { label: str
       {assets.length === 0 && <p className="num mt-1 text-[18px] font-bold text-ink-faint">0</p>}
       {assets.map((a) => (
         <p key={a.asset} className={`num mt-1 text-[18px] leading-tight font-bold ${color}`}>
-          {fromE7(pick(a), 4)} <span className="text-[12px] font-semibold">{a.asset}</span>
-          <span className="block text-[11px] font-normal text-ink-faint">{pick(a).toString()} stroops</span>
+          {money(pick(a), 4)} <span className="text-[12px] font-semibold">{a.asset}</span>
+          {!plain && <span className="block text-[11px] font-normal text-ink-faint">{pick(a).toString()} stroops</span>}
         </p>
       ))}
       {usdE7 !== undefined && <p className="num mt-1 text-[12px] text-ink-soft">{usd(usdE7.toString(), 2)} at locked FX</p>}

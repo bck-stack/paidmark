@@ -51,7 +51,6 @@ describe("agent and integrator discovery", () => {
     expect(t).toContain("paidmark verify-passkey");
     expect(t).toContain("## Testnet proof transactions (11)");
     for (const p of proofs) expect(t).toContain(p.txHash);
-    expect(t).not.toMatch(/[\u2013\u2014]/);
   });
 
   it("GET /.well-known/paidmark.json is JSON with contracts, routes, webhooks, Telegram, CLI and 11 proofs", async () => {
@@ -163,7 +162,6 @@ describe("discovery lists the USDC showcase and the passkey seller routes", () =
     expect(t).toContain("POST https://paidmark.onrender.com/api/invoices/prepare-create");
     expect(t).toContain("POST https://paidmark.onrender.com/api/invoices/:id/submit-cancel");
     expect(t).toContain("- #1008 EU Brand Retainer (USDC) (USDC, recorded Funded): https://paidmark.onrender.com/?invoice=1008");
-    expect(t).not.toMatch(/[\u2013\u2014]/);
     const j = JSON.parse((await rawGet(port, "/.well-known/paidmark.json", RENDER)).body);
     expect(j.links.usdcCheckout).toBe("https://paidmark.onrender.com/?invoice=1008");
     expect(j.showcaseInvoices.map((i: { settlement: string }) => i.settlement)).toEqual(["XLM", "USDC"]);

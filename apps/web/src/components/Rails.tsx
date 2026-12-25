@@ -30,21 +30,13 @@ export function showcaseInvoice(state: AppState | null): InvoiceView | null {
   return state.invoices.find((i) => i.pay_symbol === "USDC" && (i.status === "Funded" || i.status === "PartiallyReleased")) ?? null;
 }
 
-const SPLIT_NAMES = ["Contractor", "Tax account", "Studio"];
-/** The API's default split, shown until the live showcase invoice has loaded. */
-const DEFAULT_SPLIT_BPS = [8_000, 1_500, 500];
-
-/**
- * First screen: the invoice as the client sees it. One press creates it on Testnet and opens its
- * checkout, where the visitor pays as the client. Below it, the live showcase that is already paid.
- */
-export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: AppState | null; wallet: WalletRecord | null; onOpenEscrow: (id: number) => void }) {
+/** Below the locked work on the first page: one press writes a new invoice to Testnet and opens its checkout, where the visitor pays as the client. */
+export function NewInvoiceLinks({ state, wallet }: { state: AppState | null; wallet: WalletRecord | null }) {
   const { mode } = useMode();
   const [busy, setBusy] = useState<PayAsset | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inv = showcaseInvoice(state);
   const rate = state ? Number(state.fx.eur_usd_e7) / Number(state.fx.usdc_usd_e7) : NaN;
-  const bps = inv?.splits.map((s) => Number(s.bps)) ?? DEFAULT_SPLIT_BPS;
   /** Euros first, as long as the demo client still has test EURC. */
   const euros = demoPaysEurc(state);
   const first: PayAsset = euros ? "EURC" : "USDC";
@@ -64,64 +56,22 @@ export function LiveCheckoutBanner({ state, wallet, onOpenEscrow }: { state: App
   };
 
   return (
-    <section className="min-w-0 rounded-2xl border border-line bg-white p-5 shadow-xl shadow-ink/5 sm:p-7" data-testid="live-checkout-banner">
-      <div className="flex items-start justify-between gap-3 text-[13px] text-ink-faint">
-        <span>What your client sees</span>
-        <span>Brand sheet, final files</span>
-      </div>
-      <a href={withMode("/?view=work", mode)} className="relative mt-3 block overflow-hidden rounded-xl border border-line" data-testid="hero-work-picture">
-        <img src="/work-locked.jpg" width={640} height={400} alt="The finished work, blurred until it is paid" className="block w-full" />
-        <span className="absolute inset-x-0 bottom-0 flex items-baseline justify-between bg-ink/70 px-4 py-2.5 text-white">
-          <span className="text-[14px]">Locked until paid</span>
-          <span className="num text-[22px] font-bold">2.00 EUR</span>
-        </span>
-      </a>
-      <a href={withMode("/?view=work", mode)} className="mt-4 block w-full rounded-xl border border-cobalt bg-cobalt py-3.5 text-center text-[16px] font-semibold text-white hover:bg-blue-800" data-testid="hero-work">
-        See the work, press your finger
-      </a>
-      <button type="button" onClick={() => void pay(first)} disabled={busy !== null} className="mt-3 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline" data-testid="hero-pay">
-        {busy === first ? "Writing the invoice to Stellar..." : euros ? "or start with a new invoice and pay 2.00 EURC" : `or start with a new invoice and pay ${Number.isFinite(rate) ? `${(2 * rate).toFixed(2)} ` : ""}USDC`}
-      </button>
-      {euros && (
-        <button
-          type="button"
-          onClick={() => void pay("USDC")}
-          disabled={busy !== null}
-          className="mt-1.5 block w-full text-center text-[14px] font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline"
-          data-testid="hero-pay-usdc"
-        >
-          {busy === "USDC" ? "Writing the invoice to Stellar..." : `the same in USDC: ${Number.isFinite(rate) ? (2 * rate).toFixed(2) : ""} at today's rate`}
-        </button>
-      )}
-      <p className="mt-2 text-center text-[13px] text-ink-faint">Test money. No app, no wallet, no sign-up.</p>
-      <ErrorNote error={error} />
-      <div className="mt-5 border-t border-line pt-4" data-testid="banner-split">
-        <p className="text-[13px] text-ink-soft">When the client approves the work, the money splits itself:</p>
-        <div className="mt-2.5 flex h-2 gap-1 overflow-hidden rounded-full" aria-hidden>
-          {bps.map((b, i) => (
-            <span key={i} className={["bg-cobalt", "bg-ochre", "bg-forest"][i % 3]} style={{ width: `${b / 100}%` }} />
-          ))}
-        </div>
-        <div className="num mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-soft">
-          {bps.map((b, i) => (
-            <span key={i}>
-              <span className="font-semibold text-ink">{b / 100}%</span> {SPLIT_NAMES[i] ?? `Recipient ${i + 1}`}
-            </span>
-          ))}
-        </div>
-      </div>
-      {inv && (
-        <p className="mt-4 text-[13px] text-ink-faint">
-          Already paid:{" "}
-          <a href={withMode(`/?invoice=${inv.id}`, mode)} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-checkout">
-            invoice #{inv.id}
-          </a>{" "}
-          <button type="button" onClick={() => onOpenEscrow(Number(inv.id))} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-escrow">
-            and its milestones
+    <div className="mt-6 text-[14px]" data-testid="new-invoice-links">
+      <p className="text-ink-soft">Or be the client from the start, with a new invoice over 2.00 EUR:</p>
+      <p className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1.5">
+        {(euros ? (["EURC", "USDC"] as const) : (["USDC"] as const)).map((asset) => (
+          <button key={asset} type="button" onClick={() => void pay(asset)} disabled={busy !== null} className="font-semibold text-cobalt hover:underline disabled:text-ink-faint disabled:no-underline" data-testid={asset === first ? "hero-pay" : "hero-pay-usdc"}>
+            {busy === asset ? "Writing the invoice to Stellar..." : asset === "EURC" ? "Pay 2.00 EURC" : `Pay ${Number.isFinite(rate) ? `${(2 * rate).toFixed(2)} ` : ""}USDC at today's rate`}
           </button>
-        </p>
-      )}
-    </section>
+        ))}
+        {inv && (
+          <a href={withMode(`/?invoice=${inv.id}`, mode)} className="font-semibold text-cobalt hover:underline" data-testid="banner-open-checkout">
+            Open invoice #{inv.id}, paid already
+          </a>
+        )}
+      </p>
+      <ErrorNote error={error} />
+    </div>
   );
 }
 

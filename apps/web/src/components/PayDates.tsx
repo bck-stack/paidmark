@@ -1,9 +1,11 @@
 import { bpsShare, fromE7, payStage, type PayStage } from "@paidmark/sdk/browser";
 import type { InvoiceView } from "../api";
 import { currencyLabel, dayTime, pct } from "../format";
+import { useAmount } from "../mode";
 
 /** What the invoice costs on which day, fixed when it was created. Nothing for an invoice without dates. */
 export function PayDates({ inv, dueStroops }: { inv: InvoiceView; dueStroops: string }) {
+  const money = useAmount();
   const { early_until, early_bps, due_ts, late_bps } = inv.dates;
   const hasEarly = early_until !== "0";
   const hasDue = due_ts !== "0";
@@ -37,7 +39,7 @@ export function PayDates({ inv, dueStroops }: { inv: InvoiceView; dueStroops: st
       )}
       <p className="mt-2 text-[13px] text-ink-soft" data-testid="pay-dates-note">
         {now === "early"
-          ? `Send the full ${fromE7(dueStroops, 4)} ${inv.pay_symbol}. The contract looks at the date and sends ${pct(early_bps)}, ${fromE7(back, 4)} ${inv.pay_symbol}, back to you in the same transaction.`
+          ? `Send the full ${money(dueStroops)} ${inv.pay_symbol}. The contract looks at the date and sends ${pct(early_bps)}, ${money(back)} ${inv.pay_symbol}, back to you in the same transaction.`
           : now === "late"
             ? `This invoice was due on ${dayTime(due_ts)}. The amount below includes the ${pct(late_bps)} for a late payment.`
             : hasDue

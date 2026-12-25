@@ -134,7 +134,7 @@ export function PageShell({ children, wide = false }: { children: ReactNode; wid
   const width = wide ? "max-w-[1200px]" : "max-w-[860px]";
   return (
     <div className="min-h-screen">
-      <HeaderBar width={width} brand={<Brand href={withMode("/", mode)} tagline={copy.headerTagline} />} aside={<OpenStudioLink href={withMode("/", mode)} />}>
+      <HeaderBar width={width} brand={<Brand href={withMode("/", mode)} tagline={copy.headerTagline} />} aside={<OpenStudioLink href={withMode("/?tab=passkey", mode)} />}>
         <ModeToggle />
         <LiveStatsLink />
         <TelegramLink />

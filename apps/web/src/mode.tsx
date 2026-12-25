@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { fromE7 } from "@paidmark/sdk/browser";
 
 /**
  * Plain English vs Technical copy. Persisted in localStorage and mirrored
@@ -26,11 +27,11 @@ export const COPY = {
     testnetBadge: "Test money only",
     heroTitle: "Your client pays. The file opens.",
     heroSubtitle:
-      "Bill in euros and send one link. The client sees your finished work locked, then approves it with a fingerprint. That one payment reaches you and opens the file, or neither happens.",
+      "Bill in euros and send one link. The client sees your finished work locked and approves it with a fingerprint. The file opens on their device, which checks every piece of it: all right, and you are paid; one wrong, and the money goes back.",
     heroPoints: [
-      ["A wrong payment comes back.", "Every invoice has its own address and needs no memo. Whatever is sent above the amount returns in the same transaction."],
+      ["A wrong payment comes back.", "Every invoice has its own address and needs no memo. Whatever is sent above the amount returns in the transaction that pays the invoice."],
       ["Euros stay euros.", "One euro is one EURC, or the client pays USDC at today's rate. No wallet, no fee."],
-      ["Fair to both sides.", "The client looks before the money goes out and can object. A studio that hears nothing for 7 days can collect."],
+      ["Fair to both sides.", "The client looks before approving, and a broken file proves itself to the contract. A studio that hears nothing for 7 days can collect."],
     ],
     tabs: { passkey: "1. Sign in with Face ID", invoice: "2. Bill a Client", escrow: "3. Get Paid & Split", proofs: "4. Proof It Is Real" },
     selfTestTitle: "Check that it all works live (5 seconds)",
@@ -87,12 +88,12 @@ export const COPY = {
   technical: {
     headerTagline: "Stablecoin invoicing and milestone escrow",
     testnetBadge: "Testnet only",
-    heroTitle: "release_milestone pays the studio and publishes the file key.",
+    heroTitle: "A fair exchange of a file for money, settled by the contract.",
     heroSubtitle:
-      "The delivery is AES-256-GCM sealed and its key hash is on the ledger. The key travels in the call that moves the money, so both land in one transaction or neither does. Payer and seller are passkey accounts (CAP-51); invoices settle 1:1 in EURC, or in USDC at a live rate.",
+      "The delivery is sealed in 4 KB pieces (SHA-256 in counter mode) under a Merkle root on the ledger. release_milestone sets the money aside, open_delivery publishes the key, and the client's device checks every piece. settle_delivery pays the studio; prove_bad_piece opens one piece inside the contract and refunds the client. Accounts are passkeys (CAP-51); invoices settle 1:1 in EURC, or in USDC at a live rate.",
     heroPoints: [
       ["fund_from_box(invoice, payer):", "a plain transfer to a contract address derived from both funds the invoice without a memo or a signature, and any excess returns to that payer in the same transaction."],
-      ["mark_milestone_delivered(file_hash):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. A dispute ends by offer_split from both sides, by the arbiter the invoice names, or at its deadline by the split it fixed at creation (settle_lapsed_dispute)."],
+      ["mark_milestone_delivered(file_hash, key_hash, pieces_root):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. A dispute ends by offer_split from both sides, by the arbiter the invoice names, or at its deadline by the split it fixed at creation (settle_lapsed_dispute)."],
     ],
     tabs: { passkey: "1. Passkey Wallet", invoice: "2. Issue & Fund Invoice", escrow: "3. Milestones & Escrow", proofs: "4. On-Chain Proofs" },
     selfTestTitle: "5-second self-test",
@@ -163,6 +164,20 @@ export function ModeProvider({ children }: { children: ReactNode }) {
 
 export function useMode(): ModeValue {
   return useContext(ModeContext);
+}
+
+/** Plain mode shows an amount of money with two digits, rounded; the other one shows what the ledger holds. */
+export function useAmount(): (units: bigint | string | number, digits?: number) => string {
+  const { mode } = useMode();
+  return useCallback(
+    (units, digits = 7) => {
+      const v = BigInt(units);
+      const cents = fromE7(v < 0n ? v - 50_000n : v + 50_000n, 2);
+      // An amount below half a cent is still an amount.
+      return mode === "plain" && (v === 0n || !/^-?0\.00$/.test(cents)) ? cents : fromE7(v, digits);
+    },
+    [mode],
+  );
 }
 
 /** Keeps the current mode when linking to another view of the app. */

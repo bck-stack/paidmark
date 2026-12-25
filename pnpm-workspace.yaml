@@ -5,3 +5,6 @@ packages:
 onlyBuiltDependencies:
   - esbuild
   - "@tailwindcss/oxide"
+# pdfjs-dist draws with this native library outside a browser. Paidmark reads PDFs only in the browser.
+overrides:
+  "@napi-rs/canvas": "-"

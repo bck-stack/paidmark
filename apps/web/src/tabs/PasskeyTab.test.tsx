@@ -13,7 +13,9 @@ vi.mock("../wallet", () => ({
   createInstantPasskey: vi.fn(),
   forgetWallet: vi.fn(),
   isBrowserPasskeyAvailable: vi.fn(async () => false),
-  rotatedWallet: vi.fn(),
+  loadWaitingKey: vi.fn(async () => null),
+  saveWaitingKey: vi.fn(),
+  dropWaitingKey: vi.fn(),
   saveWallet: vi.fn(),
   signChallenge: vi.fn(),
   toMeta: vi.fn(),
@@ -28,6 +30,9 @@ function renderTab(withWallet: boolean) {
       rpIdHashHex: null,
       guardian: null,
       guardianIsApiGuardian: false,
+      recoveryDelaySecs: 0,
+      requireVerification: false,
+      recovery: null,
       authCount: 0,
       rotationCount: 0,
       createdLedger: 1,
@@ -82,10 +87,12 @@ describe("PasskeyTab recovery", () => {
     };
     render(<ModeProvider><Page /></ModeProvider>);
     fireEvent.click(screen.getByTestId("recovery-own"));
+    fireEvent.change(screen.getByTestId("recovery-wait"), { target: { value: "172800" } });
     fireEvent.click(screen.getByTestId("create-instant"));
     const card = await screen.findByTestId("recovery-file", undefined, { timeout: 10_000 });
     expect(card.textContent).toContain("Save your recovery file now");
     const body = calls.find((c) => c.path === "/api/passkey/deploy")!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ recoveryDelaySecs: 172_800, requireVerification: false });
     expect(body.guardian).toMatch(/^G[A-Z2-7]{55}$/);
     expect(body.enableGuardian).toBeUndefined();
     expect(JSON.stringify(calls)).not.toMatch(/\bS[A-Z2-7]{55}\b/);

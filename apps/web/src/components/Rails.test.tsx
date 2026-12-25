@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CCTP_STELLAR_TESTNET, contractToBytes32Hex } from "@paidmark/sdk/browser";
-import { COPY, ModeProvider } from "../mode";
+import { ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
 import { MY_PASSKEY, fakeSig, makeInvoice, makeState, makeWallet } from "../test/fixtures";
-import { AnchorCard, CctpPanel, EmbedSnippet, LiveCheckoutBanner, showcaseInvoice } from "./Rails";
+import { AnchorCard, CctpPanel, EmbedSnippet, NewInvoiceLinks, showcaseInvoice } from "./Rails";
 import { SavingsCalculator } from "./SavingsCalculator";
 
 vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
@@ -12,10 +12,6 @@ vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));
 const wrap = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
 
 describe("rails copy", () => {
-  it("says that the client's approval pays out, as release_milestone requires", () => {
-    expect(COPY.plain.heroSubtitle).toContain("approves it with a fingerprint. That one payment reaches you");
-  });
-
   it("shows the USDC settlement first and the third-party ramp cost inside the Paidmark card", () => {
     wrap(<SavingsCalculator state={makeState()} />);
     const card = screen.getByTestId("savings-rail-paidmark");
@@ -35,31 +31,24 @@ describe("rails copy", () => {
 });
 
 describe("landing flow", () => {
-  it("shows the client's invoice, its split and the showcase that is already paid", () => {
-    const inv = makeInvoice({ id: "1008", pay_symbol: "USDC", status: "Funded", funded_amount: "53421048" });
-    const state = makeState([inv]);
+  it("opens the showcase that is already paid, or starts with a new invoice", () => {
+    const state = makeState([makeInvoice({ id: "1008", pay_symbol: "USDC", status: "Funded", funded_amount: "53421048" })]);
     expect(showcaseInvoice(state)?.id).toBe("1008");
-    const onOpen = vi.fn();
-    wrap(<LiveCheckoutBanner state={state} wallet={null} onOpenEscrow={onOpen} />);
+    wrap(<NewInvoiceLinks state={state} wallet={null} />);
     expect(screen.getByTestId("banner-open-checkout").getAttribute("href")).toBe("/?invoice=1008&mode=plain");
-    expect(screen.getByTestId("hero-work").getAttribute("href")).toBe("/?view=work&mode=plain");
-    expect(screen.getByTestId("hero-pay").textContent).toBe("or start with a new invoice and pay 2.00 EURC");
-    const split = screen.getByTestId("banner-split").textContent!;
-    for (const share of ["80%", "15%", "5%"]) expect(split).toContain(share);
-    fireEvent.click(screen.getByTestId("banner-open-escrow"));
-    expect(onOpen).toHaveBeenCalledWith(1008);
+    expect(screen.getByTestId("hero-pay").textContent).toBe("Pay 2.00 EURC");
   });
 
   it("leads with EURC while the demo has enough test EURC to pay the invoice, and with USDC after that", () => {
-    const { rerender } = wrap(<LiveCheckoutBanner state={makeState()} wallet={null} onOpenEscrow={vi.fn()} />);
-    expect(screen.getByTestId("hero-pay-usdc").textContent).toMatch(/the same in USDC: \d\.\d\d at today's rate/);
+    const { rerender } = wrap(<NewInvoiceLinks state={makeState()} wallet={null} />);
+    expect(screen.getByTestId("hero-pay-usdc").textContent).toMatch(/^Pay \d\.\d\d USDC at today's rate$/);
     rerender(
       <ModeProvider>
-        <LiveCheckoutBanner state={{ ...makeState(), demoEurcStroops: "19999999" }} wallet={null} onOpenEscrow={vi.fn()} />
+        <NewInvoiceLinks state={{ ...makeState(), demoEurcStroops: "19999999" }} wallet={null} />
       </ModeProvider>,
     );
     expect(screen.queryByTestId("hero-pay-usdc")).toBeNull();
-    expect(screen.getByTestId("hero-pay").textContent).toMatch(/pay \d\.\d\d USDC/);
+    expect(screen.getByTestId("hero-pay").textContent).toMatch(/^Pay \d\.\d\d USDC/);
   });
 
   it.each([
@@ -70,7 +59,7 @@ describe("landing flow", () => {
       url === "/api/state" && stock ? new Response(JSON.stringify({ ...makeState(), ...stock })) : Response.json({ error: "relayer busy" }, { status: 503 }),
     );
     vi.stubGlobal("fetch", fetchMock);
-    wrap(<LiveCheckoutBanner state={null} wallet={null} onOpenEscrow={vi.fn()} />);
+    wrap(<NewInvoiceLinks state={null} wallet={null} />);
     expect(screen.queryByTestId("banner-open-checkout")).toBeNull();
     fireEvent.click(screen.getByTestId("hero-pay"));
     expect(await screen.findByText(/relayer busy/)).toBeTruthy();

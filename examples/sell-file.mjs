@@ -4,9 +4,9 @@
  *   node examples/sell-file.mjs ./artwork.zip 2      (needs pnpm build for the SDK)
  *
  * It creates an invoice, prints the buyer's link, waits for the payment into
- * escrow, locks the file with a key made for this buyer and delivers it. The
- * payment out of escrow publishes that key, so every sale needs a new one:
- * call `sell` once per buyer and never reuse a locked copy.
+ * escrow, locks the file with a key made for this buyer and delivers it. After
+ * the approval that key goes on the ledger for everybody to read, so every sale
+ * needs a new one: call `sell` once per buyer and never reuse a locked copy.
  *
  * The seller is an account with a key in this process, for Testnet. Keep the
  * key somewhere safe before you use more than one run of it.
@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bytesToHex, createSoftwarePasskey, hexToBytes, makeParcel, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
+import { bytesToHex, createSoftwarePasskey, cutFile, hexToBytes, makeParcel, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,9 +50,10 @@ export async function sell(api, seller, { file, name, type = "application/octet-
   while ((await read()).invoice.status === "Draft") await sleep(3_000);
 
   const { contracts } = await call(`${api}/.well-known/paidmark.json`);
-  const parcel = await makeParcel({ escrow: contracts["paidmark-escrow"], invoice: id, milestone: 0, name, type, file, linkSecret });
-  // First the hashes on the ledger, signed by the seller. Then the locked file.
-  const prep = await call(`${api}/api/invoices/${id}/milestones/0/deliver/prepare`, { fileHash: await parcelHash(parcel.slip), keyHash: parcel.slip.key });
+  const parcel = await makeParcel({ escrow: contracts["paidmark-escrow"], invoice: id, milestone: 0, name, type, file, linkSecret, samples: cutFile(file, name) });
+  // First the hashes on the ledger, signed by the seller. Then the locked file, of which the buyer may
+  // open five parts (text, Office files and ZIP archives can be cut here).
+  const prep = await call(`${api}/api/invoices/${id}/milestones/0/deliver/prepare`, { fileHash: await parcelHash(parcel.slip), keyHash: parcel.slip.key, piecesRoot: parcel.slip.pieces });
   const delivered = await call(`${api}/api/invoices/${id}/milestones/submit`, await seller.sign(prep));
   const sent = await fetch(`${api}/api/invoices/${id}/milestones/0/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: packParcel(parcel) });
   if (!sent.ok) throw new Error((await sent.json()).error);

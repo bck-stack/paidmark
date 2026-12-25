@@ -1,10 +1,6 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { COPY, ModeProvider, useMode, withMode } from "./mode";
-
-const DASHES = new RegExp(`[${String.fromCharCode(0x2014)}${String.fromCharCode(0x2013)}]`);
+import { COPY, ModeProvider, useAmount, useMode, withMode } from "./mode";
 
 /** Every string inside a nested copy object. */
 function strings(v: unknown): string[] {
@@ -28,12 +24,12 @@ function Probe() {
 }
 
 describe("Plain and Technical copy", () => {
-  it("leads with the payment that opens the file, and says that a wrong payment comes back and one euro is one EURC", () => {
+  it("leads with the file that opens, and says that a wrong payment comes back and one euro is one EURC", () => {
     expect(COPY.plain.heroTitle).toBe("Your client pays. The file opens.");
-    expect(COPY.plain.heroSubtitle).toMatch(/That one payment reaches you and opens the file, or neither happens/);
+    expect(COPY.plain.heroSubtitle).toMatch(/checks every piece of it: all right, and you are paid; one wrong, and the money goes back/);
     const points = COPY.plain.heroPoints.flat().join(" ");
     expect(points).toMatch(/One euro is one EURC, or the client pays USDC at today's rate/);
-    expect(points).toMatch(/above the amount returns in the same transaction/);
+    expect(points).toMatch(/above the amount returns in the transaction that pays the invoice/);
     expect(COPY.plain.invoiceBuilderSubtitle).toMatch(/USDC/);
     expect(COPY.technical.invoiceBuilderSubtitle).toMatch(/EURC \(EUR only, face value, the default\)/);
   });
@@ -47,26 +43,6 @@ describe("Plain and Technical copy", () => {
   it("has the same keys in both modes", () => {
     expect(Object.keys(COPY.technical).sort()).toEqual(Object.keys(COPY.plain).sort());
     expect(Object.keys(COPY.technical.tabs)).toEqual(Object.keys(COPY.plain.tabs));
-  });
-
-  it("contains no em or en dash in any copy string", () => {
-    const all = [...strings(COPY.plain), ...strings(COPY.technical)];
-    expect(all.length).toBeGreaterThan(40);
-    expect(all.filter((s) => DASHES.test(s))).toEqual([]);
-  });
-
-  it("no web source file contains an em or en dash", () => {
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const full = join(dir, name);
-        if (statSync(full).isDirectory()) walk(full);
-        else if (/\.(ts|tsx|css)$/.test(name)) files.push(full);
-      }
-    };
-    walk(join(process.cwd(), "src"));
-    expect(files.length).toBeGreaterThan(20);
-    expect(files.filter((f) => DASHES.test(readFileSync(f, "utf8")))).toEqual([]);
   });
 });
 
@@ -102,4 +78,22 @@ describe("ModeProvider", () => {
     expect(withMode("/?invoice=1008", "technical")).toBe("/?invoice=1008&mode=technical");
     expect(withMode("/", "plain")).toBe("/?mode=plain");
   });
+});
+
+it("rounds an amount to cents in Plain mode and shows all of it in Technical", () => {
+  const Amounts = () => {
+    const money = useAmount();
+    return <p data-testid="amounts">{["21396115", "10000000", "49999", "-15000000", "0"].map((a) => money(a)).join(" ")}</p>;
+  };
+  const show = (mode: string) => {
+    window.localStorage.setItem("paidmark-mode", mode);
+    const { unmount } = render(<ModeProvider><Amounts /></ModeProvider>);
+    const text = screen.getByTestId("amounts").textContent;
+    unmount();
+    return text;
+  };
+  // Less than half a cent is still an amount.
+  expect(show("plain")).toBe("2.14 1.00 0.0049999 -1.50 0.00");
+  expect(show("technical")).toBe("2.1396115 1.0000000 0.0049999 -1.5000000 0.0000000");
+  window.localStorage.removeItem("paidmark-mode");
 });

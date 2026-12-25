@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { fromE7 } from "@paidmark/sdk/browser";
 import { api, type AuditReport } from "../api";
-import { useMode } from "../mode";
+import { useAmount, useMode } from "../mode";
 import { Badge, Button, Card, CardHeader, ErrorNote } from "./ui";
 
 /** Recomputes every invoice of the escrow from the contract's own storage and compares the total with its balance. */
 export function BooksCheck() {
   const { mode } = useMode();
+  const money = useAmount();
   const [report, setReport] = useState<AuditReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +51,7 @@ export function BooksCheck() {
                 <li key={t.token} className="flex flex-wrap justify-between gap-2 px-3 py-2">
                   <span className="font-semibold">{t.symbol}</span>
                   <span className="num">
-                    owed {fromE7(t.held, 7)}, held {fromE7(t.balance, 7)}
+                    owed {money(t.held, 7)}, held {money(t.balance, 7)}
                   </span>
                 </li>
               ))}

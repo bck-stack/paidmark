@@ -1,11 +1,13 @@
 /** Small marked previews of a finished file, made on this device. */
-import { PARCEL_MAX_PREVIEW_BYTES, PARCEL_MAX_SQUARES_BYTES, squareBox, type SquareGrid } from "@paidmark/sdk/browser";
+import { PARCEL_MAX_PREVIEW_BYTES, PARCEL_MAX_SAMPLES_BYTES, cutFile, squareBox, type CutSamples, type PictureGrid } from "@paidmark/sdk/browser";
 
 const MAX_SIDE = 900;
 const TEXT_LINES = 24;
-/** Squares of a picture: about this many, and no larger than this side in all. */
+/** Squares of a picture: about this many. */
 const SQUARES = 40;
-const MAX_CUT_SIDE = 2_400;
+/** What every browser can draw on one canvas. */
+const MAX_PIXELS = 16_000_000;
+const MAX_SQUARE_SIDE = 16_000;
 /** Kinds of pictures that every decoder draws the same way. */
 const CUT_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
@@ -14,6 +16,9 @@ export interface Preview {
   type: string;
   url: string;
 }
+
+/** Parts of the work, before their sizes are known to the slip. */
+export type Samples = Omit<CutSamples, "grid"> & { grid: PictureGrid | null };
 
 const dataUrl = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -47,7 +52,7 @@ function mark(ctx: CanvasRenderingContext2D, width: number, height: number): voi
 }
 
 /** The canvas as WebP; Safari writes none and answers with PNG, so it gets JPEG. */
-async function encode(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
+export async function encode(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
   for (const type of ["image/webp", "image/jpeg"]) {
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
     if (blob?.type === type) return blob;
@@ -94,42 +99,73 @@ export async function picturePreview(file: Blob): Promise<Preview> {
   return finish(drawn(img, w * scale, h * scale));
 }
 
-export type CutPicture = Omit<SquareGrid, "hashes"> & { parts: Uint8Array[] };
+/** The whole of a picture as a blur: colours and masses, no detail. */
+export function blurred(whole: HTMLCanvasElement): Promise<Preview> {
+  const h = whole.height / whole.width;
+  // Fewer pixels than the page shows.
+  return finish(drawn(drawn(whole, 40, 40 * h), 800, 800 * h), false);
+}
+
+/** `n` parts of a canvas as pictures, or null when this browser cannot write one. */
+export async function cutCanvas(whole: HTMLCanvasElement, cols: number, rows: number, quality: number): Promise<{ type: string; parts: Uint8Array[] } | null> {
+  const parts: Uint8Array[] = [];
+  let type = "";
+  for (let n = 0; n < cols * rows; n++) {
+    const { x, y, w, h } = squareBox({ cols, rows, width: whole.width, height: whole.height }, n);
+    const part = document.createElement("canvas");
+    part.width = w;
+    part.height = h;
+    part.getContext("2d")!.drawImage(whole, x, y, w, h, 0, 0, w, h);
+    const blob = await encode(part, quality);
+    if (!blob) return null;
+    type = blob.type;
+    parts.push(new Uint8Array(await blob.arrayBuffer()));
+  }
+  return { type, parts };
+}
 
 /**
  * A picture for the client to try before paying: one blurred view of the
- * whole, and squares of the real thing. Null for a file that is no such picture.
+ * whole, and squares of the real thing in its own pixels. A very large picture
+ * is made smaller, just enough for its squares to fit. Null for a file that is
+ * no such picture.
  */
-export async function cutPicture(file: File): Promise<{ preview: Preview; squares: CutPicture } | null> {
+async function cutPicture(file: File): Promise<Work | null> {
   if (!CUT_TYPES.has(file.type)) return null;
   const img = await decoded(file).catch(() => null);
   if (!img?.naturalWidth) return null;
-  const scale = Math.min(1, MAX_CUT_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-  const whole = drawn(img, img.naturalWidth * scale, img.naturalHeight * scale);
-  const { width, height } = whole;
-  const rows = Math.max(1, Math.min(12, Math.round(Math.sqrt((SQUARES * height) / width))));
-  const cols = Math.max(1, Math.min(12, Math.round(SQUARES / rows), width));
-  if (height < rows || width / cols < 24 || height / rows < 24) return null;
-  for (const quality of [0.92, 0.75, 0.5]) {
-    const parts: Uint8Array[] = [];
-    let type = "";
-    for (let n = 0; n < cols * rows; n++) {
-      const { x, y, w, h } = squareBox({ cols, rows, width, height }, n);
-      const part = document.createElement("canvas");
-      part.width = w;
-      part.height = h;
-      part.getContext("2d")!.drawImage(whole, x, y, w, h, 0, 0, w, h);
-      const blob = await encode(part, quality);
-      if (!blob) return null;
-      type = blob.type;
-      parts.push(new Uint8Array(await blob.arrayBuffer()));
+  let scale = Math.min(1, MAX_SQUARE_SIDE / Math.max(img.naturalWidth, img.naturalHeight), Math.sqrt(MAX_PIXELS / (img.naturalWidth * img.naturalHeight)));
+  for (let tries = 6; tries > 0; tries--, scale *= 0.75) {
+    const whole = drawn(img, img.naturalWidth * scale, img.naturalHeight * scale);
+    const { width, height } = whole;
+    const rows = Math.max(1, Math.min(12, Math.round(Math.sqrt((SQUARES * height) / width))));
+    const cols = Math.max(1, Math.min(12, Math.round(SQUARES / rows), width));
+    if (width / cols < 24 || height / rows < 24) return null;
+    for (const quality of [0.92, 0.82]) {
+      const cut = await cutCanvas(whole, cols, rows, quality);
+      if (!cut) return null;
+      if (cut.parts.reduce((n, p) => n + p.length, 0) > PARCEL_MAX_SAMPLES_BYTES) continue;
+      return { preview: await blurred(whole), samples: { grid: { cols, rows, width, height }, type: cut.type, labels: cut.parts.map(() => ""), parts: cut.parts } };
     }
-    if (parts.reduce((n, p) => n + p.length, 0) > PARCEL_MAX_SQUARES_BYTES) continue;
-    // Fewer pixels than the page shows: colours and masses, no detail.
-    const dim = drawn(whole, 40, (40 * height) / width);
-    return { preview: await finish(drawn(dim, 800, (800 * height) / width), false), squares: { cols, rows, width, height, type, parts } };
   }
   return null;
+}
+
+/** What the client sees before paying: a look at the whole, and parts of it to open. */
+export interface Work {
+  preview: Preview | null;
+  samples: Samples | null;
+}
+
+/** Prepares any file. A kind that cannot be cut on this device has no samples, and maybe a marked preview. */
+export async function prepareWork(file: File): Promise<Work> {
+  const picture = await cutPicture(file);
+  if (picture) return picture;
+  const cutMedia = await import("./mediaSamples").then((m) => m.cutMedia(file)).catch(() => null);
+  if (cutMedia) return cutMedia;
+  const samples = cutFile(new Uint8Array(await file.arrayBuffer()), file.name);
+  if (samples) return { preview: null, samples };
+  return { preview: await autoPreview(file), samples: null };
 }
 
 /** The first lines of a text on a marked page. */
@@ -148,7 +184,7 @@ async function textPreview(file: Blob): Promise<Preview> {
 }
 
 /** A preview of what the browser can draw itself; null for every other kind of file. */
-export async function autoPreview(file: File): Promise<Preview | null> {
+async function autoPreview(file: File): Promise<Preview | null> {
   if (file.type.startsWith("image/")) return picturePreview(file).catch(() => null);
   if (file.type.startsWith("text/") || /\.(txt|md|csv|json)$/i.test(file.name)) return textPreview(file);
   return null;

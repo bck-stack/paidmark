@@ -5,6 +5,7 @@ import type {
   CanonicalReceipt,
   HeartbeatRun,
   Deployment,
+  PriceTag,
   EscrowStatsJson,
   FxHealthJson,
   FxQuoteJson,
@@ -674,6 +675,9 @@ export interface ApiService {
     rpId?: string;
     challengeHex32: string;
   } & WebAuthnSigDataJson): Promise<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>;
+  escrowId(): string;
+  /** What the example shop sells, signed by the demo studio. */
+  demoPriceTag(): Promise<PriceTag>;
   createInvoice(input: CreateInvoiceInput): Promise<{ invoiceId: number; muxedAddress: string; txHash: string; tx: TxInfo; quote: FxQuoteJson; cancelCode: string }>;
   fundDemo(id: number, payWith?: PaySymbol): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
   fundWarm(id: number, payWith?: PaySymbol): Promise<{ topUpTxHash: string | null }>;
@@ -732,7 +736,8 @@ export interface ApiService {
   /** Every invoice and token balance of the escrow, recomputed from its own storage. */
   audit(): Promise<AuditReport>;
   /** Every paid invoice with its receipts and transactions. */
-  books(): Promise<BookEntry[]>;
+  /** Invoices with a number above `after`; `next` is the `after` of the following page. */
+  booksPage(after: number, limit: number): Promise<{ entries: BookEntry[]; next: number | null }>;
   statsCheck(): Promise<HeartbeatRun>;
   /** Arbiter-signed `refund_unallocated_deposit` of a verified, unallocated W... transfer back to its sender. */
   refundUnallocated(id: number, input: RefundUnallocatedInput): Promise<RefundUnallocatedResult>;

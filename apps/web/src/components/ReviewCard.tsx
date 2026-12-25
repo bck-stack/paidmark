@@ -178,7 +178,7 @@ export function ReviewCard({
         </span>
       </div>
 
-      {delivered && <DeliveredWork key={`work-${index}`} id={id} index={index} label={label} ledgerHash={review.file_hash ?? null} keyHash={review.key_hash ?? null} released={false} arbiter={disputed && isArbiter} />}
+      {delivered && <DeliveredWork key={`work-${index}`} id={id} index={index} label={label} symbol={inv.pay_symbol} review={review} arbiter={disputed && isArbiter} />}
       {delivered && review.file_hash && !plain && (
         <p className="mono text-[11px] break-all text-ink-faint" data-testid="review-hash">
           mark_milestone_delivered, SHA-256 {review.file_hash}
@@ -191,7 +191,7 @@ export function ReviewCard({
             ? `Nobody settled it in time, so the terms of this invoice apply: of ${money(share)}, ${undecided}.`
             : `${money(share)} stays locked while the two sides settle it.${inv.arbiter ? ` ${demoArbiter ? "The demo arbiter" : `The arbiter you both know, ${inv.arbiter.slice(0, 5)}...${inv.arbiter.slice(-4)},`} can decide too.` : " This invoice has no arbiter."} If nothing is settled in ${timeLeft(settleBy - now)}, ${undecided}.`
           : reviewOpen
-            ? `Approve, and ${money(share)} goes out now. If something is wrong, say so within this time and the money stays locked. Without an answer the studio may collect it afterwards.`
+            ? `${review.key_hash ? `Approve, and the file opens on your device. It checks every piece, and ${money(share)} goes out when all are as promised.` : `Approve, and ${money(share)} goes out now.`} If something is wrong, say so within this time and the money stays locked. Without an answer the studio may collect it afterwards.`
             : delivered
               ? `Nobody objected in time, so ${money(share)} may go to the studio now.`
               : waiting && looks < GIVE_UP_AFTER
@@ -214,12 +214,17 @@ export function ReviewCard({
             <p className="text-[13px] font-semibold">{demoArbiter ? "Or play the arbiter. How do you decide?" : "For the arbiter of this invoice"}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button variant="cobalt" onClick={() => onDecide(false)} busy={busy === "decide-client"} disabled={busy !== null} testId="arbiter-client">
-                The client is right: refund {money(held)}
+                The client is right: refund {money(share)}{held > share ? ` and the ${money(held - share)} of the open milestones` : ""}
               </Button>
               <Button variant="secondary" onClick={() => onDecide(true)} busy={busy === "decide-studio"} disabled={busy !== null} testId="arbiter-studio">
                 The studio is right: pay {money(share)}
               </Button>
             </div>
+            {held > share && (
+              <p className="mt-2 text-[12px] text-ink-soft" data-testid="arbiter-scope">
+                The dispute is about {money(share)}. A decision for the client ends the invoice, so what is still locked for later milestones goes back as well.
+              </p>
+            )}
             <p className="mt-2 text-[12px] text-ink-faint">{demoArbiter ? "On this demo the arbiter's test key signs what you choose. On a real invoice the client and the studio cannot press these." : "Only the signature of that address counts. Nobody else can decide, not even this service."}</p>
           </div>
         )

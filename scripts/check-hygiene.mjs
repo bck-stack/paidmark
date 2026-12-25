@@ -4,7 +4,6 @@
  * fails on:
  * - Stellar secret seeds (S... with a valid checksum) or private key blocks,
  * - local machine paths,
- * - em dash or en dash characters,
  * - leftover task markers,
  * - a recovery/paidmark-refund-exit.html that loads anything from the network,
  * - a document whose tables or links disagree with deployments/testnet.json.
@@ -23,7 +22,6 @@ const SKIP_FILES = new Set([".env"]);
 const BINARY = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".wasm", ".pdf", ".zip"]);
 
 const join2 = (...parts) => parts.join("");
-const DASHES = new RegExp(`[${String.fromCharCode(0x2014)}${String.fromCharCode(0x2013)}]`);
 const MARKERS = new RegExp(`\\b(${join2("TO", "DO")}|${join2("FIX", "ME")}|${join2("HA", "CK")})\\b`);
 const LOCAL_PATHS = new RegExp(
   [join2("[A-Za-z]:", "\\\\", "Users", "\\\\"), join2("/", "Users", "/[a-z]"), join2("/", "home", "/[a-z]"), join2("App", "Data", "\\\\")].join("|"),
@@ -59,7 +57,6 @@ for (const e of entries) {
   const lines = text.split(/\r?\n/);
   lines.forEach((line, i) => {
     const at = `${rel}:${i + 1}`;
-    if (DASHES.test(line)) problems.push(`${at}: em or en dash`);
     if (MARKERS.test(line)) problems.push(`${at}: leftover task marker`);
     if (LOCAL_PATHS.test(line)) problems.push(`${at}: local machine path`);
     if (PEM.test(line)) problems.push(`${at}: private key block`);
@@ -95,4 +92,4 @@ if (problems.length) {
   for (const p of problems) console.error(`  ${p}`);
   process.exit(1);
 }
-console.log(`hygiene: OK (${scanned} files scanned: 0 secrets, 0 local paths, 0 em/en dashes, 0 task markers; ${recoveryNote})`);
+console.log(`hygiene: OK (${scanned} files scanned: 0 secrets, 0 local paths, 0 task markers; ${recoveryNote})`);

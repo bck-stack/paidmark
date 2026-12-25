@@ -88,6 +88,6 @@ describe("BooksCheck", () => {
     const result = await screen.findByTestId("audit-result");
     expect(result.textContent).toContain(text);
     expect(result.textContent).toContain("217 comparisons");
-    expect(result.textContent).toContain("owed 5.0000000, held 5.0000000");
+    expect(result.textContent).toContain("owed 5.00, held 5.00");
   });
 });

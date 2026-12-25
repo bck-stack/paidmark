@@ -11,12 +11,12 @@ import { ModeProvider } from "./mode";
 import { mockFetch } from "./test/fetchMock";
 import { MY_PASSKEY, TX, makeWallet } from "./test/fixtures";
 
-const prover = vi.hoisted(() => ({ loadProver: vi.fn(async () => []), proveIncome: vi.fn(async () => ({ a: "aa", b: "bb", c: "cc" })) }));
+const prover = vi.hoisted(() => ({ preloadProver: vi.fn(), loadProver: vi.fn(async (onPart?: (part: number) => void) => (onPart?.(0.5), [])), proveIncome: vi.fn(async () => ({ a: "aa", b: "bb", c: "cc" })) }));
 vi.mock("./income/prove", () => prover);
 vi.mock("./signer", () => ({ signPrepared: vi.fn(async (p: { requestId: string }) => ({ requestId: p.requestId })) }));
 
 const now = Math.floor(Date.now() / 1000);
-const openingOf = (usd: number) => ({ root: "5", index: 0, siblings: Array(16).fill("0"), start: "0", payments: [{ usdE7: String(usd * 1e7), paidAt: String(now - 60) }] });
+const openingOf = (usd: number, payers = 1) => ({ root: "5", index: 0, siblings: Array(16).fill("0"), start: "0", payments: Array.from({ length: payers }, (_, i) => ({ usdE7: String((usd * 1e7) / payers), paidAt: String(now - 60), payer: String(100 + i) })) });
 const statement = (body: unknown) => ({ id: 7, provedAt: now, contractId: MY_PASSKEY, ...(body as object) });
 const show = (ui: React.ReactNode) => render(<ModeProvider>{ui}</ModeProvider>);
 const value = (id: string) => (screen.getByTestId(id) as HTMLInputElement).value;
@@ -27,8 +27,9 @@ afterEach(() => vi.unstubAllGlobals());
 it("a visitor without an income proves the sample studio's, and cheating is refused", async () => {
   const sample = String(incomeOwner(DEMO_INCOME_SECRET));
   const calls = mockFetch({
-    [`GET /api/income/openings/${sample}`]: () => openingOf(1234),
+    [`GET /api/income/openings/${sample}`]: () => openingOf(1234, 2),
     "POST /api/income/statements": (body) => ({ ...statement(body), txHash: TX }),
+    "GET /api/income": () => ({ earners: 3 }),
     "POST /api/income/check": () => ({ accepted: false, reason: "The proof does not show this statement.", code: "InvalidProof" }),
   });
   show(<IncomeView wallet={null} />);
@@ -40,11 +41,13 @@ it("a visitor without an income proves the sample studio's, and cheating is refu
   fireEvent.change(screen.getByTestId("income-amount"), { target: { value: "1235" } });
   expect(make.disabled).toBe(true);
   fireEvent.change(screen.getByTestId("income-amount"), { target: { value: "1,000" } });
+  expect(screen.getByTestId("income-preview").textContent).toContain("by at least 2 different accounts");
+  await waitFor(() => expect(screen.getByTestId("income-preview").textContent).toContain("one of 3 incomes counted here"));
   fireEvent.click(make);
   const link = (await screen.findByTestId("income-open")).getAttribute("href")!;
   expect(link).toBe(`${location.origin}/?view=proof&id=7#for=Flat%2012`);
   const sent = calls.find((c) => c.path === "/api/income/statements")!.body as Record<string, unknown>;
-  expect(sent).toMatchObject({ minUsdE7: "10000000000", purposeHex: await sha256HexOf(new TextEncoder().encode("Flat 12")) });
+  expect(sent).toMatchObject({ minUsdE7: "10000000000", minPayers: 2, nullifier: expect.stringMatching(/^\d+$/), purposeHex: await sha256HexOf(new TextEncoder().encode("Flat 12")) });
   // Neither the words nor the sum leave the browser.
   expect(JSON.stringify(sent)).not.toContain("Flat");
   expect(JSON.stringify(sent)).not.toContain("12340000000");
@@ -87,11 +90,11 @@ it("without its secret an income asks for the saved file", async () => {
 
 it("the reader sees for whom the proof was made, and a changed link says so", async () => {
   const purposeHex = await sha256HexOf(new TextEncoder().encode("Flat 12, Ana Lopes"));
-  mockFetch({ "GET /api/income/statements/7": () => statement({ minUsdE7: "50000000", since: 1_790_294_400, purposeHex }) });
+  mockFetch({ "GET /api/income/statements/7": () => statement({ minUsdE7: "50000000", since: 1_790_294_400, minPayers: 2, purposeHex }) });
   const open = async (hash: string) => {
     window.history.replaceState(null, "", `/?view=proof&id=7${hash}`);
     const { unmount } = show(<ProofView id={7} />);
-    await screen.findByText("Paid at least $5 since 25 September 2026.");
+    await screen.findByText("Paid at least $5 since 25 September 2026, by at least 2 different accounts.");
     const said = screen.getByTestId("proof-purpose").textContent;
     unmount();
     return said;

@@ -76,9 +76,25 @@ export function StatsView() {
   if (!info) {
     return (
       <PageShell wide>
-        <div className="rounded-xl border border-line bg-white p-8 text-[14px] text-ink-faint" data-testid="stats-loading">
-          {error ? <ErrorNote error={error} /> : "Reading live stats from Stellar Testnet..."}
-        </div>
+        {error ? (
+          <ErrorNote error={error} />
+        ) : (
+          <div className="space-y-6" data-testid="stats-loading" aria-busy="true">
+            <div>
+              <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-forest">Live Stats</p>
+              <p className="mt-1 text-[28px] font-bold tracking-tight">Reading every invoice from Stellar Testnet...</p>
+            </div>
+            <div className="grid animate-pulse gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} className="h-[104px] rounded-xl border border-line bg-white" />
+              ))}
+            </div>
+            <div className="grid animate-pulse gap-6 lg:grid-cols-2">
+              <div className="h-[260px] rounded-xl border border-line bg-white" />
+              <div className="h-[260px] rounded-xl border border-line bg-white" />
+            </div>
+          </div>
+        )}
       </PageShell>
     );
   }

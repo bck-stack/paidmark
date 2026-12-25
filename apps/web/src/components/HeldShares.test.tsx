@@ -16,7 +16,7 @@ it("shows a share the escrow keeps and sends it to its recipient", async () => {
       <HeldShares inv={inv} held={[{ recipient: TAX, amount: "50000000" }]} onPaid={onPaid} />
     </ModeProvider>,
   );
-  expect(screen.getByTestId("held-shares").textContent).toContain("5.0000");
+  expect(screen.getByTestId("held-shares").textContent).toContain("5.00 USDC");
   fireEvent.click(screen.getByTestId("claim-held-share"));
   await screen.findByTestId("held-share-paid");
   expect(calls.at(-1)!.body).toEqual({ recipient: TAX });

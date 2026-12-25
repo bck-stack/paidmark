@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { acceptedSymbols, fromE7 } from "@paidmark/sdk/browser";
 import { ApiError, api, type InvoiceView } from "../api";
-import { useMode } from "../mode";
+import { useAmount, useMode } from "../mode";
 import { ACCOUNT_RE } from "./ExternalWalletPay";
 import { Badge, Button, ErrorNote, TxLink, inputBase } from "./ui";
 
@@ -33,6 +33,7 @@ async function returnDeposit(inv: InvoiceView, payer: string): Promise<Refunded>
  */
 export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
   const plain = useMode().mode === "plain";
+  const money = useAmount();
   const [sender, setSender] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +85,7 @@ export function ReturnDeposit({ inv }: { inv: InvoiceView }) {
       {done && (
         <p className="num mt-2 flex flex-wrap items-center gap-2 text-[12px]" data-testid="return-deposit-result">
           <Badge tone="forest">RETURNED</Badge>
-          {fromE7(done.refundedStroops, 7)} {done.paySymbol}
+          {money(done.refundedStroops, 7)} {done.paySymbol}
           <TxLink hash={done.txHash} />
         </p>
       )}

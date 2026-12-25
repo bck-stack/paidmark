@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { PARCEL_MAX_FILE_BYTES, makeParcel, packParcel, parcelHash, type Parcel } from "@paidmark/sdk/browser";
-import { api } from "../api";
+import { api, type DeliveryHashes } from "../api";
 import { ensureLinkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
 import { keepPacked, keepPending, packedParcel, pendingParcel, type Pending } from "../parcelStore";
-import { autoPreview, cutPicture, picturePreview, type CutPicture, type Preview } from "../preview";
+import { picturePreview, prepareWork, type Preview, type Samples } from "../preview";
 import { payLink } from "../receipts";
+import { sampleName } from "./SamplePicker";
 import { Button, CopyButton, ErrorNote } from "./ui";
 
 export const fileSize = (n: number): string => (n < 1024 ? `${n} bytes` : n < 1_048_576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
@@ -36,13 +37,15 @@ export function DeliverPanel({
   /** The hash of a delivery that is already on the ledger. */
   ledgerHash: string | null;
   busy: boolean;
-  /** Puts the hash on the ledger; true when it is there. */
-  onDeliver: (delivery: { fileHash: string; keyHash?: string }) => Promise<boolean>;
+  /** Puts the hashes on the ledger; true when they are there. */
+  onDeliver: (delivery: DeliveryHashes) => Promise<boolean>;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  /** Squares the client may open before paying; only for a picture, and only with its own blurred view. */
-  const [squares, setSquares] = useState<CutPicture | null>(null);
+  /** Parts of the work, of which the client may open a few before paying. */
+  const [samples, setSamples] = useState<Samples | null>(null);
+  /** The key stays in this browser instead of on the server. */
+  const [keepKey, setKeepKey] = useState(false);
   const [stage, setStage] = useState<"reading" | "signing" | "sending" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(() => pendingParcel(escrow, id, index));
@@ -65,26 +68,28 @@ export function DeliverPanel({
       setStage("reading");
       setFile(f);
       setPreview(null);
-      setSquares(null);
-      const cut = await cutPicture(f);
-      setSquares(cut?.squares ?? null);
-      setPreview(cut?.preview ?? (await autoPreview(f)));
+      setSamples(null);
+      if (f.size > PARCEL_MAX_FILE_BYTES) return;
+      const work = await prepareWork(f);
+      setSamples(work.samples);
+      setPreview(work.preview);
     });
 
-  const seal = async (f: File, from: Pick<Pending, "keyHex" | "name" | "type" | "preview" | "ownPreview"> | null): Promise<Parcel> => {
+  const seal = async (f: File, from: Pending | null): Promise<Parcel & { keyHex: string }> => {
     const p = from ? from.preview : preview;
-    // The browser cuts the same picture into the same squares again.
-    const cut = from ? (p && !from.ownPreview ? ((await cutPicture(f))?.squares ?? null) : null) : squares;
+    // The browser cuts the same file into the same parts again.
+    const cut = from ? (from.slip.samples ? (await prepareWork(f)).samples : null) : samples;
     return makeParcel({
       escrow,
       invoice: id,
       milestone: index,
-      name: from?.name ?? f.name,
-      type: from?.type ?? f.type,
+      name: from?.slip.name ?? f.name,
+      type: from?.slip.type ?? f.type,
       file: new Uint8Array(await f.arrayBuffer()),
       preview: p && { bytes: p.bytes, type: p.type },
-      squares: cut,
+      samples: cut,
       linkSecret: ensureLinkSecret(id),
+      keyAt: from?.slip.keyAt ?? (keepKey ? "studio" : "server"),
       keyHex: from?.keyHex,
     });
   };
@@ -111,13 +116,13 @@ export function DeliverPanel({
       if (!file) return;
       setStage("signing");
       const parcel = await seal(file, null);
-      const record: Pending = { hash: await parcelHash(parcel.slip), keyHex: parcel.keyHex, name: parcel.slip.name, type: file.type, preview, ownPreview: !squares, sent: false };
+      const record: Pending = { hash: await parcelHash(parcel.slip), keyHex: parcel.keyHex, slip: parcel.slip, preview, sent: false };
       const packed = packParcel(parcel);
       // Kept before the signature: from then on the ledger expects exactly this delivery.
       keepPending(escrow, id, index, record);
       await keepPacked(record.hash, packed);
       setPending(record);
-      if (await onDeliver({ fileHash: record.hash, keyHash: parcel.slip.key })) await send(packed, record);
+      if (await onDeliver({ fileHash: record.hash, keyHash: parcel.slip.key, piecesRoot: parcel.slip.pieces })) await send(packed, record);
     });
 
   const resend = (f: File) =>
@@ -125,7 +130,7 @@ export function DeliverPanel({
       if (!mine) return;
       setStage("sending");
       const parcel = await seal(f, mine);
-      if ((await parcelHash(parcel.slip)) !== mine.hash) throw new Error(`this is not the file you delivered; pick "${mine.name}" as it was`);
+      if ((await parcelHash(parcel.slip)) !== mine.hash) throw new Error(`this is not the file you delivered; pick "${mine.slip.name}" as it was`);
       await send(packParcel(parcel), mine);
     });
 
@@ -141,8 +146,13 @@ export function DeliverPanel({
       <div className="w-full rounded-lg border border-line bg-paper p-3 text-[13px]" data-testid={`parcel-${index}`}>
         {mine.sent ? (
           <>
-            <p className="font-semibold">Your client can look at "{mine.name}" now</p>
-            <p className="mt-0.5 text-[12px] text-ink-soft">Send this link. They can look at the locked work there. The file opens when this milestone is paid.</p>
+            <p className="font-semibold">Your client can look at "{mine.slip.name}" now</p>
+            <p className="mt-0.5 text-[12px] text-ink-soft">Send this link. They can look at the locked work there. The file opens when they approve it.</p>
+            {mine.slip.keyAt === "studio" && (
+              <p className="mt-1 text-[12px] text-ochre" data-testid={`key-here-${index}`}>
+                {mine.over ? "The key of this file was in this browser. It has done its work." : "Only this browser has the key. Keep a page of this site open: it answers when your client opens a sample, and gives the key once the contract has set the money aside. If no key comes within three days of the approval, the money goes back to the client."}
+              </p>
+            )}
             <p className="mono mt-1.5 break-anywhere text-[11px]" data-testid={`client-link-${index}`}>
               {payLink(id, creator)}
             </p>
@@ -153,9 +163,9 @@ export function DeliverPanel({
         ) : (
           <>
             <p className="font-semibold">The file has not arrived yet</p>
-            <p className="mt-0.5 text-[12px] text-ink-soft">Your delivery is on the ledger, but "{mine.name}" did not reach the server, and you are paid only after it did. Pick the same file once more.</p>
+            <p className="mt-0.5 text-[12px] text-ink-soft">Your delivery is on the ledger, but "{mine.slip.name}" did not reach the server, and you are paid only after it did. Pick the same file once more.</p>
             <label className={`${PICK} mt-2 ${stage ? "pointer-events-none opacity-50" : ""}`}>
-              {stage ? "Sending the file..." : `Pick "${mine.name}" again`}
+              {stage ? "Sending the file..." : `Pick "${mine.slip.name}" again`}
               <input type="file" className="sr-only" disabled={stage !== null} onChange={(e) => e.target.files?.[0] && void resend(e.target.files[0])} data-testid={`resend-${index}`} />
             </label>
           </>
@@ -194,14 +204,30 @@ export function DeliverPanel({
             </p>
           ) : (
             <>
-              <p className="mt-1 text-[12px] text-ink-soft">{squares ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. You do not learn in advance which:" : preview ? "Before paying, your client sees this:" : stage === "reading" ? "Making a preview..." : "Before paying, your client sees only the name and size of this file. Add a picture of the work."}</p>
+              <p className="mt-1 text-[12px] text-ink-soft">{samples?.grid ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. You do not learn in advance which:" : samples ? `Before paying, your client may open five of these ${samples.parts.length} parts, whichever they like. You do not learn in advance which:` : preview ? "Before paying, your client sees this:" : stage === "reading" ? "Making a preview..." : "Before paying, your client sees only the name and size of this file. Add a picture of the work."}</p>
               {preview && <img src={preview.url} alt="Preview for the client" className="mt-2 max-h-[260px] max-w-full rounded-lg border border-line bg-white" data-testid={`seller-preview-${index}`} />}
+              {samples && !samples.grid && (
+                <ul className="mt-2 flex max-h-[120px] flex-wrap gap-1 overflow-y-auto text-[11px] text-ink-soft" data-testid={`seller-samples-${index}`}>
+                  {samples.labels.map((_, n) => (
+                    <li key={n} className="max-w-full rounded border border-line bg-white px-1.5 py-0.5 break-anywhere">
+                      {sampleName(samples, n)}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <label className={`${PICK} mt-2`}>
                 {preview ? "Show another picture" : "Add a picture"}
                 <input type="file" accept="image/*" className="sr-only" onChange={(e) => e.target.files?.[0] && void run(async () => {
                       setPreview(await picturePreview(e.target.files![0]!));
-                      setSquares(null);
+                      // Squares belong on their own blurred picture.
+                      if (samples?.grid) setSamples(null);
                     })} data-testid={`preview-${index}`} />
+              </label>
+              <label className="mt-3 flex items-start gap-2 text-[12px]">
+                <input type="checkbox" className="mt-0.5 accent-cobalt" checked={keepKey} onChange={(e) => setKeepKey(e.target.checked)} data-testid={`keep-key-${index}`} />
+                <span>
+                  Keep the key in this browser only. Then this server cannot open the file either, and a page of this site has to stay open here until your client has approved.
+                </span>
               </label>
             </>
           )}
@@ -218,7 +244,7 @@ export function DeliverPanel({
               Pick another file
             </Button>
           </div>
-          {!tooLarge && <p className="mt-2 text-[12px] text-ink-faint">The file is locked on this device before it leaves. Its key goes into the transaction that pays you, and the contract pays nothing without it.</p>}
+          {!tooLarge && <p className="mt-2 text-[12px] text-ink-faint">The file is locked on this device before it leaves. Once your client has approved, the money is set aside and the key goes on the ledger. Their device checks every piece, and the contract pays you.</p>}
         </>
       )}
       <ErrorNote error={error} />

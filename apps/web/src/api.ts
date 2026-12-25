@@ -132,9 +132,18 @@ export interface MilestoneReview {
   dispute_timeout_at?: string;
   /** SHA-256 the contractor signed with the delivery; null before one. */
   file_hash?: string | null;
-  /** SHA-256 of the key a locked delivery opens with, and that key once the milestone was paid with it. */
+  /** SHA-256 of the key a locked delivery opens with, the root over its pieces, and the key once it is on the ledger. */
   key_hash?: string | null;
+  pieces_root?: string | null;
   file_key?: string | null;
+  /** The decision that set the money aside for a locked file; "0" while there is none. */
+  award_bps?: number | null;
+  awarded_at?: string;
+  opened_at?: string;
+  /** Until when the key may come or, once the file is open, until when it can be checked. */
+  award_ends_at?: string;
+  /** SHA-256 of the secret with which the approving device confirms the opened file. */
+  award_confirm?: string | null;
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer?: number | null;
   contractor_offer?: number | null;
@@ -271,23 +280,36 @@ export interface PasskeyAccountInfo {
   rpIdHashHex: string | null;
   guardian: string | null;
   guardianIsApiGuardian: boolean;
+  /** Waiting time before a key proposed by the guardian takes over. */
+  recoveryDelaySecs: number;
+  /** The device has to check a face, a finger or a PIN for every signature. */
+  requireVerification: boolean;
+  /** A key the guardian proposed. It takes over at `readyAt` (Unix seconds) unless the current key stops it. */
+  recovery: { credentialIdHex: string; publicKeyHex: string; readyAt: number } | null;
   authCount: number;
   rotationCount: number;
   createdLedger: number;
 }
 
-/** CAP-71 guardian rotation (`POST /api/passkey/rotate`). */
-export interface RotatePasskeyResult {
-  txHash: string;
-  explorerUrl: string;
+/** `propose_recovery` by the CAP-71 guardian: the new key takes over after the waiting time. */
+export interface RecoverPasskeyResult {
   accountId: string;
   newCredentialId: string;
-  oldCredentialId: string;
   newPublicKey: string;
+  oldCredentialId: string;
   guardian: string;
+  /** Unix seconds. */
+  readyAt: number;
+  waitSecs: number;
+  txHash: string;
+  tx: TxInfo;
+}
+
+export interface FinishRecoveryResult {
+  accountId: string;
+  newCredentialId: string;
   rotationCount: number;
-  cpuInstructions: number;
-  feeBumped: boolean;
+  txHash: string;
   tx: TxInfo;
 }
 
@@ -439,6 +461,8 @@ export interface IncomeStatement {
   id: number;
   minUsdE7: string;
   since: number;
+  /** At least this many different accounts paid. */
+  minPayers: number;
   purposeHex: string;
   provedAt: number;
   contractId: string;
@@ -447,10 +471,22 @@ export interface IncomeStatement {
 export interface IncomeProof {
   minUsdE7: string;
   since: number;
+  minPayers: number;
   purposeHex: string;
+  nullifier: string;
   root: string;
   proof: { a: string; b: string; c: string };
 }
+
+/** What `deliver` puts on the ledger: the hash of the file or of its slip and, for a locked one, of its key and pieces. */
+export interface DeliveryHashes {
+  fileHash: string;
+  keyHash?: string;
+  piecesRoot?: string;
+}
+
+/** `spoiled`: from the demo's dishonest studio, whose file is broken. */
+export type ReadyKind = "sound" | "spoiled";
 
 /** A paid and delivered invoice, lent to this browser. The ticket proves it to the server. */
 export interface ReadyInvoice {
@@ -483,11 +519,26 @@ const clientHeaders = (id: number): Record<string, string> => {
 };
 
 /** What the server shows of one delivery; `locked` when this browser does not hold the client's link. */
-export type ParcelView = { milestone: number; locked: true } | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; squares: OpenSquares | null; checkedAt: string };
+export type ParcelView =
+  | { milestone: number; locked: true }
+  | {
+      milestone: number;
+      locked: false;
+      slip: ParcelSlip;
+      preview: string | null;
+      samples: OpenSamples | null;
+      /** The server compared the samples with the file; null when it could not. */
+      compared: boolean | null;
+      checkedAt: string;
+      /** The sealed file was deleted some time after the payment. */
+      gone: boolean;
+    };
 
-/** Squares of a locked picture that this client has opened, as data URLs, and how many more it may open. */
-export interface OpenSquares {
-  opened: { n: number; image: string }[];
+/** Samples this client has chosen. Each comes sealed with its keys; the page opens it and compares it with the ledger. */
+export interface OpenSamples {
+  opened: { n: number; sealed: string; keys: string[] }[];
+  /** Chosen, and waiting for the studio's device, which alone has the keys. */
+  waiting: number[];
   left: number;
 }
 
@@ -556,8 +607,17 @@ export const api = {
     ),
   selfTest: () => call<SelfTestResult>("POST", "/api/self-test"),
   invoice: (id: number | string) => call<InvoiceDetail>("GET", `/api/invoices/${id}`),
-  books: () => call<{ entries: BookEntry[] }>("GET", "/api/books").then((r) => r.entries),
-  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; payWith?: string; rpId?: string; enableGuardian?: boolean; guardian?: string }) =>
+  books: async () => {
+    const all: BookEntry[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await call<{ entries: BookEntry[]; next: number | null }>("GET", `/api/books?after=${after}&limit=200`);
+      all.push(...page.entries);
+      if (page.next === null) return all;
+      after = page.next;
+    }
+  },
+  deployPasskey: (body: { credentialIdHex: string; publicKeyHex65: string; fundTestXlm: boolean; payInvoiceId?: number; payWith?: string; rpId?: string; enableGuardian?: boolean; guardian?: string; recoveryDelaySecs?: number; requireVerification?: boolean }) =>
     call<{
       accountAddress: string;
       alreadyExisted: boolean;
@@ -572,8 +632,13 @@ export const api = {
       fundedXlm: string | null;
     }>("POST", "/api/passkey/deploy", body),
   passkeyInfo: (accountId: string) => call<PasskeyAccountInfo>("GET", `/api/passkey/${encodeURIComponent(accountId)}`),
-  rotatePasskey: (body: { accountId: string; newCredentialId: string; newPublicKey: string; newRpId?: string; recoveryCode: string }) =>
-    call<RotatePasskeyResult>("POST", "/api/passkey/rotate", body),
+  /** Paidmark's helper names a new key for the account; it takes over after the account's waiting time. */
+  recoverPasskey: (body: { accountId: string; newCredentialId: string; newPublicKey: string; newRpId?: string; recoveryCode: string }) =>
+    call<RecoverPasskeyResult>("POST", "/api/passkey/recover", body),
+  finishRecovery: (accountId: string) => call<FinishRecoveryResult>("POST", "/api/passkey/recover/finish", { accountId }),
+  /** The key in use refuses the proposed one. */
+  cancelRecoveryPrepare: (accountId: string) => call<PrepareInfo>("POST", "/api/passkey/recover/cancel/prepare", { accountId }),
+  cancelRecoverySubmit: (body: SignedRequest) => call<{ txHash: string; tx: TxInfo }>("POST", "/api/passkey/recover/cancel/submit", body),
   verifyPasskey: (body: { accountAddress: string; challengeHex32: string } & WebAuthnSigDataJson) =>
     call<{ verified: boolean; cpuInstructions: number; method: string; contractId: string }>("POST", "/api/passkey/verify", body),
   createInvoice: async (body: unknown) => {
@@ -600,20 +665,28 @@ export const api = {
   fundPrepare: (id: number, payer: string, pay?: string) => call<PrepareInfo>("POST", `/api/invoices/${id}/fund/prepare`, { payer, pay }),
   fundSubmit: (id: number, body: SignedRequest) =>
     call<{ txHash: string; tx: TxInfo; result: InvoiceJson }>("POST", `/api/invoices/${id}/fund/submit`, body),
-  readyLend: (rpId: string) => call<{ ready: ReadyInvoice | null }>("POST", "/api/ready", { rpId }),
+  readyLend: (rpId: string, kind: ReadyKind = "sound") => call<{ ready: ReadyInvoice | null }>("POST", "/api/ready", { rpId, kind }),
   readyTake: (id: number, body: { ticket: string; credentialIdHex: string; publicKeyHex65: string }) =>
     call<{ account: string; txHash: string }>("POST", `/api/ready/${id}/take`, body),
-  releasePrepare: (id: number, milestoneIndex: number) =>
-    call<PrepareInfo>("POST", `/api/invoices/${id}/release/prepare`, { milestoneIndex }),
+  /** `confirmHash` goes with a locked file: the hash of the secret with which this device confirms it once it is open. */
+  releasePrepare: (id: number, milestoneIndex: number, confirmHash?: string) =>
+    call<PrepareInfo>("POST", `/api/invoices/${id}/release/prepare`, { milestoneIndex, confirmHash }),
+  /** No `result` means that the money is set aside for a locked file, which opens now. */
   releaseSubmit: (id: number, body: SignedRequest) =>
-    call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release/submit`, body),
+    call<{ txHash: string; tx: TxInfo; result: MilestoneReceiptJson | null }>("POST", `/api/invoices/${id}/release/submit`, body),
   releaseDemo: (id: number, milestoneIndex: number) =>
-    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
+    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null; returnedStroops?: string }>("POST", `/api/invoices/${id}/release`, { milestoneIndex, mode: "demo" }),
+  /** Pays for an opened file, with the secret behind `confirmHash`. */
+  settle: (id: number, milestoneIndex: number, secret: string) =>
+    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/settle`, { secret }),
+  /** One piece of the opened file that is not what the studio promised. The contract opens it itself and gives the money back. */
+  badPiece: (id: number, milestoneIndex: number, bad: { piece: number; sealed: string; plainHash: string; path: string[] }) =>
+    call<{ txHash: string; tx: TxInfo; returnedStroops: string }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/bad-piece`, bad),
   /** The decision of an arbiter the invoice names, to be signed by that arbiter. */
   resolvePrepare: (id: number, milestoneIndex: number, payStudio: boolean) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/resolve/prepare`, { payStudio }),
-  /** `fileHash` goes with `deliver`, and `keyHash` when the file is locked. */
-  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", delivery?: { fileHash: string; keyHash?: string }) =>
+  /** `fileHash` goes with `deliver`; the other two when the file is locked. */
+  milestonePrepare: (id: number, milestoneIndex: number, action: "deliver" | "dispute", delivery?: DeliveryHashes) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/${action}/prepare`, delivery),
   /** Which split `side` would accept: the studio's part in basis points, or null to take an offer back. */
   offerPrepare: (id: number, milestoneIndex: number, side: SplitSide, studioBps: number | null) =>
@@ -621,10 +694,11 @@ export const api = {
   /** An offer whose number stays hidden until the other side has sealed one too; null withdraws it. */
   sealPrepare: (id: number, milestoneIndex: number, side: SplitSide, seal: string | null) =>
     call<PrepareInfo>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/seal/prepare`, { side, seal }),
+  /** Hands in the number behind a seal. `opened` is null until the other side's is here too; then one transaction opens both. */
   openOffer: (id: number, milestoneIndex: number, body: { side: SplitSide; studioBps: number; salt: string }) =>
-    call<{ settled: boolean; txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/open-offer`, body),
+    call<{ opened: { settled: boolean; txHash: string; tx: TxInfo } | null }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/open-offers`, body),
   /** After the deadline of a dispute: the split the invoice names, without any signature. */
-  settleDispute: (id: number) => call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/settle-dispute`),
+  settleDispute: (id: number) => call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null }>("POST", `/api/invoices/${id}/settle-dispute`),
   studioDeliver: (id: number) => call<{ delivered: { milestoneIndex: number; txHash: string } | null }>("POST", `/api/invoices/${id}/studio/deliver`),
   studioArbitrate: (id: number, milestoneIndex: number, payStudio: boolean) =>
     call<{ txHash: string; tx: TxInfo }>("POST", `/api/invoices/${id}/studio/arbitrate`, { milestoneIndex, payStudio }),
@@ -634,16 +708,22 @@ export const api = {
     return answerOf<{ checkedAt: string }>(res);
   },
   parcels: (id: number) => call<{ parcels: ParcelView[] }>("GET", `/api/invoices/${id}/parcels`, undefined, clientHeaders(id)),
-  openSquare: (id: number, milestoneIndex: number, square: number) => call<OpenSquares>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/squares`, { square }, clientHeaders(id)),
-  sealedParcel: async (id: number, milestoneIndex: number): Promise<Uint8Array> => {
-    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel/sealed`, { headers: clientHeaders(id) });
+  openSample: (id: number, milestoneIndex: number, sample: number) => call<OpenSamples>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/samples`, { sample }, clientHeaders(id)),
+  /** The answers of a studio's device that keeps the key of its file. */
+  giveSampleKeys: (id: number, milestoneIndex: number, sample: number, keys: string[]) => call<{ taken: true }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/sample-keys`, { sample, keys }),
+  giveFileKey: (id: number, milestoneIndex: number, keyHex: string) => call<{ taken: true }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, { keyHex }),
+  /** The sealed file, or the hashes of its pieces. */
+  parcelPart: async (id: number, milestoneIndex: number, part: "sealed" | "leaves"): Promise<Uint8Array> => {
+    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel/${part}`, { headers: clientHeaders(id) });
     return res.ok ? new Uint8Array(await res.arrayBuffer()) : answerOf<never>(res);
   },
-  parcelKey: async (id: number, milestoneIndex: number) => (await call<{ keyHex: string }>("GET", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, undefined, clientHeaders(id))).keyHex,
+  /** The key of an approved file, a moment before the ledger shows it. */
+  parcelKey: (id: number, milestoneIndex: number) =>
+    call<{ keyHex: string | null; waitsFor: "approval" | "studio" | null }>("GET", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, undefined, clientHeaders(id)),
   milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>
-    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/claim`),
+    call<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/claim`),
   refund: (id: number, execute: boolean) =>
     call<{ simulated: { ok: boolean; result: string }; executed: { txHash: string; tx: TxInfo; refundedStroops: string } | null }>(
       "POST",
@@ -671,9 +751,11 @@ export const api = {
   incomeCount: (account: string, owner: string, invoices: number[]) => call<PrepareInfo>("POST", `/api/income/accounts/${account}/prepare`, { owner, invoices }),
   incomeSubmit: (signed: SignedRequest) => call<{ txHash: string }>("POST", "/api/income/submit", signed),
   incomeOpening: async (owner: string): Promise<IncomeOpening> => {
-    const o = await call<{ root: string; index: number; siblings: string[]; start: string; payments: { usdE7: string; paidAt: string }[] }>("GET", `/api/income/openings/${owner}`);
-    return { root: BigInt(o.root), index: o.index, siblings: o.siblings.map(BigInt), start: BigInt(o.start), payments: o.payments.map((p) => ({ usdE7: BigInt(p.usdE7), paidAt: BigInt(p.paidAt) })) };
+    const o = await call<{ root: string; index: number; siblings: string[]; start: string; payments: { usdE7: string; paidAt: string; payer: number }[] }>("GET", `/api/income/openings/${owner}`);
+    return { root: BigInt(o.root), index: o.index, siblings: o.siblings.map(BigInt), start: BigInt(o.start), payments: o.payments.map((p) => ({ usdE7: BigInt(p.usdE7), paidAt: BigInt(p.paidAt), payer: p.payer })) };
   },
+  /** How many incomes share the tree that a proof hides in. */
+  incomeEarners: () => call<{ earners: number }>("GET", "/api/income").then((r) => r.earners),
   incomeProve: (p: IncomeProof) => call<IncomeStatement & { txHash: string }>("POST", "/api/income/statements", p),
   incomeCheck: (p: IncomeProof) => call<{ accepted: boolean; reason: string | null }>("POST", "/api/income/check", p),
   incomeStatement: (id: number) => call<IncomeStatement>("GET", `/api/income/statements/${id}`),

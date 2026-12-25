@@ -63,13 +63,12 @@ describe("sealed deliveries", () => {
     // The sealed file may go ahead of the payment; its key may not.
     const sealed = new Uint8Array(await (await a.get("1052/milestones/0/parcel/sealed", LINK)).arrayBuffer());
     expect(Buffer.from(sealed).equals(Buffer.from(parcel.sealed))).toBe(true);
-    const early = await a.get("1052/milestones/0/parcel/key", LINK);
-    expect(early.status).toBe(403);
-    expect(await early.text()).not.toContain(parcel.keyHex);
+    const key = async () => (await a.get("1052/milestones/0/parcel/key", LINK)).json();
+    expect(await key()).toEqual({ keyHex: null, waitsFor: "approval" });
     award(0);
-    expect((await a.get("1052/milestones/0/parcel/key", LINK)).status).toBe(403);
+    expect(await key()).toEqual({ keyHex: null, waitsFor: "approval" });
     award();
-    const { keyHex } = (await (await a.get("1052/milestones/0/parcel/key", LINK)).json()) as { keyHex: string };
+    const { keyHex } = (await key()) as { keyHex: string };
     const leaves = new Uint8Array(await (await a.get("1052/milestones/0/parcel/leaves", LINK)).arrayBuffer());
     const opened = await openParcel(parcel.slip, leaves, sealed, keyHex);
     expect(opened.bad === null && bytesEqual(opened.file, FILE)).toBe(true);
@@ -117,7 +116,7 @@ describe("sealed deliveries", () => {
         const later = desk({ store: scopedStore(make(), ESCROW) });
         await later.load();
         award();
-        expect(await later.key(1052, 0, LINK)).toBe(parcel.keyHex);
+        expect((await later.key(1052, 0, LINK)).keyHex).toBe(parcel.keyHex);
         expect(Buffer.from(await later.sealed(1052, 0, LINK)).equals(Buffer.from(parcel.sealed))).toBe(true);
       }
     } finally {
@@ -187,10 +186,10 @@ describe("a studio that keeps the key on its own device", () => {
     expect(await d.keyFor(1052, 0, review)).toBeNull();
     await expect(d.giveKey(1052, 0, made.keyHex!)).rejects.toMatchObject({ code: "TooEarly" });
     award();
-    await expect(d.key(1052, 0, LINK)).rejects.toMatchObject({ code: "KeyAtStudio" });
+    expect(await d.key(1052, 0, LINK)).toEqual({ keyHex: null, waitsFor: "studio" });
     await expect(d.giveKey(1052, 0, "00".repeat(32))).rejects.toMatchObject({ code: "WrongKey" });
     await d.giveKey(1052, 0, made.keyHex!);
-    expect(await d.key(1052, 0, LINK)).toBe(made.keyHex);
+    expect(await d.key(1052, 0, LINK)).toEqual({ keyHex: made.keyHex, waitsFor: null });
   });
 
   it("can lock a broken file, and the first broken piece is found once the key is out", async () => {
@@ -302,7 +301,7 @@ describe("the demo studio's delivery", () => {
     expect((await d.openSample(1052, 0, 9, undefined)).opened).toMatchObject([{ n: 9 }]);
     expect((await d.view(1052, undefined))[0]).toMatchObject({ samples: { opened: [{ n: 9 }], left: 4 } });
     expect(await d.keyFor(1052, 0, review)).toBe(one.keyHex);
-    await expect(d.key(1052, 0, undefined)).rejects.toMatchObject({ status: 403 });
+    expect(await d.key(1052, 0, undefined)).toEqual({ keyHex: null, waitsFor: "approval" });
     review.key_hash = "22".repeat(32);
     expect(await d.view(1052, undefined)).toEqual([]);
   });

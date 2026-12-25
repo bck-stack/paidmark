@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, priceTagHash, priceTagProblem, sellerToml, tagLinkSecret, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -67,6 +67,21 @@ const webhookUrl = z
   .optional();
 
 export const schemas = {
+  priceTag: z.object({
+    v: z.literal(1),
+    networkPassphrase: z.string().max(128),
+    escrow: z.string().max(64),
+    seller: z.string().max(64),
+    payTo: address,
+    name: z.string().trim().min(1).max(64),
+    currency: z.enum(["EUR", "USD"]),
+    amount: decimal.refine((s) => Number(s) <= 1_000_000, "must be at most 1,000,000"),
+    pay: z.enum(PAY_SYMBOLS),
+    notify: webhookUrl.nullable().transform((u) => u ?? null),
+    until: z.number().int().positive().nullable(),
+    signature: z.string().max(128),
+  }),
+  booksPage: z.object({ after: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(200).default(100) }),
   quote: z.object({
     currency: z.enum(["EUR", "USD"]),
     amount: decimal,
@@ -385,9 +400,10 @@ export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
  * inside web.telegram.org. Mobile and desktop Telegram clients load the page
  * in their own webview and are not affected by `frame-ancestors`. The ledger
  * check and the recovery page run in the visitor's browser, which asks
- * Stellar's public servers. `blob:` is the paid picture that the page opened.
+ * Stellar's public servers. `blob:` is what the page itself opened: the paid
+ * picture, a sample, a sound.
  */
-export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; media-src blob:; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
 /** The income prover runs in a worker of its own. Only that file may compile WebAssembly; the pages may not. */
 const PROVER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'";
 
@@ -497,9 +513,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   );
   app.get(
     "/api/books",
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
-      return { entries: await service.books() };
+      const { after, limit } = schemas.booksPage.parse(req.query);
+      return service.booksPage(after, limit);
     }),
   );
   app.get(
@@ -567,7 +584,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req) => service.verifyPasskey(schemas.verifyPasskey.parse(req.body))),
   );
   // A shop's page creates the invoice of its buyer from the buyer's browser.
-  app.options("/api/invoices/create", (_req, res) => {
+  app.options(["/api/invoices/create", "/api/price-tags/buy"], (_req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "POST");
     res.setHeader("Access-Control-Allow-Headers", "content-type");
@@ -594,6 +611,50 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
             data: { reference: input.reference, currency: input.currency, amount: input.amount, pay: input.pay, milestones: input.milestones.length, muxedAddress: r.muxedAddress, txHash: r.txHash },
           }),
       );
+    }),
+  );
+  // What a shop page sends for its buyer: the price as the seller signed it. The answer holds
+  // nothing that belongs to the seller, neither the cancel code nor the webhook's secret.
+  app.post(
+    "/api/price-tags/buy",
+    writes,
+    wrap(async (req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      const tag = schemas.priceTag.parse(req.body);
+      const problem = await priceTagProblem(tag, { networkPassphrase: TESTNET.networkPassphrase, escrow: service.escrowId() });
+      if (problem) throw new HttpError(422, problem, "PriceTagRefused");
+      wantDelivery(tag.notify ?? undefined);
+      return mutate(
+        async () => {
+          const r = await service.createInvoice({
+            reference: tag.name,
+            currency: tag.currency,
+            amount: tag.amount,
+            pay: tag.pay,
+            slippageBps: 150,
+            expiryDays: 30,
+            milestones: [{ label: tag.name, bps: 10_000 }],
+            splits: [{ recipient: tag.payTo, bps: 10_000 }],
+            documentHash: await priceTagHash(tag),
+          });
+          await subscribe(r.invoiceId, tag.notify ?? undefined, r.tx.ledger, 1);
+          return { invoiceId: r.invoiceId, linkSecret: await tagLinkSecret(tag, r.invoiceId), txHash: r.txHash };
+        },
+        (r) =>
+          emit({
+            eventType: "invoice.created",
+            invoiceId: r.invoiceId,
+            summary: `Invoice #${r.invoiceId} created from a price tag: ${tag.name}, ${tag.amount} ${tag.currency}`,
+            data: { reference: tag.name, currency: tag.currency, amount: tag.amount, pay: tag.pay, seller: tag.seller, txHash: r.txHash },
+          }),
+      );
+    }),
+  );
+  app.get(
+    "/api/demo/price-tag",
+    wrap(async (_req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      return service.demoPriceTag();
     }),
   );
   // Passkey seller identity: the studio's own C... passkey account signs
@@ -876,7 +937,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     "/api/invoices/:id/milestones/:idx/parcel/key",
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "private, no-store");
-      return { keyHex: await parcelDesk().key(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req)) };
+      return parcelDesk().key(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
     }),
   );
   // After the approval of a locked file. Both calls carry their own proof, so nobody signs them.
@@ -1410,6 +1471,19 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       next();
     });
     app.get(["/", "/index.html"], sendPage);
+    // The files of the prover: large, and their address changes with their content.
+    app.get("/zk/:file", (req, res, next) => {
+      const file = req.params.file;
+      const packed = join(dist, "zk", `${file}.br`);
+      if (!/^[a-z]+\.(wasm|zkey)$/.test(file) || !existsSync(packed)) return next();
+      if (req.query.v) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      else res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.type(file.endsWith(".wasm") ? "application/wasm" : "application/octet-stream");
+      if (!req.acceptsEncodings("br")) return res.sendFile(join(dist, "zk", file), { cacheControl: false });
+      res.setHeader("Content-Encoding", "br");
+      return res.sendFile(packed, { cacheControl: false });
+    });
     app.use(express.static(dist, { index: false, maxAge: "1h" }));
     app.get(/^\/(?!api\/).*/, sendPage);
   }

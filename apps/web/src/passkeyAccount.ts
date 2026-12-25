@@ -1,4 +1,4 @@
-import { STELLAR_TESTNET, bytesToHex, type RecoveryFile } from "@paidmark/sdk/browser";
+import { RECOVERY_TRIAL_SECS, STELLAR_TESTNET, bytesToHex, type RecoveryFile } from "@paidmark/sdk/browser";
 import { api } from "./api";
 import { createBiometricPasskey, createInstantPasskey, saveWallet, toMeta, type NewPasskey, type WalletMeta, type WalletRecord } from "./wallet";
 
@@ -32,9 +32,9 @@ export function recoveryFileOf(meta: Pick<WalletMeta, "accountAddress" | "rpId" 
  * sponsor and saves the record in this browser. `biometric` asks the device
  * (face, fingerprint, Windows Hello); `instant` keeps a WebCrypto key here.
  * With `pay` the account starts with the test money for that invoice, in that token;
- * with `empty` it starts with nothing.
+ * with `empty` it starts with nothing. `waitSecs` is how long a recovery has to wait.
  */
-export async function createPasskeyAccount(kind: "biometric" | "instant", recovery: RecoveryChoice, pay?: { invoiceId: number; symbol: string }, empty = false): Promise<WalletRecord> {
+export async function createPasskeyAccount(kind: "biometric" | "instant", recovery: RecoveryChoice, pay?: { invoiceId: number; symbol: string }, empty = false, waitSecs = RECOVERY_TRIAL_SECS): Promise<WalletRecord> {
   // The Stellar library is needed to make the owner's key, and only then. It loads while the device asks for a finger.
   const rescue = recovery === "own" ? import("@paidmark/sdk/rescue") : null;
   rescue?.catch(() => undefined);
@@ -49,6 +49,9 @@ export async function createPasskeyAccount(kind: "biometric" | "instant", recove
     // Pin the account to this relying party: assertions made for any
     // other origin are rejected on-chain with RpIdMismatch.
     rpId: pk.rpId,
+    // A device that checks its owner is asked to do so for every signature, by the contract as well.
+    requireVerification: pk.userVerified === true,
+    ...(recovery === "none" ? {} : { recoveryDelaySecs: waitSecs }),
     ...(own ? { guardian: own.address } : { enableGuardian: recovery === "helper" }),
   });
   const rec: WalletRecord = {

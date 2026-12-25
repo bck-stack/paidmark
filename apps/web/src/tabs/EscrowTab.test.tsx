@@ -57,7 +57,7 @@ describe("EscrowTab cancel: passkey creator vs relayer cancel code", () => {
     expect(confirm.textContent).toBe("Yes, sign with my passkey");
     fireEvent.click(confirm);
     const result = await screen.findByTestId("cancel-result");
-    expect(result.textContent).toContain("5.3421048 USDC");
+    expect(result.textContent).toContain("5.34 USDC");
     const paths = calls.filter((c) => c.method === "POST").map((c) => c.path);
     expect(paths).toEqual(["/api/invoices/1031/prepare-cancel", "/api/invoices/1031/submit-cancel"]);
     expect(calls.find((c) => c.path.endsWith("/submit-cancel"))!.body).toMatchObject({ prepareId: PREPARE_ID });
@@ -104,7 +104,7 @@ describe("EscrowTab milestone review and showcase", () => {
     expect(review.textContent).toContain("Marked delivered by the contractor");
     expect(screen.getByText("In review")).toBeTruthy();
     expect(screen.queryByTestId("review-1")).toBeNull();
-    expect(screen.getByTestId("contractor-protection").textContent).toContain("7 days to dispute");
+    expect(screen.getByTestId("contractor-protection").textContent).toContain("7 days to approve or dispute");
   });
 
   it("shows a disputed milestone with the arbiter deadline", async () => {
@@ -170,7 +170,7 @@ describe("EscrowTab requote", () => {
     const button = await screen.findByTestId("requote-button");
     expect(button.textContent).toBe("Update to Live Rate with my Passkey (0 XLM Fee)");
     fireEvent.click(button);
-    expect((await screen.findByTestId("requote-result")).textContent).toContain("5.3421048 to 5.6000000 USDC");
+    expect((await screen.findByTestId("requote-result")).textContent).toContain("5.34 to 5.60 USDC");
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/invoices/1041/prepare-requote", "/api/invoices/1041/submit-requote"]);
   });
 

@@ -80,7 +80,7 @@ export function SplitTalk({
         <div className="rounded-lg border border-line bg-white p-3" data-testid="split-sealed">
           <p className="text-[13px]">
             <strong>Your sealed offer is on the ledger.</strong> {kept?.seal === mySeal ? <>It says: {own(splitParts(share, kept.studioBps))}. </> : "The number is in the browser you sealed it with. "}
-            {opening ? "Opening it now." : opened ? `It is open. Waiting for the ${other} to open the other one.` : theirSeal ? `The ${other} has sealed one too.` : `The ${other} sees only that you made one.`}
+            {opening ? "Opening it now." : opened ? `It is handed in. One transaction opens both as soon as the ${other}'s number is here too.` : theirSeal ? `The ${other} has sealed one too.` : `The ${other} sees only that you made one.`}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             {!form && (
@@ -96,7 +96,7 @@ export function SplitTalk({
       ) : (
         theirSeal && (
           <p className="rounded-lg border border-cobalt/25 bg-white p-3 text-[13px]" data-testid="split-their-seal">
-            The {other} sealed an offer. Seal yours, then both open. If they overlap, the middle is paid at once.
+            The {other} sealed an offer. Seal yours, then one transaction opens both. If they overlap, the middle is paid at once.
           </p>
         )
       )}
@@ -134,7 +134,7 @@ export function SplitTalk({
       </label>
       <p className="text-[12px] text-ink-faint" aria-live="polite" data-testid="split-note">
         {secret && mine === null
-          ? `The ${other} learns your number only after fixing one of its own. If you would pay at least what the studio would take, the contract pays the middle at once. If not, both numbers stay as open offers.`
+          ? `The ${other} learns your number only after fixing one of its own. If you would pay at least what the studio would take, the contract pays the middle at once. If not, both numbers stay as open offers. This service hands both in together and cannot change either.`
           : mine === null
           ? `When you and the ${other} name the same split, the contract pays both sides in the same moment. An offer costs nothing and can be taken back.`
           : waiting

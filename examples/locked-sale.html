@@ -11,9 +11,13 @@
   Every buyer gets an invoice of their own. That matters: the key of a paid file
   is public on the ledger, so two buyers must never receive the same locked copy.
 
-  To sell your own work, put your Stellar account into SELLER and deliver from
-  Paidmark's page or with examples/sell-file.mjs. Without it the demo studio
-  answers and delivers by itself.
+  The price is not decided here. It comes from a price tag that the seller has
+  signed, and the ledger keeps the hash of that tag, so a buyer who edits this
+  page still gets the seller's price or no invoice at all.
+
+  To sell your own work, make a tag with examples/price-tag.mjs and put it into
+  PRICE_TAG. Without one the demo studio's tag is used, and that studio answers
+  and delivers by itself.
 -->
 <style>
   body { margin: 0; background: #f4efe6; color: #1c1917; font: 17px/1.55 Georgia, serif; }
@@ -43,7 +47,7 @@
 <script>
   // On Paidmark's own site this page is served at /example/shop.
   const PAIDMARK = location.pathname === "/example/shop" ? location.origin : "https://paidmark.onrender.com";
-  const SELLER = null; // "G..." or "C...", the account that gets paid
+  const PRICE_TAG = null; // what examples/price-tag.mjs printed
 
   const buy = document.getElementById("buy");
   const note = document.getElementById("note");
@@ -52,27 +56,21 @@
     buy.disabled = true;
     note.textContent = "Writing your invoice to Stellar...";
     try {
-      const res = await fetch(PAIDMARK + "/api/invoices/create", {
+      const tag = PRICE_TAG ?? (await (await fetch(PAIDMARK + "/api/demo/price-tag")).json());
+      const res = await fetch(PAIDMARK + "/api/price-tags/buy", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          reference: "Brand sheet no. 7",
-          currency: "EUR",
-          amount: "2",
-          pay: "USDC",
-          milestones: [{ label: "Brand sheet no. 7", bps: 10000 }],
-          ...(SELLER ? { splits: [{ recipient: SELLER, bps: 10000 }] } : { webhookUrl: "demo-studio" }),
-        }),
+        body: JSON.stringify(tag),
       });
       const invoice = await res.json();
       if (!res.ok) throw new Error(invoice.error);
 
       // This tag is all a page needs for one sale.
-      const tag = document.createElement("script");
-      tag.src = PAIDMARK + "/embed/paidmark-button.js";
-      tag.dataset.invoice = invoice.invoiceId;
-      tag.dataset.locked = "";
-      document.getElementById("card").replaceChildren(tag);
+      const card = document.createElement("script");
+      card.src = PAIDMARK + "/embed/paidmark-button.js";
+      card.dataset.invoice = invoice.invoiceId;
+      card.dataset.locked = PRICE_TAG ? invoice.linkSecret : "";
+      document.getElementById("card").replaceChildren(card);
       note.textContent = "Invoice #" + invoice.invoiceId + " is yours alone.";
     } catch (e) {
       note.textContent = "That did not work: " + e.message;

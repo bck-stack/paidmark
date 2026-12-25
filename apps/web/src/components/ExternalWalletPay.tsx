@@ -236,7 +236,7 @@ export function ExternalWalletPay({
             ) : box && got?.fundable ? (
               <>
                 <Badge tone="forest">
-                  {fromE7(got.balanceStroops, 4)} {got.paySymbol} received
+                  {fromE7(got.balanceStroops)} {got.paySymbol} received
                 </Badge>
                 <span className="text-ink-soft">{busy === "already-sent" ? "Locking it into the escrow..." : "It covers the invoice."}</span>
                 {!busy && (
@@ -248,10 +248,10 @@ export function ExternalWalletPay({
             ) : (
               <>
                 <Badge tone="ochre">
-                  {fromE7(received, 4)} {got?.paySymbol} received
+                  {fromE7(received)} {got?.paySymbol} received
                 </Badge>
                 <span className="text-ink-soft">
-                  {fromE7(missing > 0n ? missing : 0n, 4)} {got?.paySymbol} is still missing. Send the rest to the same address.
+                  {fromE7(missing > 0n ? missing : 0n)} {got?.paySymbol} is still missing. Send the rest to the same address.
                 </span>
               </>
             )}

@@ -4,10 +4,12 @@ import { api, type AppState } from "./api";
 import { ClientCheckout } from "./ClientCheckout";
 import { WorkView } from "./WorkView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
-import { LiveCheckoutBanner } from "./components/Rails";
+import { NewInvoiceLinks } from "./components/Rails";
+import { RecoveryAlarm } from "./components/RecoveryAlarm";
 import { SelfTest } from "./components/SelfTest";
 import { Telemetry } from "./components/Telemetry";
 import { PasskeyTab } from "./tabs/PasskeyTab";
+import { useKeyKeeper } from "./keyKeeper";
 import { useMode, withMode } from "./mode";
 import { initTelegramMiniApp, isTelegramMiniApp } from "./telegramWebApp";
 import { loadWallet, type WalletRecord } from "./wallet";
@@ -53,6 +55,7 @@ export function App() {
 
 function Page() {
   const { copy, mode } = useMode();
+  useKeyKeeper();
   const [state, setState] = useState<AppState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>(() => initialTab(window.location.search));
@@ -98,83 +101,47 @@ function Page() {
     showTab("escrow");
   };
 
-  // A `?tab=` link means that section, which sits below the first screen.
-  const tabLinked = new URLSearchParams(window.location.search).has("tab");
-  useEffect(() => {
-    if (tabLinked) document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView();
-  }, [tabLinked]);
-
-  // Standalone views: `/?view=work`, `/?view=stats`, `/?view=check`, `/?view=recover`, `/?view=income`, `/?view=proof&id=<n>`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
+  // `/` is the locked work, `/?tab=<section>` the studio. Standalone views: `/?view=work`, `/?view=stats`, `/?view=check`, `/?view=recover`, `/?view=income`, `/?view=proof&id=<n>`, `/?receipt=<id>` and the client checkout `/?invoice=<id>`.
   const search = window.location.search;
+  const tabLinked = new URLSearchParams(search).has("tab");
   const view = new URLSearchParams(search).get("view");
-  if (view === "stats") return <StatsView />;
-  if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
-  if (view === "work") return <WorkView onWallet={setWallet} />;
-  if (view === "income") {
-    return <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />;
+  const standalone = () => {
+    if (view === "stats") return <StatsView />;
+    if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
+    if (view === "work") return <WorkView onWallet={setWallet} />;
+    if (view === "income") {
+      return <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />;
+    }
+    if (view === "proof") return <ProofView id={parseInvoiceParam(search, "id")} />;
+    if (view === "check") return <CheckView state={state} error={stateError} />;
+    const receiptId = parseInvoiceParam(search, "receipt");
+    if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
+    const checkoutId = parseInvoiceParam(search);
+    if (checkoutId !== null) return <ClientCheckout invoiceId={checkoutId} state={state} wallet={wallet} onWallet={setWallet} />;
+
+    if (!tabLinked) return <WorkView front onWallet={setWallet} below={<BelowTheWork state={state} wallet={wallet} />} />;
+    return null;
+  };
+  const page = standalone();
+  if (page) {
+    return (
+      <>
+        <RecoveryAlarm wallet={wallet} />
+        {page}
+      </>
+    );
   }
-  if (view === "proof") return <ProofView id={parseInvoiceParam(search, "id")} />;
-  if (view === "check") return <CheckView state={state} error={stateError} />;
-  const receiptId = parseInvoiceParam(search, "receipt");
-  if (receiptId !== null) return <ReceiptView invoiceId={receiptId} state={state} />;
-  const checkoutId = parseInvoiceParam(search);
-  if (checkoutId !== null) return <ClientCheckout invoiceId={checkoutId} state={state} wallet={wallet} onWallet={setWallet} />;
 
   return (
     <div className="min-h-screen">
-      <HeaderBar
-        width="max-w-[1200px]"
-        brand={<Brand size={28} />}
-        aside={<ModeToggle />}
-        actionsOnPhone={false}
-      >
+      <RecoveryAlarm wallet={wallet} />
+      <HeaderBar width="max-w-[1200px]" brand={<Brand size={28} href={withMode("/", mode)} />} aside={<ModeToggle />} actionsOnPhone={false}>
         <span className="whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-ink-soft">{copy.testnetBadge}</span>
         <LiveStatsLink />
       </HeaderBar>
 
-      <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pb-16`}>
-        <section className="grid items-start gap-x-14 gap-y-6 pt-8 pb-10 sm:pt-14 lg:grid-cols-[minmax(0,6fr)_minmax(0,5fr)] lg:grid-rows-[auto_1fr]" data-tg-hero>
-          <div className="min-w-0 lg:pt-8">
-            <h1 className="text-[40px] leading-[1.05] font-bold tracking-tight text-balance text-ink sm:text-[60px]" data-testid="hero-title">
-              {copy.heroTitle.split(/(?<=\.) /).map((sentence) => (
-                <span key={sentence} className="block">
-                  {sentence}{" "}
-                </span>
-              ))}
-            </h1>
-            <p className="mt-5 max-w-[540px] text-[17px] leading-relaxed text-ink-soft sm:text-[19px]" data-testid="hero-subtitle">
-              {copy.heroSubtitle}
-            </p>
-            <p className="mt-4 max-w-[540px] border-l-2 border-ochre pl-3 text-[15px] leading-relaxed text-ink-soft" data-testid="hero-late">
-              In a 2025 survey, 48% of Dutch freelancers had clients who paid late.{" "}
-              <a href={LATE_PAYMENT_SOURCE} target="_blank" rel="noreferrer" className="whitespace-nowrap text-ink-faint underline underline-offset-2 hover:text-ink">
-                Knab, 600 answers
-              </a>
-            </p>
-          </div>
-          {/* On a phone the invoice comes right after the promise; from 1024 px it stands beside both text blocks. */}
-          <div className="min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1">
-            <LiveCheckoutBanner state={state} wallet={wallet} onOpenEscrow={openInvoice} />
-          </div>
-          <div className="min-w-0">
-            <button
-              type="button"
-              onClick={() => showTab("invoice")}
-              className="rounded-xl border border-line bg-white px-5 py-3 text-[15px] font-semibold text-ink hover:border-ink"
-              data-testid="hero-bill"
-            >
-              Bill a client of your own
-            </button>
-            <dl className="mt-8 max-w-[540px] space-y-3 border-t border-line pt-5 text-[15px] leading-relaxed text-ink-soft" data-testid="hero-points">
-              {copy.heroPoints.map(([title, text]) => (
-                <div key={title}>
-                  <dt className="inline font-semibold text-ink">{title}</dt> <dd className="inline">{text}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </section>
-
+      <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pt-6 pb-16`}>
+        <h1 className="mb-5 text-[26px] font-bold tracking-tight">Studio</h1>
         <SelfTest />
 
         {/* Mobile: 2 x 2 grid of tab cards. From 768 px: one underlined row. No overflow
@@ -216,25 +183,65 @@ function Page() {
       </main>
 
       <Telemetry state={state} error={stateError} />
-      <footer className="border-t border-line bg-white">
-        <div className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2 ${PAGE_PAD} py-5 text-[12px] text-ink-faint`}>
-          <span>Paidmark runs on Stellar Testnet. Testnet assets have no monetary value.</span>
-          <span className="flex flex-wrap items-center gap-3">
-            <a href={withMode("/?view=check", mode)} className="font-semibold text-cobalt hover:underline" data-testid="check-link">
-              Check it yourself
-            </a>
-            <a href={withMode("/?view=income", mode)} className="font-semibold text-cobalt hover:underline" data-testid="income-link">
-              Prove your income
-            </a>
-            <a href={withMode("/?view=recover", mode)} className="font-semibold text-cobalt hover:underline" data-testid="recover-link">
-              Lost your device?
-            </a>
-            <LiveStatsLink />
-            <TelegramLink />
-            MIT licensed
-          </span>
-        </div>
-      </footer>
+      <Footer />
     </div>
+  );
+}
+
+function Footer() {
+  const { mode } = useMode();
+  return (
+    <footer className="border-t border-line bg-white">
+      <div className={`mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2 ${PAGE_PAD} py-5 text-[12px] text-ink-faint`}>
+        <span>Paidmark runs on Stellar Testnet. Testnet assets have no monetary value.</span>
+        <span className="flex flex-wrap items-center gap-3">
+          <a href={withMode("/?view=check", mode)} className="font-semibold text-cobalt hover:underline" data-testid="check-link">
+            Check it yourself
+          </a>
+          <a href={withMode("/?view=income", mode)} className="font-semibold text-cobalt hover:underline" data-testid="income-link">
+            Prove your income
+          </a>
+          <a href={withMode("/?view=recover", mode)} className="font-semibold text-cobalt hover:underline" data-testid="recover-link">
+            Lost your device?
+          </a>
+          <LiveStatsLink />
+          <TelegramLink />
+          MIT licensed
+        </span>
+      </div>
+    </footer>
+  );
+}
+
+/** What stands below the locked work on the first page: one's own invoice, what the contract does, and where to look further. */
+function BelowTheWork({ state, wallet }: { state: AppState | null; wallet: WalletRecord | null }) {
+  const { copy, mode } = useMode();
+  return (
+    <>
+      <section className="mt-10 grid items-start gap-x-14 gap-y-8 lg:grid-cols-2" data-testid="hero-points">
+        <dl className="space-y-3 text-[15px] leading-relaxed text-ink-soft">
+          {copy.heroPoints.map(([title, text]) => (
+            <div key={title}>
+              <dt className="inline font-semibold text-ink">{title}</dt> <dd className="inline">{text}</dd>
+            </div>
+          ))}
+        </dl>
+        <div>
+          <p className="border-l-2 border-ochre pl-3 text-[15px] leading-relaxed text-ink-soft" data-testid="hero-late">
+            In a 2025 survey, 48% of Dutch freelancers had clients who paid late.{" "}
+            <a href={LATE_PAYMENT_SOURCE} target="_blank" rel="noreferrer" className="whitespace-nowrap text-ink-faint underline underline-offset-2 hover:text-ink">
+              Knab, 600 answers
+            </a>
+          </p>
+          <a href={withMode("/?tab=invoice", mode)} className="mt-6 inline-block rounded-xl border border-line bg-white px-5 py-3 text-[15px] font-semibold text-ink hover:border-ink" data-testid="hero-bill">
+            Bill a client of your own
+          </a>
+          <NewInvoiceLinks state={state} wallet={wallet} />
+        </div>
+      </section>
+      <div className="mt-12">
+        <Footer />
+      </div>
+    </>
   );
 }

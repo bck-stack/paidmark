@@ -5,7 +5,7 @@ import { accountNames } from "./accounts";
 import { PageShell } from "./components/Header";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, TxLink } from "./components/ui";
 import { currencyLabel, fundingLabel, pct, usd } from "./format";
-import { useMode } from "./mode";
+import { useAmount, useMode } from "./mode";
 import { verifyReceiptIntegrity, type ReceiptVerdict } from "./receiptVerify";
 import { STATUS_LABEL, download, receiptLink } from "./receipts";
 
@@ -18,6 +18,7 @@ type Verdict = ReceiptVerdict;
  */
 export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: AppState | null }) {
   const { mode } = useMode();
+  const money = useAmount();
   const [info, setInfo] = useState<ReceiptInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,7 +82,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
             {fromE7(r.invoiceAmountE7, 2)} {currency}
           </p>
           <p className="num mt-2 text-[14px] text-ink-soft">
-            Settled {fromE7(r.fundedStroops, 7)} {r.paySymbol} at a locked {fromE7(r.lockedFxRateE7, 7)} {r.paySymbol} per {currency} ({usd(r.lockedPayUsdE7, 2)})
+            Settled {money(r.fundedStroops, 7)} {r.paySymbol} at a locked {fromE7(r.lockedFxRateE7, 7)} {r.paySymbol} per {currency} ({usd(r.lockedPayUsdE7, 2)})
           </p>
         </div>
 
@@ -171,7 +172,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
                   </span>
                   {m.receipt ? (
                     <span className="num text-ink-soft">
-                      {fromE7(m.receipt.payoutStroops, 7)} {r.paySymbol} at ledger {m.receipt.releasedLedger}
+                      {money(m.receipt.payoutStroops, 7)} {r.paySymbol} at ledger {m.receipt.releasedLedger}
                     </span>
                   ) : (
                     <Badge tone="muted">Not released</Badge>

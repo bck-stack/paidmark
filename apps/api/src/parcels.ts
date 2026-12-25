@@ -61,6 +61,11 @@ export interface OpenSamples {
   left: number;
 }
 
+export interface FileKey {
+  keyHex: string | null;
+  waitsFor: "approval" | "studio" | null;
+}
+
 /** What a page may show about one delivery. Without the secret of the client's link it learns only that there is one. */
 export type ParcelView =
   | { milestone: number; locked: true }
@@ -392,15 +397,18 @@ export class ParcelDesk {
     return d?.slip.key === review.key_hash ? d.keyHex() : null;
   }
 
-  /** The key of a delivery whose money is set aside: from the ledger, or from here a moment earlier. */
-  async key(id: number, idx: number, secret: string | undefined): Promise<string> {
+  /**
+   * The key of a delivery whose money is set aside: from the ledger, or from
+   * here a moment earlier. Null as long as the client has not approved, or the
+   * studio's device, which alone has the key, has not sent it.
+   */
+  async key(id: number, idx: number, secret: string | undefined): Promise<FileKey> {
     const d = await this.mine(id, idx, secret);
     const review = await this.onLedger(id, idx);
-    if (review.file_key) return review.file_key;
-    if (!awarded(review)) throw new HttpError(403, "this file opens when the milestone is approved", "NotApprovedYet");
+    if (review.file_key) return { keyHex: review.file_key, waitsFor: null };
+    if (!awarded(review)) return { keyHex: null, waitsFor: "approval" };
     const keyHex = d.keyHex();
-    if (!keyHex) throw new HttpError(409, "the money is set aside; the studio's device has to send the key now", "KeyAtStudio");
-    return keyHex;
+    return { keyHex, waitsFor: keyHex ? null : "studio" };
   }
 
   /** The key from a studio that kept it, once the contract has set the money aside. */

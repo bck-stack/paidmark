@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { bytesToHex, fromE7 } from "@paidmark/sdk/browser";
-import { ApiError, api, openClientInvoice, type InvoiceDetail, type LockedDeposit, type PrepareInfo, type ReadyInvoice } from "./api";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { PARCEL_FREE_SAMPLES, fromE7, type PictureGrid } from "@paidmark/sdk/browser";
+import { ApiError, api, openClientInvoice, type InvoiceDetail, type LockedDeposit, type PrepareInfo, type ReadyInvoice, type ReadyKind } from "./api";
 import { DeliveredWork } from "./components/DeliveredWork";
-import { Brand, HeaderBar, PAGE_PAD } from "./components/Header";
+import { Brand, HeaderBar, ModeToggle, PAGE_PAD } from "./components/Header";
+import { LockedPicture } from "./components/SamplePicker";
 import { Button, ErrorNote, TxLink } from "./components/ui";
-import { useMode, withMode } from "./mode";
+import { useAmount, useMode, withMode } from "./mode";
+import { awarded, newConfirmation, useOpening } from "./opening";
 import { signPrepared } from "./signer";
 import { createBiometricPasskey, createInstantPasskey, isBrowserPasskeyAvailable, loadWallet, saveWallet, toMeta, type WalletRecord } from "./wallet";
 
-const LOAN = "paidmark.readyInvoice";
+const LOAN: Record<ReadyKind, string> = { sound: "paidmark.readyInvoice", spoiled: "paidmark.brokenInvoice" };
 /** The server keeps a prepared request for five minutes. */
 const PREPARED_FOR_MS = 4 * 60_000;
 /** How often a page without work asks for the next one. */
@@ -17,18 +19,18 @@ const ASK_AGAIN_MS = 10_000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The invoice this tab was given, so that a reload shows the same one. */
-function keptLoan(): ReadyInvoice | null {
+function keptLoan(kind: ReadyKind): ReadyInvoice | null {
   try {
-    return JSON.parse(sessionStorage.getItem(LOAN) ?? "null") as ReadyInvoice | null;
+    return JSON.parse(sessionStorage.getItem(LOAN[kind]) ?? "null") as ReadyInvoice | null;
   } catch {
     return null;
   }
 }
 
-function keepLoan(loan: ReadyInvoice | null): void {
+function keepLoan(kind: ReadyKind, loan: ReadyInvoice | null): void {
   try {
-    if (loan) sessionStorage.setItem(LOAN, JSON.stringify(loan));
-    else sessionStorage.removeItem(LOAN);
+    if (loan) sessionStorage.setItem(LOAN[kind], JSON.stringify(loan));
+    else sessionStorage.removeItem(LOAN[kind]);
   } catch {
     // Without storage a reload brings another invoice.
   }
@@ -46,13 +48,25 @@ function useSeconds(from: number | null): number {
   return from === null ? 0 : Math.max(0, Math.round((now - from) / 1000));
 }
 
+/** The demo studio's brand sheet as it looks before anything is lent: the same picture, the same squares. */
+const WORK_GRID: PictureGrid = { cols: 8, rows: 5, width: 1600, height: 1000 };
+
 /**
- * `/?view=work`: finished work that waits for its client. The invoice was paid
- * and delivered before the visitor came. The first touch puts their passkey on
- * the paying account in place of the first key, the second one approves.
+ * Finished work that waits for its client. The invoice was paid and delivered
+ * before the visitor came. The first touch puts their passkey on the paying
+ * account in place of the first key, the second one approves. Then their
+ * device opens the file, checks every piece and lets the money go, or proves
+ * the broken piece and gets it back.
+ *
+ * `front` is the first page of the site: it borrows an invoice only when the
+ * visitor touches the work. `/?view=work` borrows one at once, and
+ * `&studio=dishonest` one whose file is broken.
  */
-export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }) {
-  const { mode } = useMode();
+export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: WalletRecord) => void; front?: boolean; below?: ReactNode }) {
+  const { mode, copy } = useMode();
+  const money = useAmount();
+  const kind: ReadyKind = new URLSearchParams(window.location.search).get("studio") === "dishonest" ? "spoiled" : "sound";
+  const cheats = kind === "spoiled";
   const [loan, setLoan] = useState<ReadyInvoice | null>(null);
   const [none, setNone] = useState(false);
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
@@ -60,17 +74,22 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
   const [step, setStep] = useState<string | null>(null);
   const [since, setSince] = useState<number | null>(null);
   const [took, setTook] = useState<number | null>(null);
-  const [txs, setTxs] = useState<{ key?: string; release?: string }>({});
+  const [txs, setTxs] = useState<{ key?: string; approval?: string }>({});
   const [error, setError] = useState<string | null>(null);
   const [again, setAgain] = useState(false);
+  const [first, setFirst] = useState<number | null>(null);
+  const alive = useRef(true);
+  const borrowing = useRef<Promise<ReadyInvoice> | null>(null);
+  const waited = useRef(false);
   const mine = useRef<{ rec: WalletRecord; handed: Promise<string> } | null>(null);
   const prepared = useRef<{ at: number; info: Promise<PrepareInfo> } | null>(null);
   const seconds = useSeconds(since);
+  const opening = useOpening(loan?.invoiceId ?? 0, 0);
 
   const prepare = useCallback((id: number): Promise<PrepareInfo> => {
     const p = prepared.current;
     if (p && Date.now() - p.at < PREPARED_FOR_MS) return p.info;
-    const info = api.releasePrepare(id, 0);
+    const info = newConfirmation(id, 0).then((hash) => api.releasePrepare(id, 0, hash));
     prepared.current = { at: Date.now(), info };
     info.catch(() => (prepared.current = null));
     return info;
@@ -82,43 +101,62 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
     return d;
   }, []);
 
-  useEffect(() => {
-    let live = true;
-    void isBrowserPasskeyAvailable().then((ok) => live && setBiometric(ok));
-    void (async () => {
-      try {
-        let got = keptLoan();
-        while (!got) {
-          got = (await api.readyLend(location.hostname)).ready;
-          if (!live) return;
-          setNone(!got);
-          if (!got) await new Promise((r) => setTimeout(r, ASK_AGAIN_MS));
-          if (!live) return;
+  /** The invoice of this visit. When all are with other visitors it keeps asking until one is back. */
+  const borrow = useCallback((): Promise<ReadyInvoice> => {
+    borrowing.current ??= (async () => {
+      let got = keptLoan(kind);
+      while (!got) {
+        got = alive.current ? (await api.readyLend(location.hostname, kind)).ready : null;
+        setNone(!got);
+        if (!got) {
+          waited.current = true;
+          await new Promise((r) => setTimeout(r, ASK_AGAIN_MS));
         }
-        keepLoan(got);
-        setLoan(got);
-        const d = await read(got.invoiceId);
-        if (live && !d.milestoneReview?.[0]?.released) void prepare(got.invoiceId).catch(() => undefined);
-      } catch (e) {
-        if (live) setError(errText(e));
       }
+      const { invoice, milestoneReview } = await read(got.invoiceId);
+      if (invoice.status === "Refunded") {
+        // The visit before proved this one broken; its file is gone from the ledger.
+        keepLoan(kind, null);
+        setDetail(null);
+        borrowing.current = null;
+        return borrow();
+      }
+      keepLoan(kind, got);
+      setLoan(got);
+      const review = milestoneReview?.[0];
+      if (review && !review.released && !awarded(review)) void prepare(got.invoiceId).catch(() => undefined);
+      return got;
     })();
-    return () => {
-      live = false;
-    };
-  }, [prepare, read]);
+    borrowing.current.catch((e: unknown) => {
+      borrowing.current = null;
+      setError(errText(e));
+    });
+    return borrowing.current;
+  }, [kind, prepare, read]);
+
+  useEffect(() => {
+    alive.current = true;
+    void isBrowserPasskeyAvailable().then((ok) => alive.current && setBiometric(ok));
+    if (!front || keptLoan(kind)) void borrow().catch(() => undefined);
+    return () => void (alive.current = false);
+  }, [borrow, front, kind]);
 
   /** On a phone the button is below the picture, so the page goes back up to the work it just opened. */
   const headline = useRef<HTMLHeadingElement>(null);
+  const found = opening?.step === "open" || opening?.step === "broken";
   useEffect(() => {
-    if (took === null) return;
+    if (!found || since === null) return;
+    setTook(Math.round((Date.now() - since) / 1000));
+    setSince(null);
     const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     headline.current?.scrollIntoView?.({ behavior: calm ? "auto" : "smooth", block: "start" });
-  }, [took]);
+  }, [found, since]);
 
   const review = detail?.milestoneReview?.[0] ?? null;
-  const open = !!review?.released && !!review.file_key;
-  const amount = detail ? `${fromE7(detail.invoice.funded_amount)} ${detail.invoice.pay_symbol}` : null;
+  const approved = !!review?.released || awarded(review) || !!opening;
+  const returned = opening?.step === "broken";
+  const paid = !!review?.released || opening?.money === "paid";
+  const amount = detail ? `${money(detail.invoice.funded_amount)} ${detail.invoice.pay_symbol}` : null;
 
   /** The visitor's key, and the transaction that gives it the account. */
   const myKey = async (l: ReadyInvoice) => {
@@ -147,64 +185,96 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
   };
 
   const approve = async () => {
-    if (!loan) return;
     setError(null);
     setAgain(false);
-    let sent = 0;
     try {
-      const { rec, handed } = await myKey(loan);
+      setStep("Bringing the invoice");
+      waited.current = false;
+      const l = await borrow();
+      // The work came late, after a wait on a page that said so. Then the visitor looks at it first.
+      if (waited.current) return;
+      const { rec, handed } = await myKey(l);
       setStep(rec.meta.kind === "browser" ? "Confirm on your device" : "Signing");
       let signed;
       try {
-        signed = await signPrepared(await prepare(loan.invoiceId), rec);
+        signed = await signPrepared(await prepare(l.invoiceId), rec);
       } catch (e) {
         // Some browsers want a new press before they ask the device a second time.
-        if (e instanceof DOMException && e.name === "NotAllowedError") {
-          setStep(null);
-          return setAgain(true);
-        }
+        if (e instanceof DOMException && e.name === "NotAllowedError") return setAgain(true);
         throw e;
       }
-      sent = Date.now();
-      setSince(sent);
+      setSince(Date.now());
       setStep("The account becomes yours");
       await handed;
-      setStep("The payment opens the file");
-      const { txHash } = await api.releaseSubmit(loan.invoiceId, signed);
-      setTxs((t) => ({ ...t, release: txHash }));
-      let d = await read(loan.invoiceId);
-      for (let tries = 5; tries > 0 && !d.milestoneReview?.[0]?.file_key; tries--) {
-        await new Promise((r) => setTimeout(r, 1_000));
-        d = await read(loan.invoiceId);
+      setStep("Your approval goes to the contract");
+      const { txHash } = await api.releaseSubmit(l.invoiceId, signed);
+      setTxs((t) => ({ ...t, approval: txHash }));
+      for (let tries = 10; tries > 0; tries--) {
+        const r = (await read(l.invoiceId)).milestoneReview?.[0];
+        if (r && (r.released || awarded(r))) break;
+        await new Promise((next) => setTimeout(next, 1_000));
       }
-      setTook(Math.round((Date.now() - sent) / 1000));
     } catch (e) {
       prepared.current = null;
+      setSince(null);
       if (e instanceof ApiError && (e.code === "NotYours" || e.code === "AlreadyTaken")) {
-        keepLoan(null);
+        keepLoan(kind, null);
         setError("This invoice went to somebody else in the meantime. Reload the page for another one.");
       } else if (e instanceof DOMException && e.name === "NotAllowedError") setError("Your device did not confirm. Nothing was sent; press the button again.");
       else setError(errText(e));
     } finally {
       setStep(null);
-      setSince(null);
     }
   };
 
+  const onMoney = useCallback(() => {
+    if (loan) void read(loan.invoiceId).catch(() => undefined);
+  }, [loan, read]);
+
   const another = () => {
-    keepLoan(null);
+    keepLoan(kind, null);
     window.location.reload();
   };
 
+  const [title, text] = returned
+    ? ["The file was broken. Your money is back.", "One piece was not what the studio had put on the ledger. Your device sent that piece to the contract, the contract opened it itself and paid you back. You did not have to convince anybody."]
+    : opening?.step === "open" || review?.released
+      ? ["The file is open.", "Your device checked every piece and told the contract, which pays the studio. Had one piece been wrong, the money would have come back to you."]
+      : approved
+        ? ["Approved. The file opens now.", "The money is set aside and the key is on its way. Your device checks every piece of the file before the studio is paid."]
+        : none
+          ? ["The studio is finishing your logo.", "You are the client. The work appears here by itself, usually within a minute."]
+          : cheats
+            ? ["This studio cheats. Approve its file.", "You are the client again. The samples are fine, but one piece of the finished file is rubbish. The studio kept the key to itself, so no server can warn you."]
+            : front
+              ? [copy.heroTitle, copy.heroSubtitle]
+              : ["Your logo is finished. It opens when you approve.", "You are the client. Your money already waits in the contract, and the studio has delivered. Look first, then decide."];
+
+  const tapFirst = (n: number) => {
+    setFirst(n);
+    void borrow().catch(() => setFirst(null));
+  };
+  const borrowed = !!loan && !!detail && (!!review?.file_hash || !!opening);
+
   return (
     <div className="min-h-screen">
-      <HeaderBar width="max-w-[1080px]" brand={<Brand size={28} />} actionsOnPhone={false}>
-        <span className="whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-ink-soft">Test money only</span>
+      <HeaderBar width="max-w-[1080px]" brand={<Brand size={28} href={front ? undefined : withMode("/", mode)} />} aside={front ? <ModeToggle /> : undefined}>
+        <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-semibold text-ink-soft" aria-label="Main">
+          <a href={withMode("/?tab=invoice", mode)} className="hover:text-ink" data-testid="menu-studio">
+            For studios
+          </a>
+          <a href={withMode("/?view=check", mode)} className="hover:text-ink" data-testid="menu-check">
+            Check it yourself
+          </a>
+          <span className="whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-[12px] font-normal">Test money only</span>
+        </nav>
       </HeaderBar>
-      <main className={`mx-auto max-w-[1080px] ${PAGE_PAD} pt-6 pb-16 sm:pt-10`} data-testid="work-view">
-        <h1 ref={headline} className="scroll-mt-20 text-[30px] leading-[1.1] font-bold tracking-tight text-balance text-ink sm:text-[44px]">{open ? "Paid, and open." : none ? "The studio is finishing your logo." : "Your logo is finished. It opens when you pay the studio."}</h1>
-        <p className="mt-3 max-w-[640px] text-[16px] leading-relaxed text-ink-soft sm:text-[17px]">
-          {open ? "One transaction paid the studio and carried the key to your file. Neither could happen without the other." : none ? "You are the client. The work appears here by itself, usually within a minute." : "You are the client. Your money already waits in the contract, and the studio has delivered. Look first, then decide."}
+      <main className={`mx-auto max-w-[1080px] ${PAGE_PAD} pt-6 pb-16 sm:pt-10`} data-testid="work-view" data-tg-hero>
+        <h1 ref={headline} className="scroll-mt-20 text-[30px] leading-[1.1] font-bold tracking-tight text-balance text-ink sm:text-[44px]" data-testid="hero-title">
+          {title}
+        </h1>
+        <p className="mt-3 max-w-[680px] text-[16px] leading-relaxed text-ink-soft sm:text-[17px]" data-testid="hero-subtitle">
+          {text}
         </p>
 
         {none ? (
@@ -212,20 +282,29 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
         ) : (
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
             <div className="min-w-0">
-              {loan && detail && review?.file_hash ? (
-                <DeliveredWork id={loan.invoiceId} index={0} label={detail.invoice.milestones[0]?.label ?? "the work"} ledgerHash={review.file_hash} keyHash={review.key_hash ?? null} fileKey={review.file_key ?? null} released={open} />
+              {borrowed && detail ? (
+                <DeliveredWork id={loan.invoiceId} index={0} label={detail.invoice.milestones[0]?.label ?? "the work"} symbol={detail.invoice.pay_symbol} review={review!} firstSample={first} onMoney={onMoney} />
               ) : (
-                !error && <div className="aspect-[8/5] w-full animate-pulse rounded-lg border border-line bg-white" aria-label="Loading the work" />
+                !error && (
+                  <div className="rounded-lg border border-line bg-white p-3" data-testid="work-waiting">
+                    <p className="mb-2 text-[13px]">
+                      The finished work is here, locked. <strong>Tap any {PARCEL_FREE_SAMPLES} squares</strong> to see them as they are.
+                    </p>
+                    <LockedPicture grid={WORK_GRID} preview="/work-locked.jpg" label="the work" index={0} stateOf={(n) => (first === n ? "busy" : first === null ? "free" : "shut")} onTap={tapFirst} />
+                  </div>
+                )
               )}
             </div>
             <aside className="min-w-0 rounded-2xl border border-line bg-white p-5" data-testid="work-action">
-              <p className="text-[13px] text-ink-faint">{loan ? `Invoice #${loan.invoiceId}` : "Invoice"}</p>
+              <p className="text-[13px] text-ink-faint">{loan ? `Invoice #${loan.invoiceId}` : "Brand sheet, final files"}</p>
               <p className="num mt-1 text-[34px] leading-none font-bold tracking-tight">2.00 EUR</p>
-              <p className="num mt-1.5 min-h-5 text-[13px] text-ink-soft">{amount && (open ? `${amount} went to the studio` : `${amount} wait in the contract`)}</p>
+              <p className="num mt-1.5 min-h-5 text-[13px] text-ink-soft" data-testid="work-money">
+                {!amount ? "waits in the contract" : returned ? `${amount} came back to your account` : paid ? `${amount} went to the studio` : approved ? `${amount} set aside until your device has checked the file` : `${amount} wait in the contract`}
+              </p>
 
-              {!open && (
+              {!approved && (
                 <>
-                  <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void approve()} busy={step !== null} disabled={!detail || biometric === null || step !== null} testId="work-approve">
+                  <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void approve()} busy={step !== null} disabled={biometric === null || step !== null} testId="work-approve">
                     {step ? `${step}${since ? `, ${seconds} s` : ""}` : again ? "Once more: approve and open it" : biometric ? "Press your finger, the work is yours" : "Approve, and the work is yours"}
                   </Button>
                   <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
@@ -237,29 +316,31 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
                   </p>
                 </>
               )}
-              {open && took !== null && (
-                <p className="mt-4 text-[15px] font-semibold text-forest" data-testid="work-took">
-                  {took} seconds from your approval to the open file.
+              {approved && since !== null && <p className="mt-4 text-[15px] font-semibold text-cobalt" aria-live="polite">{seconds} seconds since your approval</p>}
+              {took !== null && (
+                <p className={`mt-4 text-[15px] font-semibold ${returned ? "text-brick" : "text-forest"}`} data-testid="work-took">
+                  {took} seconds from your approval to {returned ? "the broken piece" : "the open file"}.
                 </p>
               )}
               <ErrorNote error={error} />
-              {(txs.key || txs.release) && (
+              {(txs.key || txs.approval) && (
                 <ul className="mt-4 space-y-2 border-t border-line pt-4 text-[13px]" data-testid="work-ledger">
-                  {txs.key && (
-                    <li>
-                      <span className="block text-ink-soft">Your key took over the paying account</span>
-                      <TxLink hash={txs.key} />
-                    </li>
-                  )}
-                  {txs.release && (
-                    <li>
-                      <span className="block text-ink-soft">The studio was paid and the file key published</span>
-                      <TxLink hash={txs.release} />
-                    </li>
+                  {[
+                    [txs.key, "Your key took over the paying account"],
+                    [txs.approval, "You approved, and the money was set aside"],
+                    [opening?.txHash, returned ? "Your proof was right, and the money came back" : "Your device confirmed the file, and the studio was paid"],
+                  ].map(
+                    ([hash, what]) =>
+                      hash && (
+                        <li key={what}>
+                          <span className="block text-ink-soft">{what}</span>
+                          <TxLink hash={hash} />
+                        </li>
+                      ),
                   )}
                 </ul>
               )}
-              {open && loan && (
+              {(paid || returned) && loan && (
                 <p className="mt-4 text-[13px]">
                   <a href={withMode(`/?receipt=${loan.invoiceId}`, mode)} className="font-semibold text-cobalt hover:underline">
                     See the receipt
@@ -269,7 +350,7 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
                   </button>
                 </p>
               )}
-              {!open && (
+              {!approved && (
                 <p className="mt-4 border-t border-line pt-4 text-[12px] leading-relaxed text-ink-faint">
                   For this page the invoice was paid in advance with test money. The account that paid it becomes yours with the first press, and after that nobody else can approve.
                 </p>
@@ -277,9 +358,27 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
             </aside>
           </div>
         )}
-        {(open || none) && <WrongPayment />}
+        {(front || paid || none) && !cheats && <DishonestStudio />}
+        {(front || paid || returned || none) && <WrongPayment />}
+        {below}
       </main>
     </div>
+  );
+}
+
+/** The same scene with a studio that delivers a broken file. */
+function DishonestStudio() {
+  const { mode } = useMode();
+  return (
+    <section className="mt-10 rounded-2xl border border-line bg-white p-5 sm:p-7" data-testid="dishonest-studio">
+      <h2 className="text-[22px] leading-tight font-bold tracking-tight sm:text-[26px]">Now approve a file that is broken.</h2>
+      <p className="mt-2 max-w-[640px] text-[15px] leading-relaxed text-ink-soft">
+        This studio shows real samples and locks a file with one bad piece in it. Your device finds the piece, the contract sees it for itself, and your money comes back without an arbiter.
+      </p>
+      <a href={withMode("/?view=work&studio=dishonest", mode)} className="mt-5 inline-block rounded-xl border border-cobalt bg-cobalt px-5 py-3 text-[15px] font-semibold text-white hover:bg-blue-800" data-testid="dishonest-open">
+        Be the client of a dishonest studio
+      </a>
+    </section>
   );
 }
 
@@ -310,9 +409,10 @@ function NoInvoice() {
   );
 }
 
-/** A payment from an ordinary wallet, half a unit too high. The contract gives the rest back at once. */
+/** A payment from an ordinary wallet, half a unit too high. The transaction that pays the invoice returns the rest. */
 export function WrongPayment() {
   const { mode } = useMode();
+  const money = useAmount();
   const [invoice, setInvoice] = useState<Promise<number> | null>(null);
   const [since, setSince] = useState<number | null>(null);
   const [done, setDone] = useState<(LockedDeposit & { id: number }) | null>(null);
@@ -335,8 +435,8 @@ export function WrongPayment() {
     }
   };
 
-  const sent = done?.transfer ? fromE7(done.transfer.amountStroops) : null;
-  const back = done?.returned ? fromE7(done.returned.amountStroops) : null;
+  const sent = done?.transfer ? money(done.transfer.amountStroops) : null;
+  const back = done?.returned ? money(done.returned.amountStroops) : null;
   return (
     <section className="mt-10 rounded-2xl border border-line bg-white p-5 sm:p-7" data-testid="wrong-payment">
       <h2 className="text-[22px] leading-tight font-bold tracking-tight sm:text-[26px]">Now pay one wrong on purpose.</h2>
@@ -352,14 +452,14 @@ export function WrongPayment() {
             </div>
             <div className="flex justify-between gap-4">
               <dt>The invoice took</dt>
-              <dd className="font-semibold">{fromE7(done.fundedStroops)} USDC</dd>
+              <dd className="font-semibold">{money(done.fundedStroops)} USDC</dd>
             </div>
             <div className="flex justify-between gap-4 border-t border-line pt-1.5 text-forest">
               <dt className="font-semibold">Back in the wallet</dt>
               <dd className="font-bold">{back ? `${back} USDC` : "waiting, see the invoice"}</dd>
             </div>
           </dl>
-          {back && <p className="mt-3 text-[14px] text-ink-soft">The transaction that paid the invoice also returned the rest. Nobody had to notice it.</p>}
+          {back && <p className="mt-3 text-[14px] text-ink-soft">Two transactions: the plain transfer of the wallet, and the one that paid the invoice and returned the rest. Nobody had to notice it.</p>}
           <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
             <TxLink hash={done.txHash} label="See it on the ledger" />
             <a href={withMode(`/?invoice=${done.id}`, mode)} className="font-semibold text-cobalt hover:underline">

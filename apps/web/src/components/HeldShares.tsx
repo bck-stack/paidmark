@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { fromE7 } from "@paidmark/sdk/browser";
 import { api, type HeldShare, type InvoiceView } from "../api";
-import { useMode } from "../mode";
+import { useAmount, useMode } from "../mode";
 import { AddressLink, Button, ErrorNote, TxLink } from "./ui";
 
 /** Shares that wait in the escrow because their recipient could not be paid; anyone may send them on. */
 export function HeldShares({ inv, held, onPaid }: { inv: InvoiceView; held: HeldShare[] | undefined; onPaid: () => void }) {
   const plain = useMode().mode === "plain";
+  const money = useAmount();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paid, setPaid] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export function HeldShares({ inv, held, onPaid }: { inv: InvoiceView; held: Held
         <div key={h.recipient} className="flex flex-wrap items-center justify-between gap-2">
           <p className="min-w-0 text-ink-soft">
             <span className="num font-semibold text-ink">
-              {fromE7(h.amount, 4)} {inv.pay_symbol}
+              {money(h.amount, 4)} {inv.pay_symbol}
             </span>{" "}
             waits for <AddressLink address={h.recipient} head={5} tail={4} />.{" "}
             {plain

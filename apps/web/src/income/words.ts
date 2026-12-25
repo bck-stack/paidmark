@@ -24,6 +24,10 @@ export function roundBelow(usdE7: bigint): bigint {
 
 export const day = (unix: number): string => new Date(unix * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
+/** The sentence of a proof. The contract counts paying accounts; it cannot know which people hold them. */
+export const sentence = (s: { minUsdE7: bigint | string; since: number; minPayers: number }): string =>
+  `Paid at least ${dollars(s.minUsdE7)} since ${day(s.since)}${s.minPayers > 1 ? `, by at least ${s.minPayers} different accounts` : ""}.`;
+
 /** Midnight UTC, `months` ago. */
 export function monthsAgo(months: number, now = new Date()): number {
   const first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1));

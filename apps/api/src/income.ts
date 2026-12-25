@@ -99,6 +99,7 @@ export function earned(entry: Pick<BookEntry, "receipts">, account: string, from
 export class IncomeDesk {
   private demo: Promise<unknown> | null = null;
   private readonly valued = new Set<number>();
+  private readonly done = new Set<string>();
 
   constructor(private readonly d: Deps) {}
 
@@ -124,11 +125,15 @@ export class IncomeDesk {
       // The next look at this account finds it valued.
       this.d.value(id).catch(() => this.valued.delete(id));
     }
-    const paid = books.filter((b) => b.invoice.payer !== account && earned(b, account, 0).usdE7 > 0n);
+    const paid = books.filter((b) => !this.done.has(`${account}.${b.invoice.id}`) && b.invoice.payer !== account && earned(b, account, 0).usdE7 > 0n);
     const counted = await this.d.chain.readStored<number>(this.d.contractId, paid.map((b) => scv.vec([scv.symbol("Counted"), scv.u64(b.invoice.id), scv.address(account)])));
     const open = paid
       .map((b, i) => ({ b, counted: counted[i] ?? null }))
       .sort((x, y) => earned(x.b, account, x.counted ?? 0).paidAt - earned(y.b, account, y.counted ?? 0).paidAt);
+    for (const { b, counted } of open) {
+      // Closed and counted to its last receipt: nothing in it can come up again.
+      if (counted !== null && counted >= b.receipts.length && ["Completed", "Refunded"].includes(b.invoice.status)) this.done.add(`${account}.${b.invoice.id}`);
+    }
     const countable: CountableInvoice[] = [];
     for (const { b, counted } of open) {
       if (countable.length === PER_TRANSACTION) break;

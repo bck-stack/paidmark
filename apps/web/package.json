@@ -16,6 +16,7 @@
     "@fontsource/jetbrains-mono": "^5.1.0",
     "@paidmark/sdk": "workspace:*",
     "@stellar/freighter-api": "6.0.2",
+    "pdfjs-dist": "6.5.438",
     "qrcode-generator": "^1.4.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

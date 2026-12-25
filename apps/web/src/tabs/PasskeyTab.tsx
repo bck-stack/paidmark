@@ -1,23 +1,17 @@
-import { useEffect, useState } from "react";
-import { bytesToHex, isLowS, randomBytes, sigDataToJson } from "@paidmark/sdk/browser";
-import { api, type PasskeyAccountInfo, type RotatePasskeyResult } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { RECOVERY_DELAY_SECS, RECOVERY_TRIAL_SECS, bytesToHex, isLowS, randomBytes, sigDataToJson } from "@paidmark/sdk/browser";
+import { api, type PasskeyAccountInfo } from "../api";
 import { BE_THE_CLIENT_TITLE, BeTheClient } from "../components/BeTheClient";
 import { AnchorCard, CctpPanel } from "../components/Rails";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, TxLink, inputClass, short } from "../components/ui";
 import { RecoveryFileCard } from "../components/RecoveryFileCard";
+import { RecoveryPanel } from "../components/RecoveryPanel";
 import { cpu, xlmFromStroops } from "../format";
 import { useMode, withMode } from "../mode";
 import { createPasskeyAccount, type RecoveryChoice } from "../passkeyAccount";
 import { isTelegramMiniApp, openInBrowser } from "../telegramWebApp";
-import {
-  createInstantPasskey,
-  forgetWallet,
-  isBrowserPasskeyAvailable,
-  rotatedWallet,
-  saveWallet,
-  signChallenge,
-  type WalletRecord,
-} from "../wallet";
+import { waitText } from "../recovery";
+import { forgetWallet, isBrowserPasskeyAvailable, signChallenge, type WalletRecord } from "../wallet";
 
 interface VerifyResult {
   verified: boolean;
@@ -34,12 +28,12 @@ const RECOVERY_CHOICES: { id: RecoveryChoice; title: string; plain: string; tech
     id: "own",
     title: "Only my own recovery file",
     plain: "Nobody else can get back in, this server included. The file works even if Paidmark is gone.",
-    technical: "CAP-71 guardian: an ed25519 key made in this browser and written to your file. It signs rotate_passkey itself, from its own account and without Paidmark's API.",
+    technical: "CAP-71 guardian: an ed25519 key made in this browser and written to your file. It signs propose_recovery itself, from its own account and without Paidmark's API.",
   },
   {
     id: "helper",
     title: "Paidmark helps me back in",
-    plain: "You keep a code. With it, this server puts a new key on the account; it cannot sign payments directly.",
+    plain: "You keep a code. With it, this server asks for a new key on the account; it cannot sign payments directly.",
     technical: "CAP-71 guardian: a separate API key that can only invoke rotate_passkey (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. Rotation grants future signing power, so this is a Testnet trust model.",
   },
   { id: "none", title: "No way back in", plain: "Lose the device and you lose the account.", technical: "No guardian: only the current passkey can rotate itself." },
@@ -57,14 +51,14 @@ export function PasskeyTab({
   const { mode } = useMode();
   const plain = mode === "plain";
   const [biometric, setBiometric] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState<"bio" | "soft" | "verify" | "recover" | null>(null);
+  const [busy, setBusy] = useState<"bio" | "soft" | "verify" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [recovery, setRecovery] = useState<RecoveryChoice>("own");
   const [onChain, setOnChain] = useState<PasskeyAccountInfo | null>(null);
-  const [recoveryInput, setRecoveryInput] = useState("");
-  const [rotation, setRotation] = useState<(RotatePasskeyResult & { onChainMatches: boolean }) | null>(null);
-  const [recoverError, setRecoverError] = useState<string | null>(null);
+  const [waitSecs, setWaitSecs] = useState(RECOVERY_TRIAL_SECS);
+  const [reads, setReads] = useState(0);
+  const reread = useCallback(() => setReads((n) => n + 1), []);
 
   useEffect(() => {
     void isBrowserPasskeyAvailable().then(setBiometric);
@@ -75,6 +69,8 @@ export function PasskeyTab({
   const credential = wallet?.meta.credentialIdHex ?? null;
   useEffect(() => {
     setOnChain(null);
+  }, [account, credential]);
+  useEffect(() => {
     if (!account) return;
     let live = true;
     api
@@ -84,18 +80,14 @@ export function PasskeyTab({
     return () => {
       live = false;
     };
-  }, [account, credential]);
-
-  useEffect(() => {
-    setRecoveryInput(wallet?.meta.recoveryCode ?? "");
-  }, [wallet?.meta.recoveryCode]);
+  }, [account, credential, reads]);
 
   const create = async (kind: "bio" | "soft") => {
     setBusy(kind);
     setError(null);
     setVerify(null);
     try {
-      const rec = await createPasskeyAccount(kind === "bio" ? "biometric" : "instant", recovery);
+      const rec = await createPasskeyAccount(kind === "bio" ? "biometric" : "instant", recovery, undefined, false, waitSecs);
       onWallet(rec);
       onDone();
     } catch (e) {
@@ -131,43 +123,10 @@ export function PasskeyTab({
     }
   };
 
-  /**
-   * Lost device: makes a fresh replacement key in this browser and asks the
-   * guardian to swap it in on-chain. The account address never changes.
-   */
-  const recover = async () => {
-    if (!wallet) return;
-    setBusy("recover");
-    setRecoverError(null);
-    setRotation(null);
-    try {
-      const next = await createInstantPasskey();
-      const r = await api.rotatePasskey({
-        accountId: wallet.meta.accountAddress,
-        newCredentialId: bytesToHex(next.credentialId),
-        newPublicKey: bytesToHex(next.publicKey),
-        newRpId: next.rpId,
-        recoveryCode: recoveryInput.trim(),
-      });
-      const info = await api.passkeyInfo(wallet.meta.accountAddress).catch(() => null);
-      const rec = rotatedWallet(wallet, next, r);
-      await saveWallet(rec);
-      onWallet(rec);
-      setOnChain(info);
-      setVerify(null);
-      setRotation({ ...r, onChainMatches: info?.credentialIdHex === r.newCredentialId });
-    } catch (e) {
-      setRecoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const forget = async () => {
     await forgetWallet();
     onWallet(null);
     setVerify(null);
-    setRotation(null);
   };
 
   const guardian = onChain?.guardian ?? wallet?.meta.guardian ?? null;
@@ -243,6 +202,16 @@ export function PasskeyTab({
                 </span>
               </label>
             ))}
+            {recovery !== "none" && (
+              <label className="mt-2 block border-t border-line pt-3 text-[13px]">
+                <span className="font-semibold">A new key has to wait before it takes over</span>
+                <select className={`${inputClass} mt-1`} value={waitSecs} onChange={(e) => setWaitSecs(Number(e.target.value))} data-testid="recovery-wait">
+                  <option value={RECOVERY_TRIAL_SECS}>1 minute, to try the recovery here</option>
+                  <option value={RECOVERY_DELAY_SECS}>2 days, for an account in use</option>
+                </select>
+                <span className="mt-1 block text-[12px] text-ink-faint">In that time your current key can stop a recovery you did not ask for.</span>
+              </label>
+            )}
           </fieldset>
           <ErrorNote error={error} />
           {!wallet && (
@@ -316,13 +285,20 @@ export function PasskeyTab({
                   onChain ? (
                     <span className="mono text-[12px]" data-testid="onchain-credential">
                       {short(onChain.credentialIdHex, 8, 6)}
-                      {onChain.rotationCount > 0 ? ` (rotated ${onChain.rotationCount}x)` : ""}
+                      {onChain.rotationCount > 0 ? ` (replaced ${onChain.rotationCount}x)` : ""}
                     </span>
                   ) : (
                     "reading..."
                   )
                 }
               />
+              {onChain && (
+                <KV
+                  k={plain ? "Face, finger or PIN" : "require_verification"}
+                  v={<span data-testid="requires-verification">{onChain.requireVerification ? (plain ? "asked for every signature" : "true: the UV flag is checked on-chain") : plain ? "not asked, the browser holds the key" : "false"}</span>}
+                />
+              )}
+              {guardian && onChain && <KV k={plain ? "A new key waits" : "recovery_delay_secs"} v={plain ? waitText(onChain.recoveryDelaySecs) : onChain.recoveryDelaySecs} />}
               <KV
                 k={plain ? "Recovery helper" : "CAP-71 guardian"}
                 v={guardian ? <AddressLink address={guardian} /> : <span className="text-[12px] text-ink-faint">none</span>}
@@ -356,73 +332,7 @@ export function PasskeyTab({
 
             <BeTheClient wallet={wallet} className="mt-5" />
 
-            {guardian && (
-              <div className="mt-5 rounded-lg border border-ochre/30 bg-ochre-wash p-4" data-testid="recovery-panel">
-                <p className="text-[14px] font-bold">
-                  {plain ? "Lost Device? Recover Account" : "Lost Device? Recover Account (CAP-71 Guardian Rotation)"}
-                </p>
-                <p className="mt-1 text-[12px] text-ink-soft">
-                  {plain
-                    ? "Makes a brand-new key in this browser and swaps it in for the lost one. Your account address and money stay exactly where they are, and you pay no fee."
-                    : "Generates a fresh WebCrypto P-256 key, then the guardian authorizes rotate_passkey through delegate_auth (ADDRESS_WITH_DELEGATES credentials) in a sponsor fee-bumped transaction. The C... address never changes."}
-                </p>
-                {onChain && !onChain.guardianIsApiGuardian ? (
-                  <p className="mt-2 text-[13px]" data-testid="own-guardian">
-                    Only your recovery file can do this, not this server.{" "}
-                    <a className="font-semibold text-cobalt hover:underline" href={withMode("/?view=recover", mode)}>
-                      Open the file
-                    </a>
-                  </p>
-                ) : (
-                  <>
-                    <label className="mt-3 block text-[12px] font-semibold text-ink-soft" htmlFor="recovery-code">
-                      Recovery code {wallet.meta.recoveryCode ? "(saved in this browser; keep a copy elsewhere)" : "(paste the code you saved)"}
-                    </label>
-                    <div className="mt-1 flex flex-wrap gap-2">
-                      <input
-                        id="recovery-code"
-                        className={`${inputClass} mono min-w-0 flex-1 basis-56 text-[12px]`}
-                        value={recoveryInput}
-                        onChange={(e) => setRecoveryInput(e.target.value)}
-                        placeholder="32 hex characters"
-                        spellCheck={false}
-                        autoComplete="off"
-                        data-testid="recovery-code"
-                      />
-                      {wallet.meta.recoveryCode && <CopyButton text={wallet.meta.recoveryCode} label="Copy code" />}
-                    </div>
-                    <Button
-                      variant="primary"
-                      className="mt-3"
-                      onClick={recover}
-                      busy={busy === "recover"}
-                      disabled={busy !== null || !/^[0-9a-fA-F]{32}$/.test(recoveryInput.trim())}
-                      testId="recover-account"
-                    >
-                      {plain ? "Recover my account (1 click)" : "Rotate passkey via guardian on Testnet"}
-                    </Button>
-                  </>
-                )}
-                <ErrorNote error={recoverError} />
-                {rotation && (
-                  <div className="mt-3 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="rotation-result">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="forest">{plain ? "ACCOUNT RECOVERED" : "PASSKEY ROTATED ON-CHAIN"}</Badge>
-                      <TxLink hash={rotation.txHash} label="View on Stellar Expert" />
-                    </div>
-                    <div className="mt-2 divide-y divide-forest/15">
-                      <KV k={plain ? "Account (unchanged)" : "Smart account (unchanged C...)"} v={<AddressLink address={rotation.accountId} />} />
-                      <KV k={plain ? "New key id" : "New credential id"} v={<span className="mono text-[12px]">{short(rotation.newCredentialId, 8, 6)}</span>} />
-                      <KV k={plain ? "Old key id (now useless)" : "Old credential id (revoked)"} v={<span className="mono text-[12px]">{short(rotation.oldCredentialId, 8, 6)}</span>} />
-                      <KV k={plain ? "Checked on-chain" : "get_signer matches new key"} v={rotation.onChainMatches ? "yes" : "pending"} />
-                      {!plain && <KV k="Total CPU" v={cpu(rotation.cpuInstructions)} />}
-                      <KV k="Fee paid by you" v={<span className="font-semibold text-forest">0 XLM{rotation.feeBumped ? " (fee bump)" : ""}</span>} />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
+            {guardian && <RecoveryPanel wallet={wallet} onChain={onChain} onWallet={onWallet} reread={reread} />}
           </div>
         ) : (
           <div className="p-5 text-[13px] text-ink-faint">

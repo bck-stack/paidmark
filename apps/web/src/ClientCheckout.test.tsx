@@ -71,8 +71,8 @@ describe("an amount that follows the date", () => {
     const terms = await screen.findByTestId("pay-dates");
     expect([...terms.querySelectorAll("li")].map((x) => x.textContent!.match(/[\d.]+ EUR$/)![0].slice(-8))).toEqual(["1.96 EUR", "2.00 EUR", "2.10 EUR"]);
     expect(current()).toBe("pay-date-early");
-    expect(screen.getByTestId("pay-dates-note").textContent).toContain("Send the full 2.0000 EURC. The contract looks at the date and sends 2%, 0.0400 EURC, back to you");
-    expect(screen.getByText(/Amount due now/).textContent).toContain("2.0000 EURC");
+    expect(screen.getByTestId("pay-dates-note").textContent).toContain("Send the full 2.00 EURC. The contract looks at the date and sends 2%, 0.04 EURC, back to you");
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.00 EURC");
   });
 
   it("asks for the plain amount after the discount, and names the fee after the due date", async () => {
@@ -83,14 +83,14 @@ describe("an amount that follows the date", () => {
     open(-2 * day, -day, "21000000");
     expect((await screen.findByTestId("pay-dates-note")).textContent).toContain("includes the 5% for a late payment");
     expect(current()).toBe("pay-date-late");
-    expect(screen.getByText(/Amount due now/).textContent).toContain("2.1000 EURC");
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.10 EURC");
     // The rate did not move, so nothing asks for a new quote.
     expect((screen.getByTestId("checkout-pay-demo") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("says afterwards what came back or was added", async () => {
     renderCheckout(makeInvoice({ id: "1040", pay_symbol: "EURC", funded_amount: "19600000", discount_amount: "400000" }));
-    expect((await screen.findByTestId("checkout-discount")).textContent).toContain("0.0400 EURC came back to the client");
+    expect((await screen.findByTestId("checkout-discount")).textContent).toContain("0.04 EURC came back to the client");
     cleanup();
     renderCheckout(makeInvoice({ id: "1040", pay_symbol: "EURC", late_fee_e7: "1000000" }));
     expect((await screen.findByTestId("checkout-late-fee")).textContent).toContain("includes 0.10 EUR");
@@ -119,9 +119,9 @@ describe("the client's review", () => {
       [`POST /api/invoices/${inv.id}/milestones/0/resolve/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.arbiter, action: "resolve_dispute", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/0/offer/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "offer_split", expiresAtLedger: 1 }),
       [`POST /api/invoices/${inv.id}/milestones/0/seal/prepare`]: () => ({ requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7", challengeHex32: "33".repeat(32), signer: inv.payer, action: "seal_offer", expiresAtLedger: 1 }),
-      [`POST /api/invoices/${inv.id}/milestones/0/open-offer`]: () => {
+      [`POST /api/invoices/${inv.id}/milestones/0/open-offers`]: () => {
         review = reviewOf({ released: true });
-        return { settled: true, txHash: TX, tx };
+        return { opened: { settled: true, txHash: TX, tx } };
       },
       [`POST /api/invoices/${inv.id}/settle-dispute`]: () => ({ txHash: TX, tx, receipt: {} }),
       [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
@@ -158,7 +158,9 @@ describe("the client's review", () => {
     // The answer is given: the box below must not say any more that silence pays the studio.
     expect(screen.getByTestId("keep-me-posted").textContent).toContain("stays locked until this is settled");
     expect(screen.getByTestId("keep-me-posted").textContent).not.toContain("goes to the studio");
-    expect(arbiter.textContent).toContain("refund 5.34 USDC");
+    expect(arbiter.textContent).toBe("The client is right: refund 2.67 USDC and the 2.67 USDC of the open milestones");
+    expect(screen.getByTestId("arbiter-scope").textContent).toContain("The dispute is about 2.67 USDC");
+    expect(screen.getByTestId("checkout-milestones").textContent).toMatch(/Brand kit.*Disputed.*Launch assets.*Pending/);
     fireEvent.click(arbiter);
     await waitFor(() => expect(screen.getByTestId("checkout-status").textContent).toBe("Refunded"));
     expect(screen.getByTestId("checkout-tx").textContent).toContain("Refunded to the client");
@@ -226,17 +228,17 @@ describe("the client's review", () => {
     // The page is opened again on the same device: only one seal so far, nothing is opened.
     const alone = show(inv, open({ payer_sealed: kept.seal }));
     expect((await screen.findByTestId("split-sealed")).textContent).toContain("The studio sees only that you made one");
-    expect(alone.some((c) => c.path.endsWith("/open-offer"))).toBe(false);
+    expect(alone.some((c) => c.path.endsWith("/open-offers"))).toBe(false);
     cleanup();
 
     const both = open({ payer_sealed: kept.seal, contractor_sealed: "ef".repeat(32) });
     const opened = show(inv, both);
-    await waitFor(() => expect(opened.filter((c) => c.path.endsWith("/open-offer")).map((c) => c.body)).toEqual([{ side: "client", studioBps: 7000, salt: kept.salt }]));
+    await waitFor(() => expect(opened.filter((c) => c.path.endsWith("/open-offers")).map((c) => c.body)).toEqual([{ side: "client", studioBps: 7000, salt: kept.salt }]));
     await waitFor(() => expect(ownSeal(1008, 0, "client")!.opened).toBeTruthy());
     cleanup();
     const again = show(inv, both);
-    expect((await screen.findByTestId("split-sealed")).textContent).toContain("It is open. Waiting for the studio");
-    expect(again.some((c) => c.path.endsWith("/open-offer"))).toBe(false);
+    expect((await screen.findByTestId("split-sealed")).textContent).toContain("It is handed in. One transaction opens both");
+    expect(again.some((c) => c.path.endsWith("/open-offers"))).toBe(false);
   });
 
   it("lets anyone apply the invoice's own split once the time to settle is over", async () => {
@@ -316,8 +318,8 @@ describe("ClientCheckout", () => {
     renderCheckout(makeInvoice({ status: "PartiallyReleased", released: [true, false], released_amount: "26710524" }));
     await screen.findByTestId("checkout-view");
     expect(screen.queryByText(/Locked in escrow/)).toBeNull();
-    expect(screen.getByTestId("checkout-still-locked").textContent).toBe("Still in escrow: 2.6710 USDC");
-    expect(screen.getByTestId("checkout-still-locked").parentElement!.textContent).toContain("Paid: 5.3421 USDC");
+    expect(screen.getByTestId("checkout-still-locked").textContent).toBe("Still in escrow: 2.67 USDC");
+    expect(screen.getByTestId("checkout-still-locked").parentElement!.textContent).toContain("Paid: 5.34 USDC");
   });
 
   it("renders a Funded USDC invoice: status, CAP-84 no-memo callout, W... address, USDC amounts and splits", async () => {
@@ -332,7 +334,7 @@ describe("ClientCheckout", () => {
     expect(w).toMatch(/^W[A-Z2-7]{68}$/);
     expect(screen.getByText("Already paid")).toBeTruthy();
     expect(screen.queryByText(/Scan to pay/)).toBeNull();
-    expect(screen.getByText(/Locked in escrow/).textContent).toContain("5.3421 USDC");
+    expect(screen.getByText(/Locked in escrow/).textContent).toContain("5.34 USDC");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("Tax Vault");
     expect(screen.getByTestId("checkout-splits").textContent).toContain("USDC");
     expect(screen.getByTestId("checkout-seller").textContent).toContain("Demo relayer (quick demo)");
@@ -361,7 +363,7 @@ describe("ClientCheckout", () => {
     fireEvent.change(screen.getByTestId("return-deposit-sender"), { target: { value: DEMO_PAYER } });
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
-    expect((await screen.findByTestId("return-deposit-result")).textContent).toContain("1.2500000 USDC");
+    expect((await screen.findByTestId("return-deposit-result")).textContent).toContain("1.25 USDC");
     expect(calls.filter((c) => c.method === "POST").map((c) => [c.path, c.body])).toEqual([
       [`/api/invoices/${inv.id}/refund-box`, { payer: DEMO_PAYER }],
       [`/api/invoices/${inv.id}/refund-unallocated`, { payer: DEMO_PAYER, pay: "USDC" }],
@@ -655,7 +657,7 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
     let arrived = false;
     const calls = renderCheckout(inv, null, () => boxAt(address, token("EURC", "0", "20000000"), token("USDC", arrived ? "21400000" : "0", "21400000", arrived)));
     fireEvent.click(await screen.findByTestId("pay-token-USDC"));
-    expect(screen.getByText(/Amount due now/).textContent).toContain("2.1400 USDC");
+    expect(screen.getByText(/Amount due now/).textContent).toContain("2.14 USDC");
     await open();
     expect(screen.getByTestId("sep7-amount").textContent).toBe("2.14 USDC");
     expect(screen.getByTestId("deposit-note").textContent).toContain("It takes USDC or EURC");
@@ -677,7 +679,7 @@ describe("ClientCheckout: pay from any wallet through the deposit address", () =
     const address = await addressOf(inv);
     const calls = renderCheckout(inv, null, () => (boxAt(address, token("XLM", "900000000", "929146430", false))));
     await open();
-    await waitFor(() => expect(screen.getByTestId("deposit-status").textContent).toContain("2.9146 XLM is still missing"));
+    await waitFor(() => expect(screen.getByTestId("deposit-status").textContent).toContain("2.9146430 XLM is still missing"));
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
