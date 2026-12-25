@@ -79,6 +79,8 @@ describe("the files of the income prover", () => {
       mkdirSync(join(dist, "zk"));
       writeFileSync(join(dist, "index.html"), "<html></html>");
       writeFileSync(join(dist, "zk", "income.zkey"), body);
+      mkdirSync(join(dist, "assets"));
+      writeFileSync(join(dist, "assets", "index-abc.js"), body);
       writeFileSync(join(dist, "zk", "income.zkey.br"), brotliCompressSync(body));
       const l = await listen(createApp(makeService(), { webDist: dist }));
       server = l.server;
@@ -89,6 +91,9 @@ describe("the files of the income prover", () => {
       expect(plain.headers["content-encoding"]).toBeUndefined();
       expect(plain.headers["cache-control"]).toBe("public, max-age=3600");
       expect(plain.body).toBe(body);
+      // Built files too; the page that names them is asked for every time.
+      expect((await rawGet(l.port, "/assets/index-abc.js", {})).headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+      expect((await rawGet(l.port, "/", {})).headers["cache-control"]).toBe("no-cache");
     } finally {
       rmSync(dist, { recursive: true, force: true });
     }

@@ -1486,6 +1486,8 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       res.setHeader("Content-Encoding", "br");
       return res.sendFile(packed, { cacheControl: false });
     });
+    // The name of a built file changes with its content, so a browser may keep it.
+    app.use("/assets", express.static(join(dist, "assets"), { index: false, maxAge: "1y", immutable: true }));
     app.use(express.static(dist, { index: false, maxAge: "1h" }));
     app.get(/^\/(?!api\/).*/, sendPage);
   }
