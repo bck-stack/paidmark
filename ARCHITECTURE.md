@@ -22,7 +22,7 @@
  makes an income proof                   the sender                                reads the escrow, Poseidon tree, BN254 pairing
 ```
 
-- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 42, `paidmark-income` uses 61 to 69; mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
+- `contracts/paidmark-types`: shared `PaidmarkError` (codes 1 to 48, `paidmark-income` uses 61 to 70; mirrored in `packages/sdk/src/errors.ts`), `WebAuthnSigData`, the WebAuthn verifier, the SEP-40 client, checked FX math, split and milestone validation, TTL helpers, and test support (software P-256 passkey, mock Reflector).
 - `packages/sdk`: browser-safe WebAuthn helpers (DER to low-S, COSE and SPKI key extraction, software passkey), a dependency-free CAP-84 codec, FX helpers and receipt export, plus a Node Stellar client with the 2-pass custom-account flow and fee-bump sponsorship.
 - `apps/api`: Zod-validated HTTP API, gasless sponsor relayer, prepare/submit store for externally signed passkey actions, 5-check self-test, static host for `apps/web/dist`.
 - `apps/web`: the 4-tab app. It talks only to the API and bundles the browser entry of the SDK (no Stellar SDK in the browser). Vitest component and logic tests run in jsdom with a stubbed `fetch` (`src/**/*.test.ts(x)`).
@@ -49,19 +49,19 @@
 
 `__check_auth(signature_payload, signature: Option<WebAuthnSigData>, auth_contexts)`:
 
-1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `rotate_passkey`. The account then calls `delegate_auth(guardian)`. The guardian can only invoke `rotate_passkey` (direct transfers from the guardian fail with `Error(Auth, InvalidAction)`). Because key rotation grants future signing power, on Testnet the guardian is an API key of its own that acts only for the per-account recovery code, while production deployments should use an independent multisig or hardware guardian. Off-chain, `PaidmarkStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/rotate` with its guardian key.
+1. If the auth entry carries CAP-71 delegated signers (`env.custom_account().get_delegated_signers()` is non-empty), the only accepted delegate is the registered guardian, and only when every context is a call to this account's own `propose_recovery`. The account then calls `delegate_auth(guardian)`; every other call of the guardian fails with `Error(Auth, InvalidAction)`. The proposed key takes over with `finish_recovery` (anyone) after `recovery_delay_secs`; until then the key in use can call `cancel_recovery` or `set_guardian`. `rotate_passkey` changes the key at once and needs the key in use. Off-chain, `PaidmarkStellar` builds such an entry with a `{ kind: "delegates", delegates }` signer (`buildWithDelegatesEntry`, void account signature, each delegate signing the shared payload); the API uses it for `POST /api/passkey/recover` with its guardian key.
 2. Otherwise the signature must be present and is verified by `verify_webauthn_assertion`:
    - public key starts with `0x04` (uncompressed SEC1, 65 bytes),
-   - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set,
+   - `authenticatorData` is at least 37 bytes and the User Present bit (`flags & 0x01`) is set, and the User Verified bit (`0x04`) too when the account asks for it,
    - if the account pins `rp_id_hash`, `authenticatorData[0..32]` equals it byte for byte (otherwise `RpIdMismatch`, #26),
    - `clientDataJSON` (at most 1,024 bytes) contains `"type":"webauthn.get"` and `"challenge":"<base64url(signature_payload)>"` (43 characters, no padding),
    - `digest = SHA-256(authenticatorData || SHA-256(clientDataJSON))`,
    - `env.crypto().secp256r1_verify(public_key, digest, signature)`, which traps on an invalid or high-S signature.
-3. `auth_count` is incremented, which is why the enforcing simulation pass is required (it adds the instance entry to the read-write footprint).
+3. `auth_count` is incremented and the authenticator's signature counter compared with the last one (`SignCountWentBack` event), which is why the enforcing simulation pass is required (it adds the instance entry to the read-write footprint).
 
 Clients must normalize ECDSA signatures to low-S (`s <= n / 2`, `n = FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551`). `derToCompactLowS` and `normalizeLowS` in `@paidmark/sdk` do this for both browser DER signatures and WebCrypto raw signatures.
 
-The factory derives `salt = sha256(u32_be(len(credential_id)) || credential_id || public_key || (0x00 | 0x01 || rp_id_hash) || (0x00 | 0x01 || u32_be(len) || XDR(guardian)))`, deploys with `deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), (credential_id, public_key, guardian, rp_id_hash))` (the SDK 30 replacement for the deprecated `deploy_v2`), stores `AccountBySalt(salt) -> address` and emits `PasskeyAccountDeployed`. Because the key, the RP ID pin and the guardian are all part of the salt, an address commits to everything that controls it, and `predict_address` / `get_account` take `(credential_id, public_key, guardian, rp_id_hash)`. Someone who deploys a victim's public key with another guardian or RP ID lands at a different address. `verify_assertion` (with an optional `rp_id_hash`) lets a client prove a brand-new key verifies on-chain in a zero-fee simulation before any account exists.
+The factory derives `salt = sha256(u32_be(len(credential_id)) || credential_id || public_key || (0x00 | 0x01 || rp_id_hash) || (0x00 | 0x01 || u32_be(len) || XDR(guardian)) || u32_be(recovery_delay_secs) || (0x00 | 0x01))`, deploys with `deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), (credential_id, public_key, rules))` (the SDK 30 replacement for the deprecated `deploy_v2`), stores `AccountBySalt(salt) -> address` and emits `PasskeyAccountDeployed`. `AccountRules` holds the guardian, the recovery delay, the RP ID pin and whether user verification is required. Because the key and the rules are all part of the salt, an address commits to everything that controls it, and `predict_address` / `get_account` take the same arguments. Someone who deploys a victim's public key with other rules lands at a different address. `verify_assertion` (with an optional `rp_id_hash`) lets a client prove a brand-new key verifies on-chain in a zero-fee simulation before any account exists.
 
 ## Fee-bump sponsorship
 
@@ -91,7 +91,7 @@ A submitted transaction that no ledger has after ten seconds is sent again, byte
 4. Invoice must be `Draft` and unexpired; binds `payer` if unset, else must match.
 5. `pay_symbol` is the first token of the invoice or one of `also_accepts` (at most 3 more). Each has its own creation quote.
 6. The date terms set what is due (see below). Live quote within `max_slippage_bps` of the creation quote, `amount >= live quote`.
-7. `token.transfer(payer, to_muxed, amount)`: the SAC credits the escrow and emits the muxed id in the transfer event. An early payment discount goes back to the payer in the same call.
+7. `token.transfer(payer, to_muxed, amount)`: the SAC credits the escrow and emits the muxed id in the transfer event. What exceeds the amount due, and an early payment discount, goes back to the payer in the same call; if the payer cannot receive it, it is held for them alone.
 
 Storage rule: the host rejects `MuxedAddress` inside storage keys, so every key uses the plain `u64` (`DataKey::Invoice(u64)`, `DataKey::Receipts(u64)`).
 
@@ -119,11 +119,11 @@ Requote: `requote_invoice(invoice_id)` needs the creator's auth and a `Draft` be
 
 Fiat symbols (`EUR`, `GBP`, ...) are priced by the Reflector fiat feed, so an EUR invoice follows the real EUR/USD rate and not the market price of a euro stablecoin. `XLM` and `USDC` come from the Reflector crypto feed. Each price has a second source: the Chainlink EURC/USD feed for `EUR`, RedStone for `XLM` and `USDC`. When both prices are fresh and more than `max_deviation_bps` (200) apart, the quote fails with `OracleDivergence` (#33). A missing or stale second price skips the comparison, so an outage of a second source does not stop small payments; without it the guard refuses invoices above 1,000 USD with `SecondPriceMissing` (#37).
 
-`EURC` is accepted for EUR invoices only and has no price at all: the quote is the face value, one to one, and neither the slippage guard nor an oracle outage touches it. This assumes that the client and the studio both take one EURC for one euro, which is what they agree to when the invoice names EURC.
+`EURC` is accepted for EUR invoices only and has no price at all: the quote is the face value, one to one, and neither the slippage guard nor an oracle outage touches it. Only when two fresh prices both show that EURC has left the euro does the guard refuse it. This assumes that the client and the studio both take one EURC for one euro, which is what they agree to when the invoice names EURC.
 
 Reflector returns `PriceData { price, timestamp }` with `decimals() = 14`. `normalize_price_e7` converts to 7-decimal USD with checked `i128` math. Guards:
 
-- staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 86,400 s for Chainlink and RedStone) gives `StaleOraclePrice`;
+- staleness: `now > ts && now - ts > max_staleness_secs` (900 s for the crypto feed, 3,600 s for the fiat feed, 43,200 s for RedStone, 90,000 s for Chainlink) gives `StaleOraclePrice`;
 - future skew: `ts > now && ts - now > MAX_FUTURE_SKEW_SECS` (60 s) gives `FuturePriceTimestamp` (#27); `health()` reports either case as `stale`;
 - depeg: for USDC and USDT, `|usd_e7 - 10_000_000| > 10_000_000 * tolerance_bps / 10_000` (200 bps) gives `StablecoinDepegged`;
 - quote: `pay_amount = ceil(invoice_amount_e7 * invoice_price_e7 / pay_price_e7)`, a single rounding step, up, so the payee never receives less than the invoice value.
@@ -138,11 +138,12 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 
 ## Milestones and splits
 
-- `release_milestone(id, index, file_key)` requires `payer.require_auth_for_args((id, index))`: the payer signs the milestone, and the key of a sealed file stands beside the signature (see "Sealed deliveries").
+- `release_milestone(id, index, confirm)` requires the payer's signature. Without a locked file it pays at once. With one it writes an `Award` and pays after the file is open and checked (see "Sealed deliveries").
 - Payout is `funded * bps / 10_000` floored, except when this is the last unreleased milestone, which takes `funded - released` exactly (release order does not matter).
 - Each split share is `payout * bps / 10_000` floored, except the last recipient, which takes `payout - distributed`.
 - Recipients are paid one by one with `try_transfer`. A share that cannot be delivered (no USDC trustline, or frozen by the issuer) is recorded under `HeldShare(recipient, token)`, stays part of `tracked` and is announced by a `ShareHeld` event. `claim_held_share(recipient, token)` pays it later. Anyone may call it, and it can pay nobody else. An XLM share never waits for a closed account, because the transfer opens it again (CAP-73).
-- The result is stored as a `MilestoneReceipt` (payouts, USD value, locked rate, ledger, time).
+- The result is stored as a `MilestoneReceipt` (payouts, USD value, locked rate, ledger, time). When no price is to be had at that moment, the payout goes ahead with the value open, and `value_receipts` (anyone) or the next payout fills it in.
+- Everything that belongs to an invoice is kept on the ledger until 60 days after its expiry, as far as the network's limit allows. An entry that was archived anyway is reported as archived by the audit, not left out.
 
 ## Date terms
 
@@ -155,21 +156,28 @@ The escrow calls the guard with `try_quote_settlement` and propagates the guard'
 ```text
 studio's browser                        ledger                                   client's browser
 ----------------                        ------                                   ----------------
-file --AES-256-GCM, fresh key-->        mark_milestone_delivered(                takes the sealed file,
-sealed file, preview, squares             file_hash = SHA-256(slip),             opens 5 squares of its choice,
-slip = SHA-256 of each of them            key_hash  = SHA-256(key))              compares each with the slip
-upload to the API (checked once)
-                                        release_milestone(.., file_key)  <--     approves with a passkey
-                                          SHA-256(file_key) == key_hash
-                                          pays the splits, stores FileKey  -->   opens the file it already has
+parts to try + file, cut into           mark_milestone_delivered(
+pieces of 4 KB, each sealed with          file_hash = SHA-256(slip),             takes the sealed file,
+SHA-256(key || n)                         lock = { SHA-256(key),                 opens 5 parts of its choice,
+slip, Merkle root of the pieces                    root of the pieces })         compares them with the root
+upload to the API (checked)
+                                        release_milestone(.., confirm)   <--     approves with a passkey;
+                                          Award: the money is set aside            confirm = SHA-256(secret)
+key (API, or the studio's browser) -->  open_delivery(.., file_key)      -->     opens and compares every piece
+                                        settle_delivery(.., secret)      <--     all right: gives the secret
+                                          pays the splits
+                                        prove_bad_piece(.., piece, path) <--     one is wrong: shows it,
+                                          opens it itself, returns the money       the money comes back
 ```
 
-- The slip (`packages/sdk/src/parcel.ts`) is a JSON object in one fixed order. It names escrow, invoice, milestone, file name, type and size, and the SHA-256 of the finished file, the sealed file, the key, the preview, every square and the secret of the client's link. Its hash is what goes on the ledger, so the studio is bound to one file, one key and one set of squares before the client looks.
-- `release_milestone`, `claim_milestone_after_review`, `offer_split`, `open_offer`, `settle_lapsed_dispute` and `resolve_dispute` all end in `settle_milestone`. The first two need the key when `key_hash` is set (`FileKeyNeeded` #41): no payment for a file whose key is missing. `file_key` and `key_hash` are in `get_milestone_review`.
-- The upload comes after the ledger entry. The API compares the slip with the ledger, opens the file once with the key and refuses a delivery that does not open. It keeps the sealed file and the key, and gives out the key only when the contract reports the milestone as paid.
-- A picture is cut into up to 64 squares. The client may open 5 before paying. A square that differs from the slip shows before any money moves.
-- A split or an arbiter's decision carries no key. The API gives it to the client once the ledger shows the milestone as paid.
-- Every delivery has a key of its own, because the key is public once the milestone is paid.
+- The slip (`packages/sdk/src/parcel.ts`) is a JSON object in one fixed order. It names escrow, invoice, milestone, file name, type and size, who keeps the key, the labels and sizes of the parts to try, and the SHA-256 of the finished file, the key, the preview and the secret of the client's link. Its hash goes on the ledger together with the key hash and the root of the pieces, so the studio is bound to one file, one key and one set of parts before the client looks.
+- A leaf is `SHA-256(0x00 || n || SHA-256(sealed piece) || SHA-256(open piece))`, a node `SHA-256(0x01 || left || right)`, `n` as u32 big endian. At most 14 levels. Block `m` of a piece is hidden with `SHA-256(piece key || m)`: only the host's SHA-256, so the contract opens a piece at the price of 129 hashes.
+- `release_milestone`, `offer_split`, `open_offers`, `settle_lapsed_dispute` and `resolve_dispute` all go through one function, `decide`. If the contractor gets anything and the file is locked, it writes an `Award` (share, time, `confirm`) instead of paying. An award cannot be undone by a refund, a dispute or an offer.
+- `open_delivery` accepts only the key with the recorded hash. It also ends a review window that passed without a dispute. `settle_delivery` pays with the secret, with the payer's signature, or for anyone after `CHECK_WINDOW_SECS` (1 hour). `reclaim_unopened` returns the milestone after `KEY_WINDOW_SECS` (3 days) without a key.
+- The upload comes after the ledger entry. The API compares the slip with the ledger, opens every piece once and refuses a delivery with a wrong one. It keeps the sealed file and the key, and sends `open_delivery` as soon as the contract holds an award. With `keyAt: "studio"` it never sees the key; the studio's page answers for the parts the client picks and hands the key over after the approval.
+- `packages/sdk/src/samples.ts` and `apps/web/src/mediaSamples.ts` cut the parts to try. The client may open 5 before paying; the keys of their pieces are derived one by one and say nothing about the rest. A piece that differs shows before any money moves.
+- `apps/api/src/settlement.ts` follows every award until it ends, also after a restart. Each step is a call that anyone may send, so the server is only the first to send it.
+- Every delivery has a key of its own, because the key is public once it was used.
 
 ## Income proofs
 
@@ -178,14 +186,16 @@ head(0) = 0          head(n) = Poseidon(head(n-1), usd, paid_at)      one chain 
 leaf   = Poseidon(owner, head)                                        owner = Poseidon(secret)
 root   = Merkle root over 2^16 leaves                                 in contract storage, old roots stay valid for about a day
 
-public:   root, min_usd, since, SHA-256(purpose) mod r
+public:   root, min_usd, since, min_payers, SHA-256(purpose) mod r, nullifier
 private:  secret, the path in the tree, the start of the chain and its last 32 payments
 shown:    the leaf is in the tree, the payments end in its head, those since `since` add up to min_usd or more
+          and come from min_payers different payers or more; nullifier = hash of the secret and the statement
 ```
 
-- **One chain per earner instead of one leaf per invoice.** The contract appends every receipt once (`Counted(invoice, account)`), so the circuit needs no check for doubles, and 32 payments fit into 15,006 constraints. Older payments stay behind the start of the chain.
+- **One chain per earner instead of one leaf per invoice.** The contract appends every receipt once (`Counted(invoice, account)`), so the circuit needs no check for doubles, and 32 payments fit into 16,384 constraints. The contract gives every payer of an earner a number and hashes it into the chain, so the circuit can count different payers without showing them. Older payments stay behind the start of the chain.
 - **The contract reads the amounts itself.** `add` calls `get_invoice` and `get_receipts` of the escrow that was fixed at deployment. It takes no amount from the caller. It needs the signature of the account and refuses an invoice that this account paid.
-- **An account has one owner for good.** Otherwise the same payments could be shown under two secrets.
+- **An account has one owner for good, and an owner one account.** Otherwise the same payments could be shown under two secrets, or a stranger could add payments to somebody else's chain.
+- **The same statement is kept once.** `prove` returns the old number when it knows the nullifier.
 - **The purpose is part of the proof.** `prove` takes the SHA-256 of the words, and the circuit binds it. The words themselves travel behind the `#` of the link.
 - **No admin and no money.** The contract cannot be changed, and nothing is paid into it. A new circuit needs a new contract.
 - **Byte order.** snarkjs writes the real part of a G2 coordinate first, the ledger reads the imaginary part first; `encodeProof` in `packages/sdk/src/income.ts` swaps them.
@@ -195,10 +205,13 @@ shown:    the leaf is in the tree, the payments end in its head, those since `si
 ```text
 Funded --mark_milestone_delivered (splits[0], before expiry, one milestone at a time)--> Delivered (review until delivered_at + 7 days)
 Delivered --dispute_milestone (payer, inside window)--> Disputed
-Delivered --claim_milestone_after_review (anyone, after window)--> Released
+Delivered --claim_milestone_after_review (anyone, after window, not for a locked file)--> Released
+Delivered --open_delivery (whoever has the key, after window)--> Opened
+Awarded   --open_delivery (whoever has the key)--> Opened     --reclaim_unopened (anyone, after 3 days)--> Refunded milestone
+Opened    --settle_delivery (secret, payer, or anyone after 1 hour)--> Released     --prove_bad_piece (anyone)--> Refunded
 any open  --release_milestone (payer)--> Released
 any open  --offer_split (payer and splits[0] name the same number)--> Split
-any open  --seal_offer by both, open_offer of both, the two overlap--> Split halfway
+any open  --seal_offer by both, open_offers, the two overlap--> Split halfway
 Disputed  --resolve_dispute(true) (the arbiter the invoice names)--> Released
 Disputed  --resolve_dispute(false) (the arbiter the invoice names)--> Refunded, all money still held returns in the same transaction
 Disputed  --settle_lapsed_dispute (anyone, after decision_secs)--> Split by undecided_bps
@@ -208,8 +221,8 @@ Disputed  --settle_lapsed_dispute (anyone, after decision_secs)--> Split by unde
 - While one milestone is under review, the next cannot be delivered. The client therefore never faces several review windows at once.
 - `DisputeTerms { arbiter, decision_secs, undecided_bps }` is fixed at creation. The arbiter is optional and is never this service unless the invoice names it. `decision_secs` lies between 1 hour and 30 days. When nobody settled the dispute by then, `undecided_bps` of the milestone goes to the contractor and the rest to the payer; anyone may send that transaction. The web app starts with no arbiter, 14 days and 50%.
 - `offer_split(id, index, from, bps)`: each side names the contractor's part. The second signature under the same number pays both sides in one transaction. `None` takes an offer back.
-- `seal_offer(id, index, from, hash)` fixes a number without showing it: `hash = SHA-256(id as u64 | index as u32 | 1 for the payer, 0 for the contractor | bps as u32 | 32-byte salt)`, big endian. `open_offer(id, index, by_payer, bps, salt)` needs no signature and works only when both sides have sealed. If the payer gives at least what the contractor takes, the middle is paid at once. If not, both numbers become ordinary offers. A new or withdrawn seal voids every number opened before it, and a wrong number or salt fails with `SealedOfferMismatch` (#42).
-- `get_milestone_review(invoice_id)` returns one `MilestoneReview` per milestone: delivery and review times, dispute times, `file_hash`, `key_hash`, `file_key`, both offers and both seals.
+- `seal_offer(id, index, from, hash)` fixes a number without showing it: `hash = SHA-256(id as u64 | index as u32 | 1 for the payer, 0 for the contractor | bps as u32 | 32-byte salt)`, big endian. `open_offers(id, index, payer_bps, payer_salt, contractor_bps, contractor_salt)` needs no signature and opens both in one transaction. If the payer gives at least what the contractor takes, the middle is decided at once. If not, both numbers become ordinary offers. A wrong number or salt fails with `SealedOfferMismatch` (#42).
+- `get_milestone_review(invoice_id)` returns one `MilestoneReview` per milestone: delivery and review times, dispute times, `file_hash`, `key_hash`, `pieces_root`, `file_key`, the award with its deadlines, both offers and both seals.
 - `refund_expired` and `cancel_invoice` fail with `MilestonePendingReview` (#29) while a delivered milestone is unreleased and with `MilestoneDisputed` (#30) while a dispute is open. After the deadline of the dispute they settle it by the invoice's split first and return the rest. Other errors: `MilestoneNotDelivered` (#31), `ReviewWindowClosed` (#32), `NoArbiter` (#39).
 - Every way out of a milestone uses the same payout code, so the 0-dust rules above hold for all of them, and any of them clears the review keys except the hashes and the file key.
 - API: `GET /api/invoices/:id` includes `milestoneReview`; `POST /api/invoices/:id/milestones/:idx/deliver/prepare` and `.../dispute/prepare` return a passkey challenge for the lead contractor or the payer, `POST /api/invoices/:id/milestones/submit` submits it, and `POST /api/invoices/:id/milestones/:idx/claim` relays the permissionless claim.
@@ -223,8 +236,8 @@ Disputed  --settle_lapsed_dispute (anyone, after decision_secs)--> Split by unde
 5. Refunds only ever pay `invoice.payer`, and never take funds of an unreleased milestone that is delivered and in review, or in a dispute whose deadline has not passed.
 6. A deposit box pays only its own invoice or its own payer. A direct-transfer `tx_ref` funds at most one invoice or is refunded once, never both; a refund never exceeds `balance - tracked`.
 7. No arithmetic wraps: every operation is checked and returns `MathOverflow`; release builds also set `overflow-checks = true`.
-8. No escrow is locked forever: without the API or an arbiter, every unreleased milestone can leave escrow through a call anyone may send: `claim_milestone_after_review` (delivered, undisputed, after 7 days), `settle_lapsed_dispute` (disputed, after the invoice's own deadline) or `refund_expired` (after expiry). A sealed file needs its key for `claim_milestone_after_review`; the studio and the API both have it.
-9. A milestone with a `key_hash` is never released by the payer or by a claim unless the same transaction stores a key with that hash.
+8. No escrow is locked forever: without the API or an arbiter, every unreleased milestone can leave escrow through a call anyone may send: `claim_milestone_after_review` (delivered, undisputed, after 7 days), `settle_lapsed_dispute` (disputed, after the invoice's own deadline), `reclaim_unopened` (awarded, no key for 3 days), `settle_delivery` (opened, after an hour) or `refund_expired` (after expiry).
+9. The contractor of a locked file is paid only after a key with the recorded hash is on the ledger, and never after a piece was proven wrong. A payer gets back an awarded milestone only through `reclaim_unopened` or `prove_bad_piece`.
 
 ## Seller identity and cancel codes
 

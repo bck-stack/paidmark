@@ -15,7 +15,7 @@ import {
   PaidmarkContractError,
   PaidmarkStellar,
   sendAndConfirm,
-  withFreshSequence,
+  withNewEnvelope,
   bytesToHex,
   deriveInvoiceAddress,
   errorMessage,
@@ -238,12 +238,12 @@ export abstract class ServiceCore {
 
   /** One after the other, from the relayer channel. */
   private inOrder<T>(job: (source: Keypair) => Promise<T>): Promise<T> {
-    return this.lock.run(() => withFreshSequence(() => job(this.channel)));
+    return this.lock.run(() => withNewEnvelope(() => job(this.channel)));
   }
 
   /** Beside other transactions, but after the earlier ones of `key`. */
   protected beside<T>(key: string, job: (source: Keypair) => Promise<T>): Promise<T> {
-    return this.lanes.run(key, (source) => withFreshSequence(() => job(source)));
+    return this.lanes.run(key, (source) => withNewEnvelope(() => job(source)));
   }
 
   /** Sponsor fee-bumped invocation. `ordered` ones come from the relayer channel. */
@@ -343,7 +343,7 @@ export abstract class ServiceCore {
       tx.sign(...[...new Set([source, account, ...coSigners])].filter((k) => acting.has(k.publicKey())));
       return sendAndConfirm(this.chain.server, tx);
     };
-    return account === this.sponsor ? this.beside(account.publicKey(), send) : this.externalLock.run(() => withFreshSequence(() => send(account)));
+    return account === this.sponsor ? this.beside(account.publicKey(), send) : this.externalLock.run(() => withNewEnvelope(() => send(account)));
   }
 
   protected purgePending(): void {

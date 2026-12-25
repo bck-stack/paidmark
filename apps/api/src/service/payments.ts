@@ -7,7 +7,7 @@ import {
   acceptedSymbols,
   coversInvoice,
   type PaySymbol,
-  withFreshSequence,
+  withNewEnvelope,
   bytesToHex,
   deriveDepositBoxAddress,
   deriveInvoiceAddress,
@@ -80,17 +80,16 @@ export abstract class Payments extends Invoices {
     let topUpTxHash: string | null = null;
     const pay = async (quote: FxQuoteJson): Promise<InvokeResult> => {
       const amount = BigInt(quote.pay_amount_stroops);
-      const topUp =
-        inv.pay_symbol === "XLM"
-          ? await this.ensureDemoPayerXlm(demo.account, amount)
-          : await this.ensureSettlementFunds(demo.account, inv, amount);
-      topUpTxHash = topUp ?? topUpTxHash;
-      return this.relay(
-        this.escrowId(),
-        "deposit_for_invoice",
-        [scv.address(demo.account), scv.address(w), scv.i128(amount), scv.symbol(inv.pay_symbol)],
-        { [demo.account]: this.passkeySigner(demo.passkey) },
-      );
+      return this.spendShared(demo.account, inv.pay_token, amount, async (due) => {
+        const topUp = await (inv.pay_symbol === "XLM" ? this.ensureDemoPayerXlm(demo.account, due) : this.ensureSettlementFunds(demo.account, inv, due));
+        topUpTxHash = topUp ?? topUpTxHash;
+        return this.relay(
+          this.escrowId(),
+          "deposit_for_invoice",
+          [scv.address(demo.account), scv.address(w), scv.i128(amount), scv.symbol(inv.pay_symbol)],
+          { [demo.account]: this.passkeySigner(demo.passkey) },
+        );
+      });
     };
     // The feeds publish every 5 minutes. When a new price lands between the
     // quote and the payment, the quoted amount is a few stroops short: pay the new one.
@@ -225,17 +224,19 @@ export abstract class Payments extends Invoices {
       assertDemoFundingCap(inv, "Demo external wallet funding is capped at 50 EUR (55 USD); send larger invoices from your own wallet");
       const ext = await this.ensureExternalWallet();
       const amount = BigInt(box.dueStroops ?? inv.quoted_pay_amount_stroops) + extra;
-      const held = await this.xlmBalance(payer);
-      const needXlm = (inv.pay_symbol === "XLM" ? amount : 0n) + toE7("5");
-      if (held < needXlm) await this.topUp(payer, needXlm + toE7("5") - held);
-      if (inv.pay_symbol !== "XLM") {
-        if ((await this.creditLine(payer, inv.pay_symbol)) === null) {
-          const hash = await this.submitClassic(ext, (b) => b.addOperation(Operation.changeTrust({ asset: classicAsset(inv.pay_symbol) })));
-          this.log(`external wallet opened a Testnet ${inv.pay_symbol} trustline (${hash})`);
+      const t = await this.spendShared(payer, inv.pay_token, amount, async (due) => {
+        const held = await this.xlmBalance(payer);
+        const needXlm = (inv.pay_symbol === "XLM" ? due() : 0n) + toE7("5");
+        if (held < needXlm) await this.topUp(payer, needXlm + toE7("5") - held);
+        if (inv.pay_symbol !== "XLM") {
+          if ((await this.creditLine(payer, inv.pay_symbol)) === null) {
+            const hash = await this.submitClassic(ext, (b) => b.addOperation(Operation.changeTrust({ asset: classicAsset(inv.pay_symbol) })));
+            this.log(`external wallet opened a Testnet ${inv.pay_symbol} trustline (${hash})`);
+          }
+          await this.ensureSettlementFunds(payer, inv, due);
         }
-        await this.ensureSettlementFunds(payer, inv, amount);
-      }
-      const t = await this.externalLock.run(() => withFreshSequence(() => this.chain.transfer(inv.pay_token, ext, box.address, amount)));
+        return this.externalLock.run(() => withNewEnvelope(() => this.chain.transfer(inv.pay_token, ext, box.address, amount)));
+      });
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
     }
     const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol)];

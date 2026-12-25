@@ -62,7 +62,7 @@ export interface TelegramOptions {
 }
 
 /** What a chat reads when something happens to an invoice it follows. */
-const NEWS: Partial<Record<string, string>> = {
+export const NEWS: Partial<Record<string, string>> = {
   "milestone.delivered": "New work is ready for your review. Approve it or dispute it within 7 days; after that the contractor can collect the payment.",
   "milestone.dispute_resolved": "The dispute has been decided.",
   "milestone.split_offered": "One side offered to split a milestone. It counts as soon as the other side names the same part.",

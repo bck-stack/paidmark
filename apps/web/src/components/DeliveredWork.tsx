@@ -4,7 +4,8 @@ import { api, type MilestoneReview, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
 import { sealedFile } from "../lockedFile";
-import { awarded, startOpening, useOpening, type Opening } from "../opening";
+import { pct } from "../format";
+import { awarded, splitAward, startOpening, useOpening, type Opening } from "../opening";
 import { downloadBytes } from "../receipts";
 import { fileSize } from "./DeliverPanel";
 import { SamplePicker } from "./SamplePicker";
@@ -36,7 +37,11 @@ function MoneyLine({ o, review, symbol }: { o: Opening; review: MilestoneReview;
       );
     }
     if (o.money === "sending") return <>{pieces} what the studio promised. Your device tells the contract, which pays the studio now.</>;
-    if (undecided) return <>{pieces} what the studio promised. The contract pays the studio at {clock(review.award_ends_at)}.</>;
+    if (undecided) {
+      const part = splitAward(review);
+      const who = part === null ? "the studio" : `${pct(part)} to the studio and ${pct(10_000 - part)} back to you, as settled,`;
+      return <>{pieces} what the studio promised. The contract pays {who} at {clock(review.award_ends_at)}.</>;
+    }
     return <>{pieces} what the studio fixed before the payment. The file was opened here, on your device.</>;
   }
   if (o.step === "broken") {
@@ -211,7 +216,9 @@ export function DeliveredWork({
     if (!looked || open) return null;
     return (
       <p className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid={`parcel-none-${index}`}>
-        The studio put the fingerprint of its work on the ledger, but no file is here. Approve only if you already have the work.
+        {keyHash
+          ? "The studio signed for a locked file on the ledger, but the file has not arrived here. You can approve it once it has."
+          : "The studio put the fingerprint of its work on the ledger, but no file is here. Approve only if you already have the work."}
       </p>
     );
   }

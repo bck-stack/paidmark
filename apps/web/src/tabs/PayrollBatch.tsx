@@ -4,6 +4,7 @@ import { api, payOptions, type AppState, type PayAsset } from "../api";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
 import { usd } from "../format";
 import { download, payLink } from "../receipts";
+import { rememberIssued } from "../ownInvoices";
 
 interface PayrollRow {
   name: string;
@@ -119,6 +120,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
           payLink: payLink(c.invoiceId),
           txHash: c.txHash,
         });
+        if (state) rememberIssued(state.deployment.contracts.escrow.contractId, c.invoiceId);
         setResults([...created]);
         setProgress({ done: i + 1, total: rows.length });
       }

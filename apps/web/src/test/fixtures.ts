@@ -112,6 +112,7 @@ export function makeState(invoices: InvoiceView[] = [makeInvoice()]): AppState {
       secondary_eur_usd_e7: "10700000",
       secondary_eur_timestamp: "1797989000",
       secondary_eur_fresh: true,
+      secondary_eur_window_secs: "90000",
       xlm_deviation_bps: 9,
       usdc_deviation_bps: 0,
       eur_deviation_bps: 2,

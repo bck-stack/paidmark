@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Proofs #28 to #33: what the terms of an invoice do once they are on the ledger.
+ * Proofs #28 to #33, #35 and #36: what the terms of an invoice do once they are on the ledger.
  *
  *   split   #28  The client disputes; both sides sign the same split, and the second signature pays it out.
  *   lapsed  #29  Nobody decides a dispute; after the deadline anyone settles it as the invoice says.
@@ -8,33 +8,46 @@
  *                writes the invoice number to .data/lapsed-dispute.json, a run after the deadline finishes it.
  *   token   #30  An invoice priced in EURC is paid in USDC at its own deposit address.
  *   dates   #31  The same terms, paid early (discount returned in that transaction) and late (fee added once).
- *   parcel  #32  A sealed file is delivered; the payment puts its key on the ledger and the key opens it.
- *
+ *   parcel  #32  A sealed file is delivered. The approval sets the money aside, the key goes on the
+ *                ledger, the client's device opens the file, and only then the seller is paid.
  *   sealed  #33  Both sides seal a number nobody can read; when both are open and overlap, the middle is paid.
+ *   cheat   #35  The seller hides one spoiled piece and keeps the key to itself. The client's device
+ *                finds the piece, the contract opens it too and gives all the money back.
+ *   nokey   #36  The seller never gives the key. After three days anyone sends the money back:
+ *                the first run approves and writes .data/unopened-delivery.json, a later one finishes it.
  *
- * Usage: node scripts/prove-terms.mjs [split lapsed token dates parcel sealed]   (needs pnpm build and the deployer .env)
+ * Usage: node scripts/prove-terms.mjs [split lapsed token dates parcel sealed cheat nokey]   (needs pnpm build and the deployer .env)
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  Keypair,
+  PaidmarkStellar,
   bytesToHex,
   createSoftwarePasskey,
   explorerTx,
+  friendbotFund,
   fromE7,
   hexToBytes,
+  makeParcel,
   newOfferSalt,
   offerSeal,
-  openSealed,
-  parcelProblem,
+  openParcel,
+  packParcel,
+  parcelHash,
+  readContractEvents,
+  scv,
   sha256HexOf,
+  slipLedgerProblem,
   sigDataToJson,
   signWithSoftwarePasskey,
 } from "../packages/sdk/dist/index.js";
 import { ROOT, call, readDeployment, startApi, writeDeployment } from "./live-api.mjs";
 
-/** The demo studio's client link holds no secret (apps/api/src/demo-work.ts). */
-const DEMO_LINK = "open-demo-delivery-for-everyone";
 const LAPSED_FILE = join(ROOT, ".data", "lapsed-dispute.json");
+const UNOPENED_FILE = join(ROOT, ".data", "unopened-delivery.json");
+/** What the sellers of the file proofs deliver. */
+const ARTWORK = join(ROOT, "apps", "api", "assets", "demo-work", "work-1.png");
 const assert = (ok, message) => {
   if (!ok) throw new Error(message);
 };
@@ -81,6 +94,60 @@ function record(number, title, r, extra) {
   console.log(`recorded Proof #${number}: ${title}`);
 }
 const related = (list) => ({ relatedTxs: list.map(([label, r]) => ({ label, txHash: r.txHash })) });
+const reviewOf = async (id) => (await read(`/api/invoices/${id}`)).milestoneReview[0];
+const chain = new PaidmarkStellar({ rpcUrl: readDeployment().rpcUrl });
+
+/** The transaction that emitted `event` for this invoice. */
+async function txWith(id, event, startLedger) {
+  const { events } = await readContractEvents(chain.server, {
+    filters: [{ type: "contract", contractIds: [health.contracts.escrow], topics: [[scv.symbol(event).toXDR("base64"), scv.u64(id).toXDR("base64"), "**"]] }],
+    startLedger,
+  });
+  assert(events.length, `no ${event} event on #${id}`);
+  return { txHash: events.at(-1).txHash };
+}
+
+/**
+ * An invoice between two passkey accounts with a locked file: paid, delivered,
+ * sent to the client in sealed form, and approved. `confirm` is a secret only
+ * the client's device has; the payout waits for it.
+ */
+async function lockedFile(reference, { keyAt = "server", spoil } = {}) {
+  const [client, seller] = [await account("client", true), await account("seller")];
+  const created = await invoice(reference, { payer: client.address, splits: [{ recipient: seller.address, bps: 10_000 }] });
+  const id = created.invoiceId;
+  const funded = await payAs(client, id);
+  const file = new Uint8Array(readFileSync(ARTWORK));
+  const linkSecret = newOfferSalt();
+  const parcel = await makeParcel({ escrow: health.contracts.escrow, invoice: id, milestone: 0, name: "north-quay-final-artwork.png", type: "image/png", file, linkSecret, keyAt, spoil });
+  const delivered = await step(seller, id, "deliver", { fileHash: await parcelHash(parcel.slip), keyHash: parcel.slip.key, piecesRoot: parcel.slip.pieces });
+  const sent = await fetch(`${api.base}/api/invoices/${id}/milestones/0/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: packParcel(parcel) });
+  assert(sent.ok, `the server refused the delivery: ${await sent.clone().text()}`);
+
+  // From here on only what the client can see.
+  const link = { headers: { "x-paidmark-link": linkSecret } };
+  const part = async (name) => new Uint8Array(await (await fetch(`${api.base}/api/invoices/${id}/milestones/0/parcel/${name}`, link)).arrayBuffer());
+  const [sealed, leaves] = [await part("sealed"), await part("leaves")];
+  const { slip } = (await (await fetch(`${api.base}/api/invoices/${id}/parcels`, link)).json()).parcels[0];
+  const before = await reviewOf(id);
+  const wrong = await slipLedgerProblem(slip, { fileHash: before.file_hash, keyHash: before.key_hash, piecesRoot: before.pieces_root });
+  assert(wrong === null && before.file_key === null, `#${id}: ${wrong ?? "the key was on the ledger before the approval"}`);
+  const secret = newOfferSalt();
+  const confirmHash = await sha256HexOf(hexToBytes(secret));
+  const approved = await post(`/api/invoices/${id}/release/submit`, await client.sign(await post(`/api/invoices/${id}/release/prepare`, { milestoneIndex: 0, confirmHash })));
+  const aside = await reviewOf(id);
+  assert(aside.awarded_at !== "0" && !aside.released, `#${id}: the approval of a locked file paid at once`);
+  return { id, client, seller, parcel, slip, sealed, leaves, secret, file, created, txs: [["create_invoice", created], ["deposit_for_invoice", funded], ["mark_milestone_delivered", delivered], ["release_milestone, the money is set aside", approved]] };
+}
+/** Waits until the key of the file is on the ledger and returns the review. */
+async function opened(id) {
+  for (let i = 0; i < 40; i++) {
+    const r = await reviewOf(id);
+    if (r.file_key) return r;
+    await sleep(1_500);
+  }
+  throw new Error(`the key of #${id} did not reach the ledger`);
+}
 
 /** An invoice between two passkey accounts, paid, delivered and disputed. */
 async function disputed(reference, terms) {
@@ -117,20 +184,20 @@ const proofs = {
       const seal = await offerSeal({ invoice: id, milestone: 0, side, studioBps, saltHex });
       return { tx: await step(who, id, "seal", { side, seal }), open: { side, studioBps, salt: saltHex } };
     };
-    const openAt = `/api/invoices/${id}/milestones/0/open-offer`;
+    const openAt = `/api/invoices/${id}/milestones/0/open-offers`;
     const gives = await sealed(client, "client", 7000);
     const takes = await sealed(seller, "studio", 5000);
     const first = await post(openAt, takes.open);
-    assert(!first.settled, `#${id}: one open number moved money`);
-    const last = await post(openAt, gives.open);
+    assert(first.opened === null, `#${id}: one number alone went on the ledger`);
+    const { opened: last } = await post(openAt, gives.open);
     const { invoice: inv } = await read(`/api/invoices/${id}`);
     const total = BigInt(inv.funded_amount);
     const paid = total - BigInt(inv.refunded_amount);
     assert(last.settled && paid === (total * 6000n) / 10_000n, `#${id}: the seller got ${paid} of ${total}`);
-    record(33, `paidmark-escrow.open_offer #${id}: the client sealed at most 70% for the seller, the seller at least 50%; each number was opened only after both seals were on the ledger, and the second opening paid the middle, ${fromE7(paid)} XLM (60%) to the seller and ${fromE7(inv.refunded_amount)} XLM back to the client`, last, {
+    record(33, `paidmark-escrow.open_offers #${id}: the client sealed at most 70% for the seller, the seller at least 50%; with both seals on the ledger one transaction opened both numbers, so neither side saw the other's first, and paid the middle, ${fromE7(paid)} XLM (60%) to the seller and ${fromE7(inv.refunded_amount)} XLM back to the client`, last, {
       invoiceId: id,
       studioBps: 6000,
-      ...related([...txs, ["seal_offer by the client", gives.tx], ["seal_offer by the seller", takes.tx], ["open_offer of the seller", first]]),
+      ...related([...txs, ["seal_offer by the client", gives.tx], ["seal_offer by the seller", takes.tx]]),
     });
   },
 
@@ -197,33 +264,70 @@ const proofs = {
   },
 
   async parcel() {
-    const created = await invoice("Coffee label artwork (sealed file)", { webhookUrl: "demo-studio" });
-    const id = created.invoiceId;
-    const funded = await post(`/api/invoices/${id}/fund-demo`);
-    const link = { headers: { "x-paidmark-link": DEMO_LINK } };
-    const json = async (path) => (await fetch(`${api.base}/api/invoices/${id}${path}`, link)).json();
-    let parcel;
-    for (let i = 0; i < 30 && !parcel; i++) {
-      await sleep(1_500);
-      parcel = (await json("/parcels")).parcels?.[0];
-    }
-    assert(parcel, `the studio delivered nothing on #${id}`);
-    const before = (await read(`/api/invoices/${id}`)).milestoneReview[0];
-    const sealed = new Uint8Array(await (await fetch(`${api.base}/api/invoices/${id}/milestones/0/parcel/sealed`, link)).arrayBuffer());
-    const refused = await fetch(`${api.base}/api/invoices/${id}/milestones/0/parcel/key`, link);
-    assert(!refused.ok && before.file_key === null, "the key was available before the payment");
-    const released = await post(`/api/invoices/${id}/release`, { milestoneIndex: 0, mode: "demo" });
-    const after = (await read(`/api/invoices/${id}`)).milestoneReview[0];
-    assert(after.file_key && (await sha256HexOf(hexToBytes(after.file_key))) === before.key_hash, "the key on the ledger does not match its hash");
-    const file = await openSealed(sealed, after.file_key);
-    assert((await sha256HexOf(file)) === parcel.slip.file, "the opened file is not the one the delivery names");
-    record(32, `paidmark-escrow.release_milestone #${id}: the approval carried the key to the delivered file, so the payment and the opening of the file are one transaction; the sealed file downloaded before it opened with the key read from the ledger (${file.length} bytes, SHA-256 as delivered)`, released, {
+    const { id, sealed, leaves, slip, secret, file, created, txs } = await lockedFile("Coffee label artwork (sealed file)");
+    const review = await opened(id);
+    const out = await openParcel(slip, leaves, sealed, review.file_key);
+    assert(!out.bad && (await sha256HexOf(out.file)) === (await sha256HexOf(file)), `#${id}: the file did not open to what was delivered`);
+    const settled = await post(`/api/invoices/${id}/milestones/0/settle`, { secret });
+    const { invoice: inv } = await read(`/api/invoices/${id}`);
+    assert(inv.status === "Completed", `#${id} is ${inv.status}`);
+    record(32, `paidmark-escrow.settle_delivery #${id}: the client's approval set the money aside, the key went on the ledger, the client's device opened all ${leaves.length / 64} pieces of the sealed file (${file.length} bytes) with it, and only its confirmation released ${fromE7(inv.funded_amount)} XLM to the seller`, settled, {
       invoiceId: id,
-      fileHash: before.file_hash,
-      keyHash: before.key_hash,
-      openedFileSha256: parcel.slip.file,
-      ...related([["create_invoice", created], ["deposit_for_invoice", funded]]),
+      fileHash: review.file_hash,
+      keyHash: review.key_hash,
+      piecesRoot: review.pieces_root,
+      openedFileSha256: slip.file,
+      ...related([...txs, ["open_delivery, the key", await txWith(id, "delivery_opened", created.tx.ledger)]]),
     });
+  },
+
+  async cheat() {
+    const { id, sealed, leaves, slip, parcel, client, created, txs } = await lockedFile("Coffee label artwork (spoiled piece)", { keyAt: "studio", spoil: 17 });
+    const balance = () => chain.tokenBalance(readDeployment().references.nativeXlmSac, client.address);
+    const poor = await balance();
+    await post(`/api/invoices/${id}/milestones/0/parcel/key`, { keyHex: parcel.keyHex });
+    const { file_key: key } = await opened(id);
+    const { bad } = await openParcel(slip, leaves, sealed, key);
+    assert(bad?.piece === 17, `#${id}: the spoiled piece was not found`);
+    const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+    const proof = { piece: bad.piece, sealed: b64(bad.sealed), plainHash: bytesToHex(bad.plainHash), path: bad.path.map(bytesToHex) };
+    const back = await post(`/api/invoices/${id}/milestones/0/bad-piece`, proof);
+    const { invoice: inv } = await read(`/api/invoices/${id}`);
+    const returned = (await balance()) - poor;
+    assert(inv.status === "Refunded" && returned === BigInt(inv.funded_amount), `#${id} is ${inv.status}, ${returned} of ${inv.funded_amount} came back`);
+    record(35, `paidmark-escrow.prove_bad_piece #${id}: the seller spoiled one of ${leaves.length / 64} pieces and kept the key to itself, so no server could notice; the client's device found piece ${bad.piece + 1}, the contract opened that piece itself, and all ${fromE7(returned)} XLM went back without anyone deciding`, back, {
+      invoiceId: id,
+      piece: bad.piece,
+      pieces: leaves.length / 64,
+      returnedStroops: String(returned),
+      passkeyAuthEntries: 0,
+      ...related([...txs, ["open_delivery, the key", await txWith(id, "delivery_opened", created.tx.ledger)]]),
+    });
+  },
+
+  async nokey() {
+    if (!existsSync(UNOPENED_FILE)) {
+      const { id, client, txs } = await lockedFile("Coffee label artwork (no key)", { keyAt: "studio" });
+      const readyAt = Number((await reviewOf(id)).award_ends_at);
+      mkdirSync(join(ROOT, ".data"), { recursive: true });
+      writeFileSync(UNOPENED_FILE, JSON.stringify({ id, client: client.address, readyAt, txs }));
+      console.log(`#${id}: the money is set aside and the seller keeps silent. Run "node scripts/prove-terms.mjs nokey" again after ${new Date(readyAt * 1000).toISOString()}`);
+      return;
+    }
+    const { id, client, readyAt, txs } = JSON.parse(readFileSync(UNOPENED_FILE, "utf8"));
+    if (Date.now() / 1000 <= readyAt + 10) return console.log(`#${id} can be returned after ${new Date(readyAt * 1000).toISOString()}`);
+    const stranger = Keypair.random();
+    await friendbotFund(stranger.publicKey());
+    const r = await chain.invoke({ source: stranger, contractId: health.contracts.escrow, method: "reclaim_unopened", args: [scv.u64(id), scv.u32(0)] });
+    const { invoice: inv } = await read(`/api/invoices/${id}`);
+    assert(inv.refunded_amount === inv.funded_amount, `#${id}: ${inv.refunded_amount} of ${inv.funded_amount} came back`);
+    record(36, `paidmark-escrow.reclaim_unopened #${id}: the client approved a locked file and the seller never put its key on the ledger; after three days an unrelated account sent all ${fromE7(inv.refunded_amount)} XLM back to the client`, { txHash: r.hash, tx: { ...r, feeSponsoredStroops: r.feeChargedStroops } }, {
+      invoiceId: id,
+      payer: client,
+      passkeyAuthEntries: 0,
+      ...related(txs),
+    });
+    rmSync(UNOPENED_FILE);
   },
 };
 

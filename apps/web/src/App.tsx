@@ -173,7 +173,10 @@ function Page() {
         <div className="min-h-[60vh] pt-6">
           <Suspense>
           {tab === "passkey" && <PasskeyTab wallet={wallet} onWallet={setWallet} onDone={refresh} />}
-          {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={refresh} openInvoice={openInvoice} openPasskeyTab={() => setTab("passkey")} />}
+          {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={(id) => {
+                if (id !== undefined) setSelectedInvoice(id);
+                refresh();
+              }} openInvoice={openInvoice} openPasskeyTab={() => setTab("passkey")} />}
           {tab === "escrow" && (
             <EscrowTab state={state} wallet={wallet} selected={selectedInvoice} onSelect={setSelectedInvoice} onChanged={refresh} />
           )}

@@ -80,8 +80,9 @@ export function ProofsTab({ state }: { state: AppState | null }) {
       <Card className="min-w-0">
         <CardHeader title="Live proof transactions" subtitle={`${d.proofs.length} real Testnet transactions recorded by the deploy and proof scripts in deployments/testnet.json`} />
         <div className="overflow-x-auto">
-          <table className="w-full text-[13px]" data-testid="proofs-table">
-            <thead className="bg-paper text-left text-[11px] uppercase tracking-wide text-ink-faint">
+          <table className="block w-full text-[13px] md:table" data-testid="proofs-table">
+            {/* On a phone each proof is a small card, because six columns do not fit. */}
+            <thead className="hidden bg-paper text-left text-[11px] uppercase tracking-wide text-ink-faint md:table-header-group">
               <tr>
                 <th className="px-5 py-2 font-semibold">#</th>
                 <th className="px-3 py-2 font-semibold">What it proves</th>
@@ -91,12 +92,12 @@ export function ProofsTab({ state }: { state: AppState | null }) {
                 <th className="px-5 py-2 font-semibold">Auth</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block md:table-row-group">
               {[...d.proofs].sort((a, b) => a.step - b.step).map((p) => (
-                <tr key={p.step} className="border-t border-line align-top">
-                  <td className="num px-5 py-2.5 text-ink-faint">{p.step}</td>
-                  <td className="max-w-[520px] px-3 py-2.5 break-anywhere">{p.title}</td>
-                  <td className="px-3 py-2.5">
+                <tr key={p.step} className="grid grid-cols-[2.5rem_minmax(0,1fr)] gap-y-1.5 border-t border-line px-5 py-3 align-top md:table-row md:p-0">
+                  <td className="num text-ink-faint md:px-5 md:py-2.5">{p.step}</td>
+                  <td className="break-anywhere md:max-w-[520px] md:px-3 md:py-2.5">{p.title}</td>
+                  <td className="col-start-2 md:px-3 md:py-2.5">
                     <TxLink hash={p.txHash} />
                     {relatedTxs(p).map((r) => (
                       <span key={r.txHash} className="block text-[11px] text-ink-faint">
@@ -104,12 +105,16 @@ export function ProofsTab({ state }: { state: AppState | null }) {
                       </span>
                     ))}
                   </td>
-                  <td className="num px-3 py-2.5 text-right">
+                  <td className="num col-start-2 text-ink-soft md:px-3 md:py-2.5 md:text-right md:text-ink">
                     {cpu(p.cpuInstructions)}
+                    <span className="md:hidden"> CPU instructions</span>
                     {p.checkAuthCpuInstructions > 0 && <span className="block text-[11px] text-cobalt">__check_auth ~{cpu(p.checkAuthCpuInstructions)}</span>}
                   </td>
-                  <td className="num px-3 py-2.5 text-right">{xlmFromStroops(p.feeChargedStroops)}</td>
-                  <td className="px-5 py-2.5">
+                  <td className="num col-start-2 text-ink-soft md:px-3 md:py-2.5 md:text-right md:text-ink">
+                    {xlmFromStroops(p.feeChargedStroops)}
+                    <span className="md:hidden"> fee, paid by the sponsor</span>
+                  </td>
+                  <td className="col-start-2 empty:hidden md:px-5 md:py-2.5">
                     <span className="flex flex-wrap gap-1">
                       {p.passkeyAuthEntries > 0 && <Badge tone="cobalt">Passkey</Badge>}
                       {p.feeBumped && <Badge tone="forest">Fee bump</Badge>}

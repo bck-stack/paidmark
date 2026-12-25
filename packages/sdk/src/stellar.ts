@@ -34,7 +34,7 @@ import {
 import { bytesEqual, bytesToHex } from "./bytes.js";
 import { STELLAR_TESTNET } from "./proof-check.js";
 import { PaidmarkContractError, toError } from "./errors.js";
-import { confirmSigned, sendAndConfirm, sendSigned, withRpcRetry } from "./rpc-retry.js";
+import { confirmSigned, sendAndConfirm, sendSigned, TransactionFailedError, withRpcRetry } from "./rpc-retry.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
 export const TESTNET = {
@@ -311,7 +311,7 @@ export class PaidmarkStellar {
 
   private async simulate(tx: Transaction): Promise<SimSuccess> {
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw new PaidmarkContractError(sim.error);
+    if (rpc.Api.isSimulationError(sim)) throw new PaidmarkContractError(sim.error, contractFailure(sim.events)?.raisedBy);
     if (rpc.Api.isSimulationRestore(sim)) throw new Error("ledger entries are archived and need a restore");
     return sim as SimSuccess;
   }
@@ -432,10 +432,11 @@ export class PaidmarkStellar {
     const sent = await sendSigned(this.server, envelope);
     const final = await confirmSigned(this.server, envelope);
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-      const code = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractErrorCode(final.diagnosticEventsXdr ?? []) : null;
+      const failure = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractFailure(final.diagnosticEventsXdr ?? []) : null;
+      if (failure === null && final.status === rpc.Api.GetTransactionStatus.FAILED) throw new TransactionFailedError(sent.hash);
       const message = `transaction ${sent.hash} failed with status ${final.status}`;
       // The state may change between simulation and ledger (a price update, a competing payment).
-      throw code === null ? new Error(message) : new PaidmarkContractError(`${message}: Error(Contract, #${code})`);
+      throw failure === null ? new Error(message) : new PaidmarkContractError(`${message}: Error(Contract, #${failure.code})`, failure.raisedBy);
     }
     const ok = final as rpc.Api.GetSuccessfulTransactionResponse;
     const cpu = simInstructions(enforcingSim);
@@ -727,13 +728,24 @@ export async function ensureXlmBalance(opts: {
   return { holder, balanceBeforeStroops: before, balanceAfterStroops: before + need, topUpTxHash: r.hash, sponsorRefill };
 }
 
-/** Contract error code in a failed transaction's diagnostic events, if there is one. */
-export function contractErrorCode(events: readonly xdr.DiagnosticEvent[]): number | null {
-  for (const e of events) {
+const TOKEN_CONTRACTS: readonly string[] = [TESTNET.nativeSac, TESTNET.usdcSac, TESTNET.eurcSac];
+
+/**
+ * The contract error that ended a call, read from its diagnostic events. An error climbs from the
+ * contract that raised it to the one that was called, and each reports it once: the last code is the
+ * one that counts, and the first contract of that run raised it. Errors before it were caught.
+ */
+export function contractFailure(events: readonly xdr.DiagnosticEvent[]): { code: number; raisedBy: "paidmark" | "token" } | null {
+  const errors = events.flatMap((e) => {
     const { topics, data } = e.event.body.v0;
-    for (const v of [...topics, data]) {
-      if (v.type === "scvError" && v.error.type === "sceContract") return v.error.contractCode;
-    }
-  }
-  return null;
+    const v = [...topics, data].find((x) => x.type === "scvError" && x.error.type === "sceContract");
+    if (v?.type !== "scvError" || v.error.type !== "sceContract") return [];
+    return [{ code: v.error.contractCode, contract: e.event.contractId ? Address.contract(e.event.contractId.value).toString() : null }];
+  });
+  let i = errors.length - 1;
+  if (i < 0) return null;
+  const { code } = errors[i]!;
+  while (errors[i - 1]?.code === code) i--;
+  const { contract } = errors[i]!;
+  return { code, raisedBy: contract !== null && TOKEN_CONTRACTS.includes(contract) ? "token" : "paidmark" };
 }

@@ -22,6 +22,9 @@ const ASK_STUDIO_MS = 6_000;
 
 export const awarded = (r: Pick<MilestoneReview, "awarded_at" | "released"> | null | undefined): boolean => !!r && !r.released && !!r.awarded_at && r.awarded_at !== "0";
 
+/** The studio's part in basis points when the two sides or an arbiter settled on a split, null after a plain approval. */
+export const splitAward = (r: Pick<MilestoneReview, "award_bps"> | null | undefined): number | null => (r?.award_bps != null && r.award_bps < 10_000 ? r.award_bps : null);
+
 const at = (id: number, idx: number) => `${id}/${idx}`;
 
 function secrets(): Record<string, string> {
@@ -42,6 +45,16 @@ function keepSecret(key: string, secret: string | null): void {
 }
 
 const inPage = new Map<string, string>();
+
+/** The server approves for its demo client. When only the studio has the key, this device gets the secret and settles after its check. */
+export async function releaseAsDemo(id: number, idx: number): ReturnType<typeof api.releaseDemo> {
+  const r = await api.releaseDemo(id, idx);
+  if (r.confirmSecret) {
+    inPage.set(at(id, idx), r.confirmSecret);
+    keepSecret(at(id, idx), r.confirmSecret);
+  }
+  return r;
+}
 
 /** Makes the secret of an approval and gives the hash that the client signs. */
 export async function newConfirmation(id: number, idx: number): Promise<string> {

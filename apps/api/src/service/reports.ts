@@ -372,6 +372,7 @@ export abstract class Reports extends Rails {
       [...fileRuns, ...this.sessionRuns].map(async (r) => ({ ...r, fingerprintValid: await verifyHeartbeatRun(r).catch(() => false) })),
     );
     return {
+      prices: fx,
       algorithm: "SHA-256",
       snapshot,
       sha256: await fingerprintOf(snapshot),

@@ -72,8 +72,8 @@ function harness(over: { status?: string; payer?: string | null; held?: bigint |
       effects.push("changeTrust");
       return "cd".repeat(32);
     },
-    ensureSettlementFunds: async (_h: string, _i: unknown, amount: bigint) => {
-      effects.push(`usdc:${amount}`);
+    ensureSettlementFunds: async (_h: string, _i: unknown, amount: () => bigint) => {
+      effects.push(`usdc:${amount()}`);
       return null;
     },
     relay: async (_c: string, method: string) => {

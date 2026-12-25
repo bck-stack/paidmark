@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fromE7, hexToBytes, quotedDue, receiptToCsv, receiptToJson, sigDataToJson, slippageBps, splitAmount } from "@paidmark/sdk/browser";
 import { api, getCancelCode, saveCancelCode, type AppState, type CancelResult, type DeliveryHashes, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
@@ -12,7 +12,8 @@ import { DeliverPanel } from "../components/DeliverPanel";
 import { SplitTalk } from "../components/SplitTalk";
 import { cpu, currencyLabel, dayTime, fundingLabel, pct, usd } from "../format";
 import { RECEIPT_STATUSES, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "../receipts";
-import { awarded, newConfirmation } from "../opening";
+import { awarded, newConfirmation, releaseAsDemo, splitAward } from "../opening";
+import { issuedHere } from "../ownInvoices";
 import { makeSeal } from "../sealedOffers";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "../signer";
 import { signChallenge, type WalletRecord } from "../wallet";
@@ -32,18 +33,20 @@ export const isAutomatedRun = (reference: string): boolean => {
 type ListedInvoice = AppState["invoices"][number];
 
 /**
- * Showcase order: the deployment's recorded invoices first (open
+ * The visitor's own invoices first, newest on top. Then the showcase: the deployment's recorded invoices (open
  * passkey-funded, then completed, then the rest), then other real invoices
  * newest first. Automated test runs are listed separately.
  */
-export function orderInvoices(invoices: ListedInvoice[], showcaseIds: number[]): { real: ListedInvoice[]; automated: ListedInvoice[] } {
+export function orderInvoices(invoices: ListedInvoice[], showcaseIds: number[], isOwn: (i: ListedInvoice) => boolean = () => false): { real: ListedInvoice[]; automated: ListedInvoice[] } {
   const showcase = new Set(showcaseIds.map(String));
   const rank = (i: ListedInvoice): number =>
     (i.status === "Funded" || i.status === "PartiallyReleased") && i.funding_method === "MuxedDeposit" ? 0 : i.status === "Completed" ? 1 : 2;
+  const own = invoices.filter(isOwn).sort((a, b) => Number(b.id) - Number(a.id));
+  invoices = invoices.filter((i) => !isOwn(i));
   const featured = invoices.filter((i) => showcase.has(i.id)).sort((a, b) => rank(a) - rank(b) || Number(a.id) - Number(b.id));
   const others = invoices.filter((i) => !showcase.has(i.id) && !isAutomatedRun(i.reference)).sort((a, b) => Number(b.id) - Number(a.id));
   const automated = invoices.filter((i) => !showcase.has(i.id) && isAutomatedRun(i.reference)).sort((a, b) => Number(b.id) - Number(a.id));
-  return { real: [...featured, ...others], automated };
+  return { real: [...own, ...featured, ...others], automated };
 }
 
 export function EscrowTab({
@@ -62,8 +65,22 @@ export function EscrowTab({
   const { copy, mode } = useMode();
   const money = useAmount();
   const plain = mode === "plain";
-  const invoices = state?.invoices ?? [];
-  const { real, automated } = orderInvoices(invoices, (state?.deployment.invoices ?? []).map((i) => i.invoiceId));
+  const escrowId = state?.deployment.contracts.escrow.contractId ?? "";
+  const ownAccount = wallet?.meta.accountAddress;
+  const issued = useMemo(() => issuedHere(escrowId), [escrowId, state]);
+  const isOwn = (i: ListedInvoice): boolean => issued.includes(Number(i.id)) || (ownAccount !== undefined && (i.creator === ownAccount || i.splits[0]?.recipient === ownAccount));
+  const [older, setOlder] = useState<ListedInvoice[]>([]);
+  const recent = state?.invoices ?? [];
+  const invoices = [...recent, ...older.filter((o) => !recent.some((i) => i.id === o.id))];
+  // The state lists the newest invoices only: a studio's older ones are read one by one.
+  const missing = state ? issued.filter((id) => !recent.some((i) => i.id === String(id))).join() : "";
+  useEffect(() => {
+    if (!missing) return;
+    let on = true;
+    void Promise.all(missing.split(",").map((id) => api.invoice(id).then((d) => d.invoice, () => null))).then((all) => on && setOlder(all.filter((i) => i !== null)));
+    return () => void (on = false);
+  }, [missing]);
+  const { real, automated } = orderInvoices(invoices, (state?.deployment.invoices ?? []).map((i) => i.invoiceId), isOwn);
   const [showAutomated, setShowAutomated] = useState(false);
   const [requoted, setRequoted] = useState<RequoteResult | null>(null);
   const firstReal = real[0] ?? invoices[0];
@@ -134,7 +151,7 @@ export function EscrowTab({
         const prep = await api.releasePrepare(Number(inv.id), idx, locked ? await newConfirmation(Number(inv.id), idx) : undefined);
         tx = (await api.releaseSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
       } else {
-        tx = (await api.releaseDemo(Number(inv.id), idx)).tx;
+        tx = (await releaseAsDemo(Number(inv.id), idx)).tx;
       }
       setLastTx({ ...tx, what: `Milestone ${idx + 1} ${locked ? "approved" : "released"}` });
       if (!locked) setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
@@ -306,7 +323,6 @@ export function EscrowTab({
     }
   };
 
-  const escrowId = state?.deployment.contracts.escrow.contractId ?? "";
   const names = accountNames(state, wallet?.meta.accountAddress);
   const showcase = (state?.deployment.invoices ?? []).filter((i) => i.expectedStatus === "Funded" && invoices.some((x) => x.id === String(i.invoiceId)));
   const milestoneTxs = detail && inv ? releaseTxs(detail, txByMilestone[inv.id] ?? {}) : {};
@@ -352,7 +368,7 @@ export function EscrowTab({
         </div>
       )}
       <Card>
-        <CardHeader title={copy.invoicesTitle} subtitle={`${state?.stats.total_invoices ?? 0} on-chain, showcase invoices first`} />
+        <CardHeader title={copy.invoicesTitle} subtitle={`${state?.stats.total_invoices ?? 0} on-chain, ${invoices.some(isOwn) ? "yours" : "showcase invoices"} first`} />
         <div className="space-y-2 border-b border-line px-4 py-3">
           <Button variant="secondary" className="w-full" onClick={exportBookkeeping} busy={busy === "bookkeeping"} disabled={invoices.length === 0} testId="export-bookkeeping">
             Export Bookkeeping CSV
@@ -386,7 +402,10 @@ export function EscrowTab({
                 }`}
               >
                 <span className="min-w-0">
-                  <span className="block text-[13px] font-semibold">#{i.id}</span>
+                  <span className="block text-[13px] font-semibold">
+                    #{i.id}
+                    {isOwn(i) && <span className="text-[11px] text-cobalt"> Yours</span>}
+                  </span>
                   <span className="block truncate text-[12px] text-ink-faint">{i.reference}</span>
                 </span>
                 <span className="flex shrink-0 flex-col items-end gap-1">
@@ -506,6 +525,8 @@ export function EscrowTab({
                   }
                   const reviewOpen = delivered && !disputed && !awarded(review) && nowSecs < Number(review.review_ends_at);
                   const isAwarded = awarded(review);
+                  const part = isAwarded ? splitAward(review) : null;
+                  const settledOn = part === null ? null : `Settled: ${pct(part)} to the contractor, ${pct(10_000 - part)} back to the client.`;
                   const claimable = delivered && !disputed && !isAwarded && nowSecs >= Number(review.review_ends_at);
                   const canDeliver = canRelease && !delivered && !anotherInReview && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
                   const canDispute = reviewOpen && (signerKind === "wallet" || signerKind === "stellar");
@@ -536,10 +557,10 @@ export function EscrowTab({
                               : isAwarded
                                 ? review.opened_at === "0"
                                   ? plain
-                                    ? `Approved. The money is set aside until the key of the file is on the ledger. If none comes by ${day(review.award_ends_at ?? "0")}, it goes back to the client.`
+                                    ? `${settledOn ?? "Approved."} The money is set aside until the key of the file is on the ledger. If none comes by ${day(review.award_ends_at ?? "0")}, it goes back to the client.`
                                     : `release_milestone recorded the award; open_delivery is due by ${day(review.award_ends_at ?? "0")}, then reclaim_unopened.`
                                   : plain
-                                    ? `The file is open, and the client's device checks it. The studio is paid by ${day(review.award_ends_at ?? "0")} at the latest, unless a piece is proven broken.`
+                                    ? `${settledOn ? `${settledOn} ` : ""}The file is open, and the client's device checks it. The contract pays by ${day(review.award_ends_at ?? "0")} at the latest, unless a piece is proven broken.`
                                     : `open_delivery at ${day(review.opened_at ?? "0")}; settle_delivery with the client's secret now, without it from ${day(review.award_ends_at ?? "0")}; prove_bad_piece refunds the client.`
                               : reviewOpen
                                 ? plain
@@ -552,7 +573,7 @@ export function EscrowTab({
                         )}
                       </span>
                       {!released && delivered && (
-                        <Badge tone={disputed ? "brick" : claimable ? "forest" : isAwarded ? "cobalt" : "ochre"}>{disputed ? "Disputed" : isAwarded ? "Approved" : claimable ? "Review passed" : "In review"}</Badge>
+                        <Badge tone={disputed ? "brick" : claimable ? "forest" : isAwarded ? "cobalt" : "ochre"}>{disputed ? "Disputed" : isAwarded ? (settledOn ? "Settled" : "Approved") : claimable ? "Review passed" : "In review"}</Badge>
                       )}
                       {claimable && (
                         <Button variant="secondary" onClick={() => reviewAction(idx, "claim")} busy={busy === `claim-${idx}`} disabled={busy !== null} testId={`claim-${idx}`}>

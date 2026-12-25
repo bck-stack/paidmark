@@ -226,7 +226,7 @@ export function DeliverPanel({
               <label className="mt-3 flex items-start gap-2 text-[12px]">
                 <input type="checkbox" className="mt-0.5 accent-cobalt" checked={keepKey} onChange={(e) => setKeepKey(e.target.checked)} data-testid={`keep-key-${index}`} />
                 <span>
-                  Keep the key in this browser only. Then this server cannot open the file either, and a page of this site has to stay open here until your client has approved.
+                  <strong>Keep the key in this browser only.</strong> Then this server cannot open the file either, and a page of this site has to stay open here until your client has approved.
                 </span>
               </label>
             </>

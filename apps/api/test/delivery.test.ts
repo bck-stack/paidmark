@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import {
+  CHAT_NEWS,
   DELIVERY_ATTEMPT_HEADER,
   DEMO_STUDIO,
   DeliveryEngine,
@@ -26,6 +27,7 @@ import {
 } from "../src/delivery.js";
 import { DEMO_OFFLINE_MAX_MS, DemoStudio, serveDemoStudio } from "../src/demo-studio.js";
 import { WEBHOOK_SIGNATURE_HEADER, verifyPayload } from "../src/webhooks.js";
+import { NEWS } from "../src/telegram.js";
 import { listen, makeService, postJson } from "./helpers.js";
 
 const KEY = Buffer.from("k".repeat(40));
@@ -304,6 +306,12 @@ describe("chats that follow an invoice", () => {
     b.engine.close();
     expect(types(b)).toEqual(["milestone.delivered"]);
     expect(console.warn).toHaveBeenCalledOnce();
+  });
+});
+
+describe("news for a chat", () => {
+  it("has words for every step it sends, and sends every step it has words for", () => {
+    expect([...CHAT_NEWS].sort()).toEqual(Object.keys(NEWS).sort());
   });
 });
 

@@ -3,15 +3,76 @@ name: CI
 on:
   push:
     branches: [main, wasm-build]
+  pull_request:
 
 jobs:
   contracts:
     runs-on: ubuntu-latest
-    env:
-      IMAGE: docker.io/stellar/stellar-cli:30.1.0-rust1.100.1-slim-trixie-amd64-0@sha256:e52b73bd1ddd4509663ce0ce9f962801361076af62e6a474dab2f271f49c6ca5
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          chmod -R a+rwX .
-          docker run --rm -v "$PWD:/source" -e RUSTUP_TOOLCHAIN=1.100.1-x86_64-unknown-linux-gnu "$IMAGE" contract build --locked
-          sha256sum target/wasm32v1-none/release/*.wasm
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: wasm32v1-none
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Install Stellar CLI (prebuilt v30.1.0)
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz \
+            | sudo tar -xz -C /usr/local/bin stellar
+          stellar --version
+      - name: Build Wasm
+        run: |
+          rustc --version
+          stellar contract build
+      - name: Build the contracts for the ledger, in the official image
+        run: node scripts/build-contracts.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: target/ledger
+      - uses: pnpm/action-setup@v4
+        if: github.ref_name != 'wasm-build'
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        if: github.ref_name != 'wasm-build'
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: The code on the ledger is the code in this repository
+        if: github.ref_name != 'wasm-build'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @paidmark/sdk --filter @paidmark/cli build
+          pnpm paidmark verify-deployment --wasm-dir target/ledger
+          pnpm paidmark proofs
+
+  typescript:
+    if: github.ref_name != 'wasm-build'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Unit tests (Vitest; sdk, cli, api, and apps/web components in jsdom, no browser)
+        run: pnpm test
+      - name: Build (sdk, cli, api, web, recovery/paidmark-refund-exit.html)
+        run: pnpm build
+      - name: End-to-end against live Testnet (read-only, 0 XLM)
+        run: pnpm test:e2e
+      - run: pnpm hygiene

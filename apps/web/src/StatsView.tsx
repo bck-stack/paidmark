@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { bytesToHex, canonicalJson, fromE7, heartbeatFingerprint, reflectorFingerprint, utf8 } from "@paidmark/sdk/browser";
 import { api, explorerContract, type StatsInfo } from "./api";
 import { PageShell } from "./components/Header";
+import { PriceSources } from "./components/PriceSources";
 import { Badge, Button, Card, CardHeader, ErrorNote, KV } from "./components/ui";
 import { useMode } from "./mode";
 
@@ -194,10 +195,6 @@ export function StatsView() {
               </p>
               <div className="divide-y divide-line">
                 <KV k="TTL (earliest recorded entry)" v={`ledger ${s.ttl.minLiveUntilLedger.toLocaleString("en-US")}, ${s.ttl.ledgersRemaining.toLocaleString("en-US")} ledgers left`} />
-                <KV k="Reflector EUR/USD / USDC / XLM" v={`$${fromE7(s.reflector.eur_usd_e7, 4)} / $${fromE7(s.reflector.usdc_usd_e7, 4)} / $${fromE7(s.reflector.xlm_usd_e7, 4)}`} />
-                {s.reflector.chainlink_eur_usd_e7 !== undefined && <KV k="Chainlink EUR/USD" v={`$${fromE7(s.reflector.chainlink_eur_usd_e7, 4)}`} />}
-                <KV k="RedStone XLM / USDC" v={`$${fromE7(s.reflector.redstone_xlm_usd_e7 ?? "0", 4)} / $${fromE7(s.reflector.redstone_usdc_usd_e7 ?? "0", 4)} (${s.reflector.diverged ? "diverged" : "agrees with Reflector"})`} />
-                <KV k="Oracle" v={`${s.reflector.stale ? "stale" : "fresh"}, USDC peg ${s.reflector.usdc_depeg_healthy ? "healthy" : "broken"}`} />
                 <div className="py-1.5 text-[13px]">
                   <p className="text-ink-faint">Reflector SHA-256</p>
                   {/* Own full-width row: one line on desktop, even halves on a phone. */}
@@ -213,6 +210,8 @@ export function StatsView() {
             </div>
           </Card>
         </div>
+
+        <PriceSources health={info.prices} />
 
         <Card>
           <CardHeader

@@ -61,6 +61,14 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   70: { name: "OwnerTaken", message: "This secret already counts the income of another account." },
 };
 
+/** Codes of Stellar's own token contract. They overlap with Paidmark's, so what matters is which contract raised one. */
+export const TOKEN_ERRORS: Record<number, { name: string; message: string }> = {
+  6: { name: "TokenAccountMissing", message: "the address is not an open Stellar account yet" },
+  10: { name: "TokenBalanceTooLow", message: "the balance is too small" },
+  11: { name: "TokenNotAuthorized", message: "the address may not hold this token" },
+  13: { name: "TokenTrustlineMissing", message: "the address has not opted in to this token (no trustline)" },
+};
+
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */
 export function parseContractErrorCode(message: string): number | null {
   const m = /Error\(Contract, #(\d+)\)/.exec(message);
@@ -145,9 +153,15 @@ export function toError(e: unknown): Error {
 export class PaidmarkContractError extends Error {
   readonly code: number | null;
   readonly errorName: string | null;
-  constructor(raw: string) {
-    super(describeContractError(raw));
-    this.code = parseContractErrorCode(raw);
-    this.errorName = this.code !== null ? (PAIDMARK_ERRORS[this.code]?.name ?? null) : null;
+  /** `raisedBy` is "token" when the coin's contract refused, not one of Paidmark's. */
+  constructor(
+    raw: string,
+    readonly raisedBy: "paidmark" | "token" = "paidmark",
+  ) {
+    const code = parseContractErrorCode(raw);
+    const fromToken = raisedBy === "token" && code !== null;
+    super(fromToken ? `The coin's own contract refused the payment: ${TOKEN_ERRORS[code]?.message ?? `error #${code}`}.` : describeContractError(raw));
+    this.code = code;
+    this.errorName = code === null ? null : fromToken ? (TOKEN_ERRORS[code]?.name ?? "TokenRefused") : (PAIDMARK_ERRORS[code]?.name ?? null);
   }
 }

@@ -315,6 +315,7 @@ export interface FxHealthJson {
   secondary_eur_usd_e7: string;
   secondary_eur_timestamp: string;
   secondary_eur_fresh: boolean;
+  secondary_eur_window_secs: string;
   xlm_deviation_bps: number;
   usdc_deviation_bps: number;
   eur_deviation_bps: number;

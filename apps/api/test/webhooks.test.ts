@@ -119,6 +119,7 @@ describe("webhook routes", () => {
   let base = "";
   let hub: WebhookHub;
   let completed = false;
+  let onlySetAside = false;
 
   beforeAll(async () => {
     hub = new WebhookHub({ secret: SECRET });
@@ -133,6 +134,7 @@ describe("webhook routes", () => {
             pay_symbol: "XLM",
           },
         }) as never,
+      releaseDemo: async () => ({ txHash: TX_HASH, tx: {} as never, ...(onlySetAside ? { receipt: null, awarded: true, confirmSecret: "00".repeat(32) } : { receipt: {} }) }),
       fundDemo: async (id) => {
         if (id === 1999) throw new Error("rpc failure");
         return { txHash: TX_HASH, tx: {} as never, muxedAddress: "WAAA", fundedStroops: "2403854309", lockedRate: "96154172", topUpTxHash: null };
@@ -215,6 +217,15 @@ describe("webhook routes", () => {
     expect(e).toMatchObject({ eventType: "invoice.funded", invoiceId: 1003 });
     expect(JSON.parse(e.payloadJson).data).toMatchObject({ fundedAmount: "240.3854309", lockedFxRate: "9.6154172", txHash: TX_HASH });
     expectSigned(e);
+  });
+
+  it("an approval that only sets the money aside emits nothing: no payment and no refund has happened", async () => {
+    const before = (await events()).count;
+    onlySetAside = true;
+    const r = await postJson(base, "/api/invoices/1003/release", { milestoneIndex: 0 });
+    onlySetAside = false;
+    expect(r.status).toBe(200);
+    expect((await events()).count).toBe(before);
   });
 
   it("a release emits milestone.released, and invoice.completed once the last milestone is out", async () => {

@@ -15,6 +15,7 @@ const LOAN: Record<ReadyKind, string> = { sound: "paidmark.readyInvoice", spoile
 const PREPARED_FOR_MS = 4 * 60_000;
 /** How often a page without work asks for the next one. */
 const ASK_AGAIN_MS = 10_000;
+const passes = (e: unknown) => !(e instanceof ApiError) || e.status === 429 || e.status >= 500;
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -106,7 +107,8 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
     borrowing.current ??= (async () => {
       let got = keptLoan(kind);
       while (!got) {
-        got = alive.current ? (await api.readyLend(location.hostname, kind)).ready : null;
+        // A busy moment or a lost connection is no answer; the page asks again like after "none is free".
+        got = alive.current ? await api.readyLend(location.hostname, kind).then((r) => r.ready, (e: unknown) => (passes(e) ? null : Promise.reject(e))) : null;
         setNone(!got);
         if (!got) {
           waited.current = true;
@@ -154,7 +156,9 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
 
   const review = detail?.milestoneReview?.[0] ?? null;
   const approved = !!review?.released || awarded(review) || !!opening;
-  const returned = opening?.step === "broken";
+  const broken = opening?.step === "broken";
+  /** The ledger has it, not only this device. */
+  const returned = opening?.money === "returned";
   const paid = !!review?.released || opening?.money === "paid";
   const amount = detail ? `${money(detail.invoice.funded_amount)} ${detail.invoice.pay_symbol}` : null;
 
@@ -238,12 +242,16 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
 
   const [title, text] = returned
     ? ["The file was broken. Your money is back.", "One piece was not what the studio had put on the ledger. Your device sent that piece to the contract, the contract opened it itself and paid you back. You did not have to convince anybody."]
-    : opening?.step === "open" || review?.released
+    : broken
+      ? ["The file is broken. The proof is on its way.", "One piece is not what the studio had put on the ledger. Your device sends that piece to the contract, which opens it itself and pays you back."]
+      : opening?.step === "open" || review?.released
       ? ["The file is open.", "Your device checked every piece and told the contract, which pays the studio. Had one piece been wrong, the money would have come back to you."]
       : approved
         ? ["Approved. The file opens now.", "The money is set aside and the key is on its way. Your device checks every piece of the file before the studio is paid."]
         : none
-          ? ["The studio is finishing your logo.", "You are the client. The work appears here by itself, usually within a minute."]
+          ? cheats
+            ? ["The dishonest studio is still at work.", "Its broken file appears here by itself, usually within a minute."]
+            : ["The studio is finishing your logo.", "You are the client. The work appears here by itself, usually within a minute."]
           : cheats
             ? ["This studio cheats. Approve its file.", "You are the client again. The samples are fine, but one piece of the finished file is rubbish. The studio kept the key to itself, so no server can warn you."]
             : front
@@ -278,7 +286,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
         </p>
 
         {none ? (
-          <NoInvoice />
+          !cheats && <NoInvoice />
         ) : (
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
             <div className="min-w-0">
@@ -318,8 +326,8 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
               )}
               {approved && since !== null && <p className="mt-4 text-[15px] font-semibold text-cobalt" aria-live="polite">{seconds} seconds since your approval</p>}
               {took !== null && (
-                <p className={`mt-4 text-[15px] font-semibold ${returned ? "text-brick" : "text-forest"}`} data-testid="work-took">
-                  {took} seconds from your approval to {returned ? "the broken piece" : "the open file"}.
+                <p className={`mt-4 text-[15px] font-semibold ${broken ? "text-brick" : "text-forest"}`} data-testid="work-took">
+                  {took} seconds from your approval to {broken ? "the broken piece" : "the open file"}.
                 </p>
               )}
               <ErrorNote error={error} />
@@ -328,7 +336,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
                   {[
                     [txs.key, "Your key took over the paying account"],
                     [txs.approval, "You approved, and the money was set aside"],
-                    [opening?.txHash, returned ? "Your proof was right, and the money came back" : "Your device confirmed the file, and the studio was paid"],
+                    [opening?.txHash, broken ? "Your proof was right, and the money came back" : "Your device confirmed the file, and the studio was paid"],
                   ].map(
                     ([hash, what]) =>
                       hash && (

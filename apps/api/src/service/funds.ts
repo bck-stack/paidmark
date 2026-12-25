@@ -139,7 +139,32 @@ export abstract class Funds extends ServiceCore {
    * Keeps the demo payer passkey account able to pay `required` stroops of
    * XLM: below `required + 50 XLM` it is topped up to `required + 500 XLM`.
    */
-  protected async ensureDemoPayerXlm(account: string, required: bigint): Promise<string | null> {
+  /** Payments on their way out of an account that several visitors pay from, oldest first. */
+  private readonly outgoing = new Map<string, { amount: bigint }[]>();
+
+  /**
+   * Runs one payment out of a shared demo account. `due` is what the account has to hold for it: this
+   * payment and the ones that started before it, so two visitors never rely on the same money.
+   */
+  protected async spendShared<T>(holder: string, token: string, amount: bigint, pay: (due: () => bigint) => Promise<T>): Promise<T> {
+    const key = `${holder}:${token}`;
+    const queue = this.outgoing.get(key) ?? [];
+    this.outgoing.set(key, queue);
+    const mine = { amount };
+    queue.push(mine);
+    try {
+      return await pay(() => queue.slice(0, queue.indexOf(mine) + 1).reduce((sum, p) => sum + p.amount, 0n));
+    } finally {
+      queue.splice(queue.indexOf(mine), 1);
+      if (queue.length === 0) this.outgoing.delete(key);
+    }
+  }
+
+  protected async ensureDemoPayerXlm(account: string, due: () => bigint): Promise<string | null> {
+    return this.oneTopUp(`${account}:XLM`, () => this.topUpDemoPayerXlm(account, due()));
+  }
+
+  private async topUpDemoPayerXlm(account: string, required: bigint): Promise<string | null> {
     const bal = await this.xlmBalance(account);
     if (bal >= required + toE7(DEMO_PAYER_BUFFER_XLM)) return null;
     const need = required + toE7(DEMO_PAYER_TARGET_XLM) - bal;
@@ -155,10 +180,13 @@ export abstract class Funds extends ServiceCore {
    * EURC comes from the sponsor's stock (up to 10 EURC per funding).
    */
   /** One top-up at a time per holder and token: a second caller waits, then sees the new balance. */
-  protected async ensureSettlementFunds(holder: string, inv: InvoiceView, amount: bigint): Promise<string | null> {
-    const key = `${holder}:${inv.pay_token}`;
+  protected async ensureSettlementFunds(holder: string, inv: InvoiceView, amount: bigint | (() => bigint)): Promise<string | null> {
+    return this.oneTopUp(`${holder}:${inv.pay_token}`, () => this.topUpSettlementFunds(holder, inv, typeof amount === "bigint" ? amount : amount()));
+  }
+
+  private async oneTopUp(key: string, topUp: () => Promise<string | null>): Promise<string | null> {
     for (let running; (running = this.toppingUp.get(key)); ) await running.catch(() => undefined);
-    const p = this.topUpSettlementFunds(holder, inv, amount).finally(() => this.toppingUp.delete(key));
+    const p = topUp().finally(() => this.toppingUp.delete(key));
     this.toppingUp.set(key, p);
     return p;
   }

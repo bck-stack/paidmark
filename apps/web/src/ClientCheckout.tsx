@@ -36,7 +36,7 @@ import { useAmount, useMode, withMode } from "./mode";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, Segmented, ShareReceiptButtons, TxLink } from "./components/ui";
 import { cpu, currencyLabel, pct, periodLabel, usd } from "./format";
 import { RECEIPT_STATUSES, STATUS_LABEL, bookkeepingCsvFor, download, payLink, receiptLink, releaseTxs, toReceipt } from "./receipts";
-import { awarded, newConfirmation, type Opening } from "./opening";
+import { awarded, newConfirmation, releaseAsDemo, splitAward, type Opening } from "./opening";
 import { makeSeal } from "./sealedOffers";
 import { ownKeyDescription, releaseLabel, releaseSignerOf, signPrepared } from "./signer";
 import { connectStellarWallet } from "./stellarWallet";
@@ -319,12 +319,13 @@ export function ClientCheckout({
           const prep = await api.releasePrepare(Number(inv.id), idx, locked ? await newConfirmation(Number(inv.id), idx) : undefined);
           return (await api.releaseSubmit(Number(inv.id), await signPrepared(prep, wallet))).tx;
         }
-        return (await api.releaseDemo(Number(inv.id), idx)).tx;
+        return (await releaseAsDemo(Number(inv.id), idx)).tx;
       },
       // A locked file is paid for by the transaction that follows its check.
       (tx) => !locked && setSessionTxs((m) => ({ ...m, [idx]: tx.txHash })),
     );
   };
+  const splitOf = (idx: number) => splitAward(detail.milestoneReview?.[idx]);
   const onMoney = (idx: number) => (o: Opening) => {
     if (o.money === "paid" && o.txHash) setSessionTxs((m) => ({ ...m, [idx]: o.txHash! }));
     void load();
@@ -818,7 +819,7 @@ export function ClientCheckout({
                       <span className="mt-1 block text-ink-soft">{fromE7(paidOut(i), 2)} {inv.pay_symbol} to the studio</span>
                       <span className="block text-ink-soft">{fromE7(milestoneShares[i]! - paidOut(i), 2)} {inv.pay_symbol} back to the client</span>
                     </span>
-                  ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : awarded(detail.milestoneReview?.[i]) ? <Badge tone="cobalt">Approved, file opening</Badge> : detail.milestoneReview?.[i]?.disputed ? <Badge tone="brick">Disputed</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
+                  ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : awarded(detail.milestoneReview?.[i]) ? <Badge tone="cobalt">{splitOf(i) === null ? "Approved, file opening" : `Settled, ${pct(splitOf(i)!)} to the studio`}</Badge> : detail.milestoneReview?.[i]?.disputed ? <Badge tone="brick">Disputed</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
                 </li>
               ))}
             </ol>

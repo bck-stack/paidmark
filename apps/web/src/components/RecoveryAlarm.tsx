@@ -5,6 +5,9 @@ import { dayTime } from "../format";
 import { loadWaitingKey, type WalletRecord } from "../wallet";
 import { useMode, withMode } from "../mode";
 
+/** How often an open page looks again. */
+const LOOK_MS = 60_000;
+
 /** On every page of an account's owner: somebody has asked for another key, and there is still time to stop it. */
 export function RecoveryAlarm({ wallet }: { wallet: WalletRecord | null }) {
   const { mode } = useMode();
@@ -14,12 +17,21 @@ export function RecoveryAlarm({ wallet }: { wallet: WalletRecord | null }) {
     setAsked(null);
     if (!account) return;
     let live = true;
-    void Promise.all([api.passkeyInfo(account), loadWaitingKey()]).then(
-      ([info, mine]) => live && setAsked(info.recovery && info.recovery.publicKeyHex !== (mine && bytesToHex(mine.key.publicKey)) ? info.recovery : null),
-      () => undefined,
-    );
+    const look = () => {
+      if (document.visibilityState === "hidden") return;
+      void Promise.all([api.passkeyInfo(account), loadWaitingKey()]).then(
+        ([info, mine]) => live && setAsked(info.recovery && info.recovery.publicKeyHex !== (mine && bytesToHex(mine.key.publicKey)) ? info.recovery : null),
+        () => undefined,
+      );
+    };
+    look();
+    // The request may come while the page is open, or while the phone was in a pocket.
+    const timer = setInterval(look, LOOK_MS);
+    document.addEventListener("visibilitychange", look);
     return () => {
       live = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
     };
   }, [account]);
   if (!asked) return null;
