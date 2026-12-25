@@ -210,7 +210,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
       setSince(Date.now());
       setStep("The account becomes yours");
       await handed;
-      setStep("Your approval goes to the contract");
+      setStep("Sending your approval");
       const { txHash } = await api.releaseSubmit(l.invoiceId, signed);
       setTxs((t) => ({ ...t, approval: txHash }));
       for (let tries = 10; tries > 0; tries--) {

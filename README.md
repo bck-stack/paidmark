@@ -8,7 +8,7 @@
   <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, presses a finger, and the finished file opens as the studio is paid."></a>
 </p>
 
-<p align="center"><em>A real run on Stellar Testnet, waits shortened: <a href="https://stellar.expert/explorer/testnet/tx/cb3224d2c5b6277b827aff748e8af66691d35e62b68686acbda288b90c2f4016">approval</a>.</em></p>
+<p align="center"><em>A real run on Stellar Testnet, waits shortened: <a href="https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7">approval</a>.</em></p>
 
 **[See the locked work](https://paidmark.onrender.com/?view=work)** · [Live app](https://paidmark.onrender.com) · [Check every claim in your own browser](https://paidmark.onrender.com/?view=check) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
 
@@ -18,11 +18,12 @@ No wallet, no sign-up, no install. Everything uses test money.
 
 1. **Open the [locked work](https://paidmark.onrender.com/?view=work).** You are the client. The logo is finished and your payment already waits in the contract. Open up to five squares of the picture for free: these are the real pixels, and the rest stays shut.
 2. **Press your finger.** The money is set aside for the studio, the key is published, your device opens the picture, compares every piece with the ledger, and only then the studio is paid. That is one press; the page shows how many seconds it took and links the transactions.
-3. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. Two transactions: your transfer, then the one that pays the invoice and sends the 0.50 back.
-4. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
-5. **Be the seller.** **Bill a client of your own** makes an invoice, a QR code and a link. Drop an e-invoice you already have and the form fills itself; the file stays on your device.
-6. **Only money in the bank?** Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. The SDF Test Anchor plays the bank, and the invoice pays itself when the money arrives.
-7. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link: at least this much, from at least this many different accounts. Then try to claim one dollar more with the same proof.
+3. **Approve a broken file.** Below the picture, **Be the client of a dishonest studio** opens an invoice whose file has one bad piece. Your device finds it and sends it to the contract. The contract opens the piece itself and returns the money; no arbiter is asked.
+4. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. Two transactions: your transfer, then the one that pays the invoice and sends the 0.50 back.
+5. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
+6. **Be the seller.** **Bill a client of your own** makes an invoice, a QR code and a link. Drop an e-invoice you already have and the form fills itself; the file stays on your device.
+7. **Only money in the bank?** Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. The SDF Test Anchor plays the bank, and the invoice pays itself when the money arrives.
+8. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link: at least this much, from at least this many different accounts. Then try to claim one dollar more with the same proof.
 
 ## The problem
 
