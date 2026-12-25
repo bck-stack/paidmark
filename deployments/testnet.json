@@ -8,6 +8,16 @@
   "deployedAt": "2026-12-25T11:21:42.169Z",
   "deployedAtLedger": 6434751,
   "deployer": "GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M",
+  "source": {
+    "commit": "ef30363082e0f93e8250ba0a9c5871709340d67b",
+    "sha256": "b99a622e3cd77e9bcf44733d539411edfca6777e01807010706ea9ea27f9ec4e",
+    "uri": "https://github.com/bck-stack/paidmark/releases/download/contracts-b99a622e3cd7/paidmark-contracts.tar",
+    "image": "docker.io/stellar/stellar-cli:30.1.0-rust1.100.1-slim-trixie-amd64-0@sha256:e52b73bd1ddd4509663ce0ce9f962801361076af62e6a474dab2f271f49c6ca5",
+    "toolchain": "1.100.1-x86_64-unknown-linux-gnu",
+    "flags": [
+      "--locked"
+    ]
+  },
   "contracts": {
     "fxGuard": {
       "contractId": "CBL772732XCM6H7CMCLSEIYKJUKYCQROPOJWQU4KIAWC3WRHQDTTRHHW",
@@ -1104,6 +1114,40 @@
         {
           "label": "offer_split by the client",
           "txHash": "ec6b1b7e1e8e2b2bdc8b19ea2cb21776e362c7952062b3a58c3672c233565bda"
+        }
+      ]
+    },
+    {
+      "step": 29,
+      "title": "paidmark-escrow.settle_lapsed_dispute #1035: nobody decided within the hour that the invoice allows, so an unrelated account settled the dispute by the invoice's own rule: 12.4607138 XLM (70%) to the seller, 5.3403060 XLM back to the client",
+      "txHash": "b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c",
+      "ledger": 6435706,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c",
+      "cpuInstructions": 3075354,
+      "feeChargedStroops": 850051,
+      "feeBumped": true,
+      "feeSource": "GDTJ4ZCGNUNZWQKEXQ3FW2QWSWJVWSDMGDBHJZ7WH34W74SDSCOUVD4R",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "contract": "paidmark-escrow",
+      "invoiceId": 1035,
+      "passkeyAuthEntries": 0,
+      "undecidedBps": 7000,
+      "relatedTxs": [
+        {
+          "label": "create_invoice",
+          "txHash": "437c091340f5511437568f85200ac15f570e3ef7d399414cdeb8f10f9f853a48"
+        },
+        {
+          "label": "deposit_for_invoice",
+          "txHash": "ba0c519d1407b02483dac3f52fbf8f5a35e7f6deabf0fdae7dc323b6018cb032"
+        },
+        {
+          "label": "mark_milestone_delivered",
+          "txHash": "34901c8944f085d16945f03bac40dae6ab569d385c0f25c219114f79ca76798b"
+        },
+        {
+          "label": "dispute_milestone",
+          "txHash": "a315c15264e29f0a8ef34a570974e2aea77e6f164a0a3a61bca5d38bed5b0aa7"
         }
       ]
     },

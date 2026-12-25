@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32v1-none
@@ -30,11 +32,12 @@ jobs:
         run: |
           rustc --version
           stellar contract build
-          sha256sum target/wasm32v1-none/release/*.wasm
+      - name: Build the contracts for the ledger, in the official image
+        run: node scripts/build-contracts.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: wasm
-          path: target/wasm32v1-none/release/*.wasm
+          path: target/ledger
       - uses: pnpm/action-setup@v4
         if: github.ref_name != 'wasm-build'
         with:
@@ -49,7 +52,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter @paidmark/sdk --filter @paidmark/cli build
-          pnpm paidmark verify-deployment --wasm-dir target/wasm32v1-none/release
+          pnpm paidmark verify-deployment --wasm-dir target/ledger
           pnpm paidmark proofs
 
   typescript:

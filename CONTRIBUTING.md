@@ -16,7 +16,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | --- | --- | --- |
 | Rust format and lint | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` | no diff, 0 warnings |
 | Rust tests | `cargo test --workspace` | 231 passed |
-| Wasm | `stellar contract build` | 6 files; on Linux their hashes match `deployments/testnet.json` |
+| Wasm | `node scripts/build-contracts.mjs` (Docker) | 6 files whose hashes match `deployments/testnet.json` |
 | Types | `pnpm typecheck` | 0 errors |
 | TypeScript tests | `pnpm test` | 879 passed (sdk 264, cli 18, api 386, web 200, income circuit 11) |
 | Build | `pnpm build` | SDK, CLI, API, web app, then the offline refund page |
@@ -51,7 +51,7 @@ The API and the scripts send from the same accounts. Do not run a proof script w
 
 **Contracts**
 
-- After a contract change: build on Linux (CI does it), redeploy, run the proofs, then `pnpm extend:ttl`. The hashes on the ledger must match the build.
+- After a contract change: build with `node scripts/build-contracts.mjs HEAD` (CI does it), redeploy, record the source, run the proofs, then `pnpm extend:ttl`. The hashes on the ledger must match the build.
 - A change of `circuits/income.circom` needs `node circuits/build.mjs --setup`, `node circuits/fixture.mjs` and a new `paidmark-income` (`node scripts/deploy-income.mjs`). Keys and contract belong together.
 - Arithmetic stays checked (`paidmark_types::fx`), and a `MuxedAddress` is never a storage key.
 - Every way out of a milestone goes through `settle_milestone`, so the split leaves 0 dust everywhere.
