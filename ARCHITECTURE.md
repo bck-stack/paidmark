@@ -37,7 +37,7 @@
                         <--card----   sendMessage: HTML + inline_keyboard
  web_app button  ---------------------- opens <origin>/?invoice=<id>&tg=1 -->  telegramWebApp.ts: ready, expand,
                                                                                header/background colour, data-tg="1"
-                                                                               passkey checkout as on the web
+                                                                               checkout; the key is kept in the app
 ```
 
 - The bot reads (`quote`, `getInvoice`, `stats`, `state`) and signs nothing. `/watch <id>` and `/stop` keep the chats that follow an invoice, which hear about it from the same ledger events as the webhooks. Callback data (`cb:quote:<amt>:<cur>:<pay>`, `cb:invoice:<id>`, `cb:stats`, `cb:proofs`, `cb:help`) is matched against fixed patterns and mapped to the same commands; nothing else runs.
