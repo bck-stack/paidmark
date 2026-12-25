@@ -221,3 +221,11 @@ I had given both second price sources the same window of 24 hours. The euro pric
 Three people pressing "pay" in the same second is a normal moment for a public demo, so I tried it. One payment went through and two failed with `InvalidMilestoneBps`, on an invoice whose milestones were fine. The number was #10, and #10 means that in my escrow. In the contract of the coin it means "balance is not sufficient". A failed call only says `Error(Contract, #10)`; which contract said it stands in the diagnostic events, and I had not looked there.
 
 With the right name the cause was plain: all three payments read the balance of the account that lends the test money before any of them had spent it. Payments from that account now queue, and each one counts what is already promised. The SDK reports the contract next to the number, because every contract that calls a token will meet the same confusion.
+
+## 25. Fifteen seconds for a list that takes one
+
+Eight visitors at once were no problem for the hosted app, but the first one waited 14 seconds for the list of invoices. My guess was the small server. The measurement said otherwise: the processor was idle. The public RPC node of Testnet needed 4 to 9 seconds for every question that day, a health check included. Only simulations came back in 0.2 seconds, and an hour later everything was fast again.
+
+I had also made it worse. `getLatestLedger` now returns the whole ledger, up to 776 KB, and I used it for one number. `getHealth` has the same number in 205 bytes.
+
+Reads now go to a second public node too when the first one has not answered after 0.7 seconds, and the first good answer counts. An answer from before the newest ledger already seen is not good. The delicate part is a transaction that went to both nodes: when one refuses it and the other says nothing, it may still reach the ledger, so it counts as sent and the ledger decides. Building a new one at that point could pay twice.

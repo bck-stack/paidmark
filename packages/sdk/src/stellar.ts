@@ -288,6 +288,8 @@ export class PaidmarkStellar {
   readonly server: rpc.Server;
   readonly networkPassphrase: string;
   readonly readSource: string;
+  /** The protocol version stays the same for months, so it is read once. */
+  private network: Promise<rpc.Api.GetNetworkResponse> | null = null;
 
   constructor(opts: { rpcUrl?: string; networkPassphrase?: string; readSource?: string } = {}) {
     this.server = withRpcRetry(new rpc.Server(opts.rpcUrl ?? TESTNET.rpcUrl));
@@ -317,8 +319,12 @@ export class PaidmarkStellar {
   }
 
   async latestLedger(): Promise<{ sequence: number; protocolVersion: number }> {
-    const l = await guard(() => this.server.getLatestLedger());
-    return { sequence: l.sequence, protocolVersion: Number(l.protocolVersion) };
+    this.network ??= guard(() => this.server.getNetwork()).catch((e: unknown) => {
+      this.network = null;
+      throw e;
+    });
+    const [l, n] = await Promise.all([guard(() => this.server.getLatestLedger()), this.network]);
+    return { sequence: l.sequence, protocolVersion: Number(n.protocolVersion) };
   }
 
   /** Read-only simulation. Costs nothing and submits nothing. */

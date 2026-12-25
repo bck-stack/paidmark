@@ -79,6 +79,8 @@ One account can only send one transaction after the other, so two clients who pa
 
 A submitted transaction that no ledger has after ten seconds is sent again, byte for byte (`confirmSigned` in `packages/sdk/src/rpc-retry.ts`). It has one hash and one sequence number, so it can be applied once at most.
 
+Questions to the network go to Stellar's own public node first. When it has not answered after 0.7 seconds, a second public node from [Stellar's list](https://developers.stellar.org/docs/data/apis/rpc/providers) gets the same question, and the first good answer counts (`packages/sdk/src/rpc-nodes.ts`). An answer from before the newest ledger already seen is not used. With an RPC address of your own, only that one is asked.
+
 ## CAP-84: invoice deposit addresses
 
 `W...` strkeys encode `contract_id (32 bytes) || invoice_id (u64, big-endian)` with version byte `22 << 3`. `deriveInvoiceAddress(escrow, id)` uses `encodeMuxedContractAddress(escrow, String(id))`; `encodeMuxedContractLocal` is a dependency-free twin used in the browser and cross-checked in tests.

@@ -18,7 +18,7 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Rust tests | `cargo test --workspace` | 231 passed |
 | Wasm | `node scripts/build-contracts.mjs` (Docker) | 6 files whose hashes match `deployments/testnet.json` |
 | Types | `pnpm typecheck` | 0 errors |
-| TypeScript tests | `pnpm test` | 881 passed (sdk 264, cli 18, api 387, web 201, income circuit 11) |
+| TypeScript tests | `pnpm test` | 888 passed (sdk 271, cli 18, api 387, web 201, income circuit 11) |
 | Build | `pnpm build` | SDK, CLI, API, web app, then the offline refund page |
 | End to end | `pnpm test:e2e` | 28 passed; built API against live Testnet, read-only |
 | Run | `pnpm start` | `http://127.0.0.1:8788` |
@@ -76,3 +76,7 @@ The API and the scripts send from the same accounts. Do not run a proof script w
 
 - No `.env`, no `S...` secret. `pnpm hygiene` fails on both.
 - Rebuild `recovery/paidmark-refund-exit.html` after changing `packages/sdk/src/recovery.ts` or the deployment file. It stays free of external resources.
+
+## Licence
+
+The code of this repository is MIT. The zero-knowledge part uses `snarkjs` and `circomlib`, which are GPL-3.0. They are dependencies that `pnpm install` fetches; no file of theirs is in this repository. Whoever ships a build that contains the prover has to follow the GPL for that build.

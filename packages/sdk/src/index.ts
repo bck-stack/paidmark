@@ -23,6 +23,7 @@ export * from "./seller-domain.js";
 export * from "./embed.js";
 export * from "./price-tag.js";
 export * from "./proof-check.js";
+export * from "./rpc-nodes.js";
 export * from "./rpc-retry.js";
 export * from "./stellar.js";
 export * from "./events.js";

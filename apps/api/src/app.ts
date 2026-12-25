@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, priceTagHash, priceTagProblem, sellerToml, tagLinkSecret, type LockedSale, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, TESTNET_SECOND_RPC_URL, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, priceTagHash, priceTagProblem, sellerToml, tagLinkSecret, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -403,7 +403,7 @@ export const API_CSP = `${cspBase("'self'")}; frame-ancestors 'none'`;
  * Stellar's public servers. `blob:` is what the page itself opened: the paid
  * picture, a sample, a sound.
  */
-export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; media-src blob:; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
+export const SPA_CSP = `${cspBase(`'self' ${STELLAR_TESTNET.rpcUrl} ${TESTNET_SECOND_RPC_URL} ${STELLAR_TESTNET.horizonUrl} ${STELLAR_TESTNET.friendbotUrl}`, " blob:")}; media-src blob:; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org`;
 /** The income prover runs in a worker of its own. Only that file may compile WebAssembly; the pages may not. */
 const PROVER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'";
 

@@ -1,13 +1,14 @@
+import { firstAnswer, secondNodeOf } from "./rpc-nodes.js";
 import type { Deployment } from "./deployment.js";
 import { base64Encode, base64UrlDecode, bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
 import { decodeContractId, encodeContractId } from "./muxed-core.js";
 
 /**
  * Compares the recorded proofs and contract code with the public ledger. Runs in a browser as well
- * as on the command line and talks to Stellar's own servers only, without a key and without an SDK.
+ * as on the command line and talks to public Stellar servers only, without a key and without an SDK.
  */
 
-/** Stellar's public Testnet servers. The web app may connect to these three and to its own origin, nothing else. */
+/** Stellar's public Testnet servers. The web app may connect to these three, to the second node of `rpc-nodes.ts` and to its own origin, nothing else. */
 export const STELLAR_TESTNET = {
   rpcUrl: "https://soroban-testnet.stellar.org",
   horizonUrl: "https://horizon-testnet.stellar.org",
@@ -177,16 +178,20 @@ interface LedgerEntry {
 /** Downloads the code that runs on the ledger and hashes it here, then compares it with the recorded hash. */
 export async function checkCode(rpcUrl: string, contracts: { name: string; wasmHash: string; contractId?: string }[]): Promise<CodeCheck[]> {
   const keys = contracts.flatMap((c) => [codeKey(c.wasmHash), ...(c.contractId ? [instanceKey(c.contractId)] : [])]);
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLedgerEntries", params: { keys, xdrFormat: "json" } }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) throw new Error(`Stellar RPC answered HTTP ${res.status}`);
-  const body = (await res.json()) as { result?: { entries: { dataJson: LedgerEntry }[] }; error?: { message: string } };
-  if (!body.result) throw new Error(`Stellar RPC: ${body.error?.message ?? "no result"}`);
-  const entries = body.result.entries.map((e) => e.dataJson);
+  const ask = async (node: string): Promise<{ entries: { dataJson: LedgerEntry }[] }> => {
+    const res = await fetch(node, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLedgerEntries", params: { keys, xdrFormat: "json" } }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new Error(`Stellar RPC answered HTTP ${res.status}`);
+    const body = (await res.json()) as { result?: { entries: { dataJson: LedgerEntry }[] }; error?: { message: string } };
+    if (!body.result) throw new Error(`Stellar RPC: ${body.error?.message ?? "no result"}`);
+    return body.result;
+  };
+  const second = secondNodeOf(rpcUrl);
+  const entries = (await (second ? firstAnswer(() => ask(rpcUrl), () => ask(second), { afterMs: 2_000 }) : ask(rpcUrl))).entries.map((e) => e.dataJson);
   return Promise.all(
     contracts.map(async (c) => {
       const code = entries.find((e) => e.contract_code?.hash === c.wasmHash)?.contract_code?.code;

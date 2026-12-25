@@ -16,7 +16,7 @@ const codeList = (c: Contracts): { name: string; wasmHash: string; contractId?: 
 ];
 
 /**
- * The visitor's own browser asks Stellar's public servers about every recorded transaction and
+ * The visitor's own browser asks public Stellar servers about every recorded transaction and
  * hashes the contract code they return. This site supplies the list of claims, never an answer.
  */
 export function LedgerCheck({ state, autoStart = false }: { state: AppState; autoStart?: boolean }) {
@@ -67,7 +67,7 @@ export function LedgerCheck({ state, autoStart = false }: { state: AppState; aut
         title={mode === "plain" ? "Ask Stellar yourself" : "Verify against the public ledger, from this browser"}
         subtitle={
           mode === "plain"
-            ? "Your browser asks Stellar's own servers about every payment listed here. Paidmark only supplies the list, never the answers."
+            ? "Your browser asks public Stellar servers about every payment listed here. Paidmark only supplies the list, never the answers."
             : "Horizon confirms outcome, ledger, contract, function, invoice and fee bump of every recorded transaction; the RPC returns the contract code, which is hashed here with SHA-256."
         }
         right={

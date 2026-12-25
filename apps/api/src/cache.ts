@@ -31,7 +31,8 @@ export interface SwrCacheOptions {
 }
 
 export const STATE_CACHE_TTL_MS = 15_000;
-export const STATE_CACHE_MAX_STALE_MS = 5 * 60_000;
+/** What changes an invoice also drops the stored value, so an old one differs only in prices and the ledger number. */
+export const STATE_CACHE_MAX_STALE_MS = 60 * 60_000;
 
 export class SwrCache<T> {
   private readonly ttlMs: number;
