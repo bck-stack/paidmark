@@ -2,7 +2,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Account, Networks, Operation, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
-import { RPC_BUSY_CODE, sendAndConfirm, sendSigned, withRpcRetry } from "../src/rpc-retry.js";
+import { confirmSigned, RPC_BUSY_CODE, sendAndConfirm, sendSigned, withFreshSequence, withRpcRetry } from "../src/rpc-retry.js";
 import { nativeBalanceStroops } from "../src/stellar.js";
 
 const tx = new TransactionBuilder(new Account("GBS4CXNTZZC2IUN64LUMTPNZMUDAQBCA3ETK5NATSYVMV4YZYTUIXA2M", "0"), { fee: "100", networkPassphrase: Networks.TESTNET })
@@ -140,8 +140,7 @@ describe("sendAndConfirm", () => {
         if (sends.shift() === "drop") throw Object.assign(new Error("connect ETIMEDOUT"), { isAxiosError: true });
         return { status: "PENDING" };
       },
-      getTransaction: async () => ({ status: "NOT_FOUND" }),
-      pollTransaction: async () => ({ status: final }),
+      getTransaction: async () => ({ status: sends.length ? "NOT_FOUND" : final }),
     }) as unknown as rpc.Server;
 
   it("sends the same envelope again after a dropped connection and waits for the ledger", async () => {
@@ -151,7 +150,7 @@ describe("sendAndConfirm", () => {
   });
 
   it.each(["FAILED", "NOT_FOUND"])("does not call %s a success", async (status) => {
-    await expect(sendAndConfirm(server(["PENDING"], status, []), tx, [1])).rejects.toThrow(`ended with status ${status}`);
+    await expect(sendAndConfirm(server(["PENDING"], status, []), tx, [1], { forMs: 20, everyMs: 5 })).rejects.toThrow(`ended with status ${status}`);
   });
 });
 
@@ -167,5 +166,67 @@ describe("nativeBalanceStroops", () => {
     expect(await nativeBalanceStroops("G", await horizon(404))).toBeNull();
     await new Promise((r) => node.close(r));
     await expect(nativeBalanceStroops("G", await horizon(503))).rejects.toThrow("HTTP 503");
+  });
+});
+
+describe("withFreshSequence", () => {
+  /** `TransactionResult` as a node sends it; with `inner` it is the answer to a fee bump. */
+  const refusedWith = (code: number, inner?: number) => {
+    const b = Buffer.alloc(inner === undefined ? 16 : 64);
+    b.writeBigInt64BE(43_348n, 0);
+    b.writeInt32BE(code, 8);
+    if (inner !== undefined) b.writeInt32BE(inner, 52);
+    return { result: { status: "ERROR", hash: "ab".repeat(32), latestLedger: 7, errorResultXdr: b.toString("base64") } };
+  };
+  const accepted = { result: { status: "PENDING", hash: "ab".repeat(32), latestLedger: 7 } };
+  const counted = (url: string) => {
+    const n = { built: 0 };
+    return { n, job: () => (n.built++, sendSigned(new rpc.Server(url, { allowHttp: true }), tx, [1])) };
+  };
+
+  it.each([[refusedWith(-5)], [refusedWith(-13, -5)]])("builds a new envelope when a node was a ledger behind", async (refused) => {
+    const { n, job } = counted((await nodeAnswering(refused, accepted)).url);
+    await expect(withFreshSequence(job, [1, 1])).resolves.toHaveProperty("hash");
+    expect(n.built).toBe(2);
+  });
+
+  it("reports it when the number stays wrong", async () => {
+    const { n, job } = counted((await nodeAnswering(refusedWith(-13, -5))).url);
+    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -5, message: expect.stringContaining("transaction rejected: AAAA") });
+    expect(n.built).toBe(3);
+  });
+
+  it("repeats no other refusal", async () => {
+    const { n, job } = counted((await nodeAnswering(refusedWith(-13, -9))).url);
+    await expect(withFreshSequence(job, [1, 1])).rejects.toMatchObject({ code: -9 });
+    expect(n.built).toBe(1);
+  });
+});
+
+describe("confirmSigned", () => {
+  const missing = { result: { status: "NOT_FOUND", latestLedger: 7 } };
+  /** The ledger has the envelope only after it was sent `needed` times. */
+  const server = (needed: number, sent: string[]) =>
+    ({
+      getTransaction: async () => ({ status: sent.length >= needed ? "SUCCESS" : missing.result.status }),
+      sendTransaction: async (t: typeof tx) => {
+        sent.push(Buffer.from(t.hash()).toString("hex"));
+        throw new Error("DUPLICATE");
+      },
+    }) as unknown as rpc.Server;
+
+  it("sends the same envelope again while no ledger has it", async () => {
+    const sent: string[] = [];
+    const final = await confirmSigned(server(2, sent), tx, { forMs: 2_000, everyMs: 1, resendMs: 5 });
+    expect(final.status).toBe("SUCCESS");
+    expect(sent).toEqual([Buffer.from(tx.hash()).toString("hex"), Buffer.from(tx.hash()).toString("hex")]);
+  });
+
+  it("sends nothing again once the ledger has it, and stops when the time is over", async () => {
+    const sent: string[] = [];
+    expect((await confirmSigned(server(0, sent), tx, { resendMs: 0 })).status).toBe("SUCCESS");
+    expect(sent).toEqual([]);
+    expect((await confirmSigned(server(99, sent), tx, { forMs: 20, everyMs: 5, resendMs: 1_000 })).status).toBe("NOT_FOUND");
+    expect(sent).toEqual([]);
   });
 });

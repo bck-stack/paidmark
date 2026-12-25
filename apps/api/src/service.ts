@@ -52,6 +52,7 @@ import {
   PaidmarkContractError,
   PaidmarkStellar,
   sendAndConfirm,
+  withFreshSequence,
   buildWebAuthnSigScVal,
   bytesToHex,
   createSoftwarePasskey,
@@ -99,10 +100,11 @@ import { assertDemoFundingCap, withinDemoFundingCap } from "./demo-limits.js";
 import { deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "./guardian.js";
 import { DemoWork } from "./demo-work.js";
 import { IncomeDesk } from "./income.js";
+import { Lanes } from "./lanes.js";
 import { keepingKey } from "./parcels.js";
 import { TestAnchor, limitedFetch, type FetchLike } from "./anchor.js";
 import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "./transfers.js";
-import { DEMO_USDC_CAP_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
+import { DEMO_USDC_CAP_STROOPS, USDC_PURCHASE_BUFFER_STROOPS, amountToStroops, boundedSendMax, cheapestXlmPath, planUsdcPurchase, stroopsToAmount, type StrictReceivePath } from "./usdc.js";
 import {
   HttpError,
   dateMoments,
@@ -233,7 +235,13 @@ const BOX_WATCH_MAX = 100;
 /** Actions submitted through the generic `submitPrepared`. */
 const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal", "income"]);
 
-/** Serializes submissions so the relayer channel never races its sequence number. */
+/** How many transactions of different invoices can be on their way at the same time. */
+const LANES = 4;
+const HORIZON_LAG_MS = 10_000;
+/** Below this the sponsor buys more USDC while nobody waits: about two payments of the demo. */
+const DEMO_USDC_LOW_STROOPS = 50_000_000n;
+
+/** Serializes submissions so an account never races its own sequence number. */
 class Mutex {
   private tail: Promise<unknown> = Promise.resolve();
   run<T>(fn: () => Promise<T>): Promise<T> {
@@ -327,10 +335,12 @@ export class LiveService implements ApiService {
   private studioReady: Promise<void> | null = null;
   private readonly externalEphemeral: boolean;
   private externalReady: Promise<void> | null = null;
-  /** Transactions with the relayer channel as their source. */
+  /** Transactions with the relayer channel as their source: the ones it authorizes itself, and those that take the next number of a contract. */
   private readonly lock = new Mutex();
-  /** Transactions with the sponsor as their source (test money), so they can share a ledger with the relayer's. */
-  private readonly sponsorLock = new Mutex();
+  /** Every other transaction, several at a time. */
+  private readonly lanes = new Lanes((job) => this.inOrder(job));
+  /** Transfers of the demo's external wallet. */
+  private readonly externalLock = new Mutex();
   /** Deliveries of the demo studio: its contractor is their source, so they never hold up a payment. */
   private readonly studioLock = new Mutex();
   private readonly pending = new Map<string, Pending>();
@@ -407,6 +417,7 @@ export class LiveService implements ApiService {
         this.log(`${name}: ${kp.publicKey()}`);
       }
     }
+    void this.openLanes();
     this.ensureStudio().catch((e: unknown) => this.warn(`demo studio accounts not ready, the next invoice tries again: ${errorMessage(e)}`));
     if (this.demoEnv.account && this.demoEnv.passkeyB64) {
       const exported = JSON.parse(Buffer.from(this.demoEnv.passkeyB64, "base64").toString("utf8"));
@@ -415,6 +426,20 @@ export class LiveService implements ApiService {
     } else {
       this.log("no demo payer passkey configured; one is created on first demo payment");
     }
+  }
+
+  /** Opens the sending accounts one by one; payments start before the last one is there. Derived, so a restart finds the same ones. */
+  private async openLanes(): Promise<void> {
+    for (let i = 0; i < LANES; i++) {
+      const lane = Keypair.fromRawEd25519Seed(createHash("sha256").update(`paidmark-lane-v1|${i}|`).update(this.channel.rawSecretKey()).digest());
+      try {
+        if (!(await this.accountExists(lane.publicKey()))) await friendbotFund(lane.publicKey());
+        this.lanes.add(lane);
+      } catch (e) {
+        this.warn(`sending account ${i + 1} of ${LANES} could not be opened, the others carry its payments: ${errorMessage(e)}`);
+      }
+    }
+    this.log(`${this.lanes.size} sending accounts open`);
   }
 
   studioAccounts(): DemoStudioAccounts {
@@ -433,7 +458,7 @@ export class LiveService implements ApiService {
           (b) => {
             for (const kp of missing) {
               const source = kp.publicKey();
-              b.addOperation(Operation.createAccount({ destination: source, startingBalance: STUDIO_ACCOUNT_XLM }));
+              b.addOperation(Operation.createAccount({ source: this.sponsor.publicKey(), destination: source, startingBalance: STUDIO_ACCOUNT_XLM }));
               for (const code of ["USDC", "EURC"]) b.addOperation(Operation.changeTrust({ source, asset: classicAsset(code) }));
             }
             return b;
@@ -496,23 +521,66 @@ export class LiveService implements ApiService {
     return this.external;
   }
 
-  /** Relayer-sourced, sponsor fee-bumped invocation. */
+  /** One after the other, from the relayer channel. */
+  private inOrder<T>(job: (source: Keypair) => Promise<T>): Promise<T> {
+    return this.lock.run(() => withFreshSequence(() => job(this.channel)));
+  }
+
+  /** Beside other transactions, but after the earlier ones of `key`. */
+  private beside<T>(key: string, job: (source: Keypair) => Promise<T>): Promise<T> {
+    return this.lanes.run(key, (source) => withFreshSequence(() => job(source)));
+  }
+
+  /** Sponsor fee-bumped invocation. `ordered` ones come from the relayer channel. */
   private relay(
     contractId: string,
     method: string,
     args: xdr.ScVal[],
     signers: Record<string, AuthSigner> = {},
+    ordered = false,
   ): Promise<InvokeResult> {
-    return this.lock.run(() =>
-      this.chain.invoke({ source: this.channel, feeBump: this.sponsor, contractId, method, args, signers }),
-    );
+    const send = (source: Keypair) => this.chain.invoke({ source, feeBump: this.sponsor, contractId, method, args, signers });
+    // The first argument is the invoice in most calls of the escrow.
+    return ordered ? this.inOrder(send) : this.beside(args[0]?.toXdr("base64") ?? contractId, send);
+  }
+
+  /** Submits what a passkey or a wallet has signed. */
+  private complete(p: Pending, sig: ExternalSignature): Promise<InvokeResult> {
+    const send = (source: Keypair) => this.chain.completeInvoke(p.invocation, sig, source);
+    // A new invoice takes the next id, and a counted income the next leaf of the tree.
+    if (p.action === "create" || p.action === "income") return this.inOrder(send);
+    return this.beside(p.invoiceId > 0 ? scv.u64(p.invoiceId).toXdr("base64") : p.signer, send);
   }
 
   /** Sends Testnet XLM settlement funds (not fees) from the sponsor. */
   private async topUp(to: string, amount: bigint): Promise<string> {
     await this.ensureSponsorXlm(amount);
-    const r = await this.sponsorLock.run(() => this.chain.transfer(TESTNET.nativeSac, this.sponsor, to, amount));
-    return r.hash;
+    return this.give(TESTNET.nativeSac, to, amount);
+  }
+
+  /**
+   * Test money from the sponsor. It only signs that it agrees; one of the sending accounts carries
+   * the transfer, so visitors who need money at the same moment do not wait for each other.
+   */
+  private async give(token: string, to: string, amount: bigint): Promise<string> {
+    const args = [scv.address(this.sponsor.publicKey()), scv.address(to), scv.i128(amount)];
+    const signers = { [this.sponsor.publicKey()]: this.sponsor };
+    return (await this.beside(to, (source) => this.chain.invoke({ source, feeBump: this.sponsor, contractId: token, method: "transfer", args, signers }))).hash;
+  }
+
+  /** What transfers on their way will still take from the sponsor's balance. */
+  private readonly promised = { USDC: 0n, EURC: 0n };
+
+  /** Sets `amount` aside for one visitor while `job` sends it. `others` is what was set aside before. */
+  private async setAside<T>(code: "USDC" | "EURC", amount: bigint, job: (others: bigint) => Promise<T>): Promise<T> {
+    const others = this.promised[code];
+    this.promised[code] += amount;
+    try {
+      return await job(others);
+    } finally {
+      // Horizon shows the new balance a moment after the ledger has closed.
+      setTimeout(() => (this.promised[code] -= amount), HORIZON_LAG_MS).unref();
+    }
   }
 
   /**
@@ -645,17 +713,21 @@ export class LiveService implements ApiService {
   }
 
   /**
-   * Signs and submits a classic transaction of `source`, in line with that account's other transactions.
+   * Signs and submits classic operations of `account`, in line with its other ones.
    * Sent like every contract call: the same envelope again after a dropped connection. Horizon's own
    * submission answers 504 after 30 seconds and may never have passed the transaction on.
+   *
+   * The sponsor only signs its operations and a sending account carries them. While a contract call
+   * whose fee an account pays is on its way, nodes drop a classic transaction of that same account.
    */
-  private async submitClassic(source: Keypair, build: (b: TransactionBuilder) => TransactionBuilder, coSigners: Keypair[] = []): Promise<string> {
-    return (source === this.sponsor ? this.sponsorLock : this.lock).run(async () => {
+  private async submitClassic(account: Keypair, build: (b: TransactionBuilder) => TransactionBuilder, coSigners: Keypair[] = []): Promise<string> {
+    const send = async (source: Keypair) => {
       const acct = await this.chain.server.getAccount(source.publicKey());
       const tx = build(new TransactionBuilder(acct, { fee: "10000", networkPassphrase: this.d.networkPassphrase })).setTimeout(60).build();
-      tx.sign(source, ...coSigners);
+      tx.sign(...new Set([source, account, ...coSigners]));
       return sendAndConfirm(this.chain.server, tx);
-    });
+    };
+    return account === this.sponsor ? this.beside(account.publicKey(), send) : this.externalLock.run(() => withFreshSequence(() => send(account)));
   }
 
   /**
@@ -665,51 +737,69 @@ export class LiveService implements ApiService {
    * capped at 25 USDC), then sends exactly `need` USDC to the payer through
    * the USDC SAC (contract accounts need no trustline, `G...` holders do).
    */
-  private async sendDemoUsdc(holder: string, need: bigint): Promise<string> {
-    const usdc = new Asset("USDC", TESTNET_USDC_ISSUER);
+  private sendDemoUsdc(holder: string, need: bigint): Promise<string> {
+    return this.setAside("USDC", need, (others) => this.sendUsdcBeside(others, holder, need));
+  }
+
+  private async sendUsdcBeside(others: bigint, holder: string, need: bigint): Promise<string> {
     let held = await this.creditLine(this.sponsor.publicKey(), "USDC");
     // Validates the 25 USDC cap before any transaction is sent.
     planUsdcPurchase(need, held ?? 0n);
     if (held === null) {
-      const hash = await this.submitClassic(this.sponsor, (b) => b.addOperation(Operation.changeTrust({ asset: usdc })));
-      this.log(`sponsor opened a Testnet USDC trustline (${hash})`);
+      this.usdcLine ??= this.submitClassic(this.sponsor, (b) => b.addOperation(Operation.changeTrust({ source: this.sponsor.publicKey(), asset: classicAsset("USDC") })))
+        .then((hash) => this.log(`sponsor opened a Testnet USDC trustline (${hash})`))
+        .finally(() => (this.usdcLine = null));
+      await this.usdcLine;
       held = 0n;
     }
-    const buy = planUsdcPurchase(need, held);
-    if (buy > 0n) {
-      const destAmount = stroopsToAmount(buy);
-      const q = new URLSearchParams({
-        source_assets: "native",
-        destination_asset_type: "credit_alphanum4",
-        destination_asset_code: "USDC",
-        destination_asset_issuer: TESTNET_USDC_ISSUER,
-        destination_amount: destAmount,
-      });
-      const res = await horizonGet(`${this.d.horizonUrl}/paths/strict-receive?${q}`);
-      if (!res.ok) throw new HttpError(502, `Horizon path search failed with HTTP ${res.status}`, "SdexNoPath");
-      const body = (await res.json()) as { _embedded?: { records?: StrictReceivePath[] } };
-      const best = cheapestXlmPath(body._embedded?.records ?? []);
-      if (!best) throw new HttpError(502, `no XLM to USDC path on the Testnet SDEX for ${destAmount} USDC`, "SdexNoPath");
-      const sendMax = boundedSendMax(best.source_amount);
-      await this.ensureSponsorXlm(toE7(sendMax));
-      const path = best.path.map((p) => (p.asset_type === "native" ? Asset.native() : new Asset(p.asset_code!, p.asset_issuer!)));
-      const hash = await this.submitClassic(this.sponsor, (b) =>
-        b.addOperation(
-          Operation.pathPaymentStrictReceive({
-            sendAsset: Asset.native(),
-            sendMax,
-            destination: this.sponsor.publicKey(),
-            destAsset: usdc,
-            destAmount,
-            path,
-          }),
-        ),
-      );
-      this.log(`sponsor bought ${destAmount} Testnet USDC on the SDEX for at most ${sendMax} XLM (${hash})`);
+    const buy = planUsdcPurchase(need, held - others);
+    if (buy > 0n) await this.buyUsdc(buy);
+    const hash = await this.give(this.d.references.usdcSac, holder, need);
+    this.log(`sent ${stroopsToAmount(need)} Testnet USDC to ${holder} (${hash})`);
+    // Buy for the next visitors now, so nobody has to wait for it.
+    if (held - others + buy - need < DEMO_USDC_LOW_STROOPS) {
+      this.usdcStock ??= this.buyUsdc(USDC_PURCHASE_BUFFER_STROOPS)
+        .catch((e) => this.warn(`no Testnet USDC bought for the next payment yet: ${errorMessage(e)}`))
+        .finally(() => (this.usdcStock = null));
     }
-    const r = await this.sponsorLock.run(() => this.chain.transfer(this.d.references.usdcSac, this.sponsor, holder, need));
-    this.log(`sent ${stroopsToAmount(need)} Testnet USDC to ${holder} (${r.hash})`);
-    return r.hash;
+    return hash;
+  }
+
+  private usdcLine: Promise<void> | null = null;
+  private usdcStock: Promise<void> | null = null;
+
+  /** Buys Testnet USDC for the sponsor on the SDEX. */
+  private async buyUsdc(buy: bigint): Promise<void> {
+    const destAmount = stroopsToAmount(buy);
+    const q = new URLSearchParams({
+      source_assets: "native",
+      destination_asset_type: "credit_alphanum4",
+      destination_asset_code: "USDC",
+      destination_asset_issuer: TESTNET_USDC_ISSUER,
+      destination_amount: destAmount,
+    });
+    const res = await horizonGet(`${this.d.horizonUrl}/paths/strict-receive?${q}`);
+    if (!res.ok) throw new HttpError(502, `Horizon path search failed with HTTP ${res.status}`, "SdexNoPath");
+    const body = (await res.json()) as { _embedded?: { records?: StrictReceivePath[] } };
+    const best = cheapestXlmPath(body._embedded?.records ?? []);
+    if (!best) throw new HttpError(502, `no XLM to USDC path on the Testnet SDEX for ${destAmount} USDC`, "SdexNoPath");
+    const sendMax = boundedSendMax(best.source_amount);
+    await this.ensureSponsorXlm(toE7(sendMax));
+    const path = best.path.map((p) => (p.asset_type === "native" ? Asset.native() : new Asset(p.asset_code!, p.asset_issuer!)));
+    const hash = await this.submitClassic(this.sponsor, (b) =>
+      b.addOperation(
+        Operation.pathPaymentStrictReceive({
+          source: this.sponsor.publicKey(),
+          sendAsset: Asset.native(),
+          sendMax,
+          destination: this.sponsor.publicKey(),
+          destAsset: classicAsset("USDC"),
+          destAmount,
+          path,
+        }),
+      ),
+    );
+    this.log(`sponsor bought ${destAmount} Testnet USDC on the SDEX for at most ${sendMax} XLM (${hash})`);
   }
 
   /**
@@ -720,7 +810,11 @@ export class LiveService implements ApiService {
     if (need > DEMO_EURC_CAP_STROOPS) {
       throw new HttpError(409, `the demo pays at most ${stroopsToAmount(DEMO_EURC_CAP_STROOPS)} EURC for a visitor; use a smaller invoice or a wallet with Testnet EURC`, "EurcDemoCapExceeded");
     }
-    const stock = async (): Promise<bigint> => (await this.creditLine(this.sponsor.publicKey(), "EURC")) ?? 0n;
+    return this.setAside("EURC", need, (others) => this.sendEurcBeside(others, holder, need));
+  }
+
+  private async sendEurcBeside(others: bigint, holder: string, need: bigint): Promise<string> {
+    const stock = async (): Promise<bigint> => ((await this.creditLine(this.sponsor.publicKey(), "EURC")) ?? 0n) - others;
     if ((await stock()) < need) {
       await this.returnStudioEurc();
       if ((await stock()) < need) {
@@ -731,11 +825,11 @@ export class LiveService implements ApiService {
         );
       }
     }
-    const r = await this.sponsorLock.run(() => this.chain.transfer(this.payTokenFor("EURC"), this.sponsor, holder, need));
-    this.log(`sent ${stroopsToAmount(need)} Testnet EURC to ${holder} (${r.hash})`);
+    const hash = await this.give(this.payTokenFor("EURC"), holder, need);
+    this.log(`sent ${stroopsToAmount(need)} Testnet EURC to ${holder} (${hash})`);
     // Collect for the next visitor now, so nobody has to wait for it.
     void this.keepEurcReady();
-    return r.hash;
+    return hash;
   }
 
   /** What {@link sendDemoEurc} can still pay out: the sponsor's EURC and what the demo studio would return to it. */
@@ -1212,7 +1306,7 @@ export class LiveService implements ApiService {
   }
 
   async createInvoice(input: CreateInvoiceInput) {
-    const r = await this.relay(this.escrowId(), "create_invoice", await this.invoiceArgs(this.channel.publicKey(), input));
+    const r = await this.relay(this.escrowId(), "create_invoice", await this.invoiceArgs(this.channel.publicKey(), input), {}, true);
     const invoiceId = Number(r.returnValue);
     this.stateCache = null;
     return {
@@ -1350,7 +1444,7 @@ export class LiveService implements ApiService {
   /** Passkey seller identity, step 2: attaches the creator's assertion and submits the fee-bumped `create_invoice`. */
   async submitCreate(prepareId: string, sigJson: WebAuthnSigDataJson): Promise<SubmitCreateResult> {
     const p = this.takePending(prepareId, "create");
-    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    const r = await this.complete(p, sigDataFromJson(sigJson));
     const invoiceId = Number(r.returnValue);
     this.stateCache = null;
     this.log(`passkey seller ${p.signer} created invoice #${invoiceId} (${r.hash})`);
@@ -1388,7 +1482,7 @@ export class LiveService implements ApiService {
   async submitCancel(id: number, prepareId: string, sigJson: WebAuthnSigDataJson): Promise<CancelResult> {
     const p = this.takePending(prepareId, "cancel", id);
     const inv = await this.readInvoice(id);
-    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    const r = await this.complete(p, sigDataFromJson(sigJson));
     this.stateCache = null;
     this.log(`passkey seller ${p.signer} cancelled invoice #${id} (${r.hash})`);
     return {
@@ -1445,7 +1539,7 @@ export class LiveService implements ApiService {
   async submitRequote(id: number, prepareId: string, sigJson: WebAuthnSigDataJson): Promise<RequoteResult> {
     const p = this.takePending(prepareId, "requote", id);
     const inv = await this.readInvoice(id);
-    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    const r = await this.complete(p, sigDataFromJson(sigJson));
     this.log(`passkey seller ${p.signer} requoted invoice #${id} (${r.hash})`);
     return this.requoteResult(id, inv, r, "creator-passkey");
   }
@@ -1676,10 +1770,9 @@ export class LiveService implements ApiService {
    * An invoice of the ready desk: created, paid from the account that `key`
    * controls, and delivered by the demo studio, which `report` tells about it.
    */
-  async prepareReadyInvoice(key: SoftwarePasskey, quiet: () => Promise<void>, report: (id: number, ledger: number) => Promise<unknown>): Promise<{ id: number; account: string }> {
+  async prepareReadyInvoice(key: SoftwarePasskey, report: (id: number, ledger: number) => Promise<unknown>): Promise<{ id: number; account: string }> {
     const created = await this.createInvoice(READY_INVOICE);
     const id = created.invoiceId;
-    await quiet();
     const { accountAddress: account } = await this.deployPasskey({
       credentialIdHex: bytesToHex(key.credentialId),
       publicKeyHex65: bytesToHex(key.publicKey),
@@ -1687,7 +1780,6 @@ export class LiveService implements ApiService {
       fundTestXlm: false,
       payInvoiceId: id,
     });
-    await quiet();
     const prep = await this.fundPrepare(id, account);
     await this.submitPrepared(prep.requestId, sigDataToJson(await signWithSoftwarePasskey(key, hexToBytes(prep.challengeHex32))));
     await report(id, created.tx.ledger);
@@ -1894,7 +1986,7 @@ export class LiveService implements ApiService {
       sig = sigDataFromJson(sigJson);
     }
     this.pending.delete(requestId);
-    const r = await keepingKey(p.fileKey ?? null, () => this.lock.run(() => this.chain.completeInvoke(p.invocation, sig)));
+    const r = await keepingKey(p.fileKey ?? null, () => this.complete(p, sig));
     if (p.action === "fund") this.noteTx(p.invoiceId, "funding", r.hash);
     // A decision for the studio and an agreed split pay the milestone out, so they return a receipt like a release does.
     else if (p.action === "release" || ((p.action === "resolve" || p.action === "offer") && r.returnValue)) this.noteTx(p.invoiceId, "release", r.hash, (r.returnValue as { milestone_index?: number } | null)?.milestone_index);
@@ -2001,7 +2093,7 @@ export class LiveService implements ApiService {
         }
         await this.ensureSettlementFunds(payer, inv, amount);
       }
-      const t = await this.lock.run(() => this.chain.transfer(inv.pay_token, ext, box.address, amount));
+      const t = await this.externalLock.run(() => withFreshSequence(() => this.chain.transfer(inv.pay_token, ext, box.address, amount)));
       transfer = { txHash: t.hash, explorerUrl: t.explorerUrl, amountStroops: amount.toString(), memo: null };
     }
     const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol)];
@@ -2106,8 +2198,8 @@ export class LiveService implements ApiService {
   async autopayTransfer(order: AutopayOrder): Promise<string> {
     const [draft, box] = await Promise.all([this.readInvoice(order.invoiceId), this.depositBox(order.invoiceId, order.payer, order.paySymbol)]);
     const inv = this.inPayToken(draft, order.paySymbol);
-    const p = { tokenId: inv.pay_token, from: order.payer, to: box.address, amount: BigInt(order.amountStroops), source: this.channel, feeBump: this.sponsor };
-    return (await this.lock.run(() => this.chain.submitTransfer(p, order.entryXdr))).hash;
+    const p = { tokenId: inv.pay_token, from: order.payer, to: box.address, amount: BigInt(order.amountStroops), feeBump: this.sponsor };
+    return (await this.beside(scv.u64(order.invoiceId).toXdr("base64"), (source) => this.chain.submitTransfer({ ...p, source }, order.entryXdr))).hash;
   }
 
   /** Returns a deposit box's money to its payer once it cannot fund the invoice any more. */
@@ -2364,7 +2456,7 @@ export class LiveService implements ApiService {
   /** Cash out, step 2: submits the passkey-signed transfer, fee-bumped. */
   async anchorCashoutSubmit(requestId: string, sigJson: WebAuthnSigDataJson): Promise<{ txHash: string; tx: TxInfo }> {
     const p = this.takePending(requestId, "cashout");
-    const r = await this.lock.run(() => this.chain.completeInvoke(p.invocation, sigDataFromJson(sigJson)));
+    const r = await this.complete(p, sigDataFromJson(sigJson));
     return { txHash: r.hash, tx: txInfo(r) };
   }
 
@@ -2509,7 +2601,7 @@ export class LiveService implements ApiService {
       const hint = StrKey.isValidContract(inv.creator) ? "; a passkey creator cancels with POST /api/invoices/:id/prepare-cancel and submit-cancel" : "";
       throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can cancel it${hint}`, "Unauthorized");
     }
-    const r = await this.relay(this.escrowId(), "cancel_invoice", [scv.u64(id)]);
+    const r = await this.relay(this.escrowId(), "cancel_invoice", [scv.u64(id)], {}, true);
     this.stateCache = null;
     return { invoiceId: id, txHash: r.hash, tx: txInfo(r), refundedStroops: String(r.returnValue ?? "0"), payer: inv.payer, status: "Refunded", authorizedBy: "relayer-cancel-code" };
   }
@@ -2523,7 +2615,7 @@ export class LiveService implements ApiService {
       const hint = StrKey.isValidContract(inv.creator) ? "; a passkey creator requotes with POST /api/invoices/:id/prepare-requote and submit-requote" : "";
       throw new HttpError(403, `invoice ${id} was created by ${inv.creator}; only its creator can requote it${hint}`, "Unauthorized");
     }
-    return this.requoteResult(id, inv, await this.relay(this.escrowId(), "requote_invoice", [scv.u64(id)]), "relayer-cancel-code");
+    return this.requoteResult(id, inv, await this.relay(this.escrowId(), "requote_invoice", [scv.u64(id)], {}, true), "relayer-cancel-code");
   }
 
   /**
@@ -2594,7 +2686,7 @@ export class LiveService implements ApiService {
       contractId,
       books: () => this.books(),
       relay: async (method, args, asStudio) => {
-        const r = await this.relay(contractId, method, args, asStudio ? { [contractor.publicKey()]: contractor } : {});
+        const r = await this.relay(contractId, method, args, asStudio ? { [contractor.publicKey()]: contractor } : {}, true);
         return { returnValue: r.returnValue, tx: txInfo(r) };
       },
       prepare: (account, args) => this.prepare("income", 0, account, "add", args, undefined, "count_income", contractId),

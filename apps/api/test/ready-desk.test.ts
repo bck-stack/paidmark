@@ -15,7 +15,7 @@ function desk(over: Partial<ReadyWork> = {}, store = new MemoryStore()) {
     hand: vi.fn(async () => ({ txHash: "f".repeat(64) })),
     ...over,
   };
-  const make = () => new ReadyDesk(store, SECRET, "paidmark.example", work as unknown as ReadyWork, () => clock.at, async (ms) => void (clock.at += ms));
+  const make = () => new ReadyDesk(store, SECRET, "paidmark.example", work as unknown as ReadyWork, () => clock.at);
   return { d: make(), again: make, work, clock, store };
 }
 
@@ -67,17 +67,18 @@ describe("ready desk", () => {
     await expect(d.take(second.invoiceId, second.ticket, VISITOR)).rejects.toMatchObject({ code: "NotYours" });
   });
 
-  it("keeps the relayer free while a visitor signs, even with an empty desk", async () => {
-    const madeAt: number[] = [];
-    const { d, clock } = desk({ make: vi.fn(async (_k, quiet) => (await quiet(), madeAt.push(clock.at), { id: 1000 + madeAt.length, account: "a" })) });
+  it("looks at the invoices of an earlier run before it lends one, and waits when it gets no answer", async () => {
+    const untouched = vi.fn(async (id: number) => id !== 1001);
+    const { d, again } = desk({ untouched });
     await d.fill();
-    const lent = [];
-    for (let i = 0; i < READY_STOCK; i++) lent.push((await d.lend("paidmark.example"))!);
-    const before = madeAt.length;
-    const pressed = clock.at;
-    await d.take(lent[0]!.invoiceId, lent[0]!.ticket, VISITOR);
-    await d.fill();
-    expect(madeAt[before]! - pressed).toBeGreaterThanOrEqual(20_000);
+    const later = again();
+    await later.load();
+    untouched.mockRejectedValueOnce(new Error("no answer")).mockRejectedValueOnce(new Error("no answer"));
+    expect((await later.lend("paidmark.example"))!.invoiceId).toBe(1003);
+    expect((await later.lend("paidmark.example"))!.invoiceId).toBe(1002);
+    const looked = untouched.mock.calls.length;
+    await d.lend("paidmark.example");
+    expect(untouched).toHaveBeenCalledTimes(looked);
   });
 
   it("rests after a failure instead of trying again at once", async () => {

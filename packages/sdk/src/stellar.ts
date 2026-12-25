@@ -34,7 +34,7 @@ import {
 import { bytesEqual, bytesToHex } from "./bytes.js";
 import { STELLAR_TESTNET } from "./proof-check.js";
 import { PaidmarkContractError, toError } from "./errors.js";
-import { sendSigned, withRpcRetry } from "./rpc-retry.js";
+import { confirmSigned, sendAndConfirm, sendSigned, withRpcRetry } from "./rpc-retry.js";
 import type { WebAuthnSigData } from "./webauthn.js";
 
 export const TESTNET = {
@@ -265,9 +265,6 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** How often a submitted transaction is looked up; a ledger closes about every 5 seconds. */
-const POLL_INTERVAL_MS = 500;
-
 export class PaidmarkStellar {
   readonly server: rpc.Server;
   readonly networkPassphrase: string;
@@ -414,7 +411,7 @@ export class PaidmarkStellar {
       envelope = fb;
     }
     const sent = await sendSigned(this.server, envelope);
-    const final = await this.server.pollTransaction(sent.hash, { attempts: 80, sleepStrategy: () => POLL_INTERVAL_MS });
+    const final = await confirmSigned(this.server, envelope);
     if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
       const code = final.status === rpc.Api.GetTransactionStatus.FAILED ? contractErrorCode(final.diagnosticEventsXdr ?? []) : null;
       const message = `transaction ${sent.hash} failed with status ${final.status}`;
@@ -524,12 +521,12 @@ export class PaidmarkStellar {
     };
   }
 
-  /** Second half: attaches the passkey assertion and submits. */
-  completeInvoke(pending: PendingInvocation, sig: ExternalSignature): Promise<InvokeResult> {
-    return guard(() => this.completeInner(pending, sig));
+  /** Second half: attaches the passkey assertion and submits. `source` may carry the transaction in place of the account that prepared it. */
+  completeInvoke(pending: PendingInvocation, sig: ExternalSignature, source: Keypair = pending.opts.source): Promise<InvokeResult> {
+    return guard(() => this.completeInner(pending, sig, source));
   }
 
-  private async completeInner(pending: PendingInvocation, sig: ExternalSignature): Promise<InvokeResult> {
+  private async completeInner(pending: PendingInvocation, sig: ExternalSignature, source: Keypair): Promise<InvokeResult> {
     const wallet = "ed25519Signature" in sig;
     const entries = [...pending.entries];
     entries[pending.signerIndex] = await authorizeEntry(
@@ -545,7 +542,7 @@ export class PaidmarkStellar {
     const signedCount = entries.filter((e) => credentialAddress(e) !== null).length;
     // Auth signatures bind the nonce and expiry, not the tx sequence, so a
     // fresh sequence keeps the relayer usable between prepare and submit.
-    return this.finalize(pending.opts, this.sequenceOf(pending.opts.source.publicKey()), entries, signedCount, wallet ? 0 : 1, pending.recordingCpuInstructions, null);
+    return this.finalize({ ...pending.opts, source }, this.sequenceOf(source.publicKey()), entries, signedCount, wallet ? 0 : 1, pending.recordingCpuInstructions, null);
   }
 
   /**
@@ -665,12 +662,8 @@ export async function friendbotMergeInto(chain: PaidmarkStellar, destination: st
     .setTimeout(120)
     .build();
   tx.sign(tmp);
-  const sent = await guard(() => sendSigned(chain.server, tx));
-  const final = await guard(() => chain.server.pollTransaction(sent.hash, { attempts: 40, sleepStrategy: rpc.BasicSleepStrategy }));
-  if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(`account merge ${sent.hash} failed with status ${final.status}`);
-  }
-  return { hash: sent.hash, via: tmp.publicKey() };
+  const hash = await guard(() => sendAndConfirm(chain.server, tx));
+  return { hash, via: tmp.publicKey() };
 }
 
 export interface XlmTopUpResult {

@@ -22,6 +22,45 @@ export function isTransientRpcError(e: unknown): boolean {
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms * (0.75 + Math.random() / 2)));
 
+/** `txBAD_SEQ`: the sequence number of the envelope is not the next one of its source account. */
+const TX_BAD_SEQ = -5;
+/** `txFEE_BUMP_INNER_FAILED`: the reason is in the result of the inner transaction. */
+const TX_FEE_BUMP_INNER_FAILED = -13;
+
+/** The network refused the envelope before it reached a ledger: nothing was paid and no sequence number was used. */
+export class TransactionRejectedError extends Error {
+  /** `TransactionResultCode` of the transaction, of the inner one when the envelope is a fee bump. */
+  readonly code: number | null;
+  constructor(sent: { errorResult?: { toXDR(format: "base64"): string } }) {
+    const result = sent.errorResult?.toXDR("base64");
+    super(`transaction rejected: ${result ?? JSON.stringify(sent)}`);
+    this.name = "TransactionRejectedError";
+    // `TransactionResult`: an int64 fee, then the int32 code. A fee bump adds the inner hash (32 bytes) and the inner result.
+    const view = result ? new DataView(Uint8Array.from(atob(result), (c) => c.charCodeAt(0)).buffer) : null;
+    const codeAt = (offset: number) => (view && view.byteLength >= offset + 4 ? view.getInt32(offset) : null);
+    this.code = codeAt(8) === TX_FEE_BUMP_INNER_FAILED ? codeAt(52) : codeAt(8);
+  }
+}
+
+/**
+ * Runs `job`, which reads the sequence number, builds one transaction and sends it, and runs it again
+ * after `txBAD_SEQ`. The nodes behind one RPC address close a ledger at slightly different moments, so
+ * right after a transaction one of them can still be a ledger behind. The refused envelope can never be
+ * applied, so a new one with the current number cannot pay twice.
+ */
+export async function withFreshSequence<T>(job: () => Promise<T>, delaysMs: readonly number[] = [1_500, 3_000]): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await job();
+    } catch (e) {
+      if (!(e instanceof TransactionRejectedError) || e.code !== TX_BAD_SEQ || attempt >= delaysMs.length) throw e;
+      await pause(delaysMs[attempt]!);
+    }
+  }
+}
+
+const hashOf = (envelope: Transaction | FeeBumpTransaction): string => Array.from(envelope.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+
 /**
  * Submits a signed envelope. When no answer comes back, the node may still have it, so the ledger is
  * asked first and the same envelope is sent again only while it is not there. One envelope has one
@@ -32,7 +71,7 @@ export async function sendSigned(
   envelope: Transaction | FeeBumpTransaction,
   delaysMs: readonly number[] = RETRY_DELAYS_MS,
 ): Promise<{ hash: string }> {
-  const hash = Array.from(envelope.hash(), (b) => b.toString(16).padStart(2, "0")).join("");
+  const hash = hashOf(envelope);
   const onLedger = async () => (await server.getTransaction(hash)).status !== rpc.Api.GetTransactionStatus.NOT_FOUND;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -44,7 +83,7 @@ export async function sendSigned(
         continue;
       }
       if (sent.status !== "ERROR" || (attempt > 0 && (await onLedger()))) return { hash };
-      throw new Error(`transaction rejected: ${sent.errorResult ? sent.errorResult.toXDR("base64") : JSON.stringify(sent)}`);
+      throw new TransactionRejectedError(sent);
     } catch (e) {
       if (!isTransientRpcError(e) || attempt >= delaysMs.length) throw e;
       await pause(delaysMs[attempt]!);
@@ -53,10 +92,44 @@ export async function sendSigned(
   }
 }
 
+/** A transaction that is missing after this time, two ledgers, was dropped on the way. */
+const RESEND_AFTER_MS = 10_000;
+
+export interface ConfirmTimes {
+  forMs?: number;
+  everyMs?: number;
+  resendMs?: number;
+}
+
+/**
+ * Waits until the ledger has a submitted envelope. A node can accept a transaction that then never
+ * reaches a ledger; so while it is missing the same envelope is sent again. It has one hash and one
+ * sequence number, so it can be applied once at most. The answer is `NOT_FOUND` when the time is over.
+ */
+export async function confirmSigned(
+  server: rpc.Server,
+  envelope: Transaction | FeeBumpTransaction,
+  { forMs = 60_000, everyMs = 500, resendMs = RESEND_AFTER_MS }: ConfirmTimes = {},
+): Promise<rpc.Api.GetTransactionResponse> {
+  const hash = hashOf(envelope);
+  const start = Date.now();
+  let sentAt = start;
+  for (;;) {
+    const found = await server.getTransaction(hash);
+    if (found.status !== rpc.Api.GetTransactionStatus.NOT_FOUND || Date.now() - start >= forMs) return found;
+    if (Date.now() - sentAt >= resendMs) {
+      sentAt = Date.now();
+      // The ledger has the last word, so an answer such as "already known" needs no handling.
+      await server.sendTransaction(envelope).catch(() => undefined);
+    }
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
+}
+
 /** Sends a signed classic transaction and waits until the ledger has it; the hash comes back only after success. */
-export async function sendAndConfirm(server: rpc.Server, envelope: Transaction | FeeBumpTransaction, delaysMs?: readonly number[]): Promise<string> {
+export async function sendAndConfirm(server: rpc.Server, envelope: Transaction | FeeBumpTransaction, delaysMs?: readonly number[], times?: ConfirmTimes): Promise<string> {
   const { hash } = await sendSigned(server, envelope, delaysMs);
-  const { status } = await server.pollTransaction(hash, { attempts: 120, sleepStrategy: () => 500 });
+  const { status } = await confirmSigned(server, envelope, times);
   if (status !== rpc.Api.GetTransactionStatus.SUCCESS) throw new Error(`transaction ${hash} ended with status ${status}`);
   return hash;
 }

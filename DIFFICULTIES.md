@@ -185,3 +185,11 @@ A visitor should see the locked file at once, and a new invoice needs three tran
 **The same proof for somebody else.** Without a purpose, whoever receives a proof could show it as their own. The hash of the words "who this is for" is a public input of the circuit now. The words travel behind the `#` of the link, which browsers do not send to the server.
 
 **A page that must not compile code.** The security policy of the app forbids WebAssembly, and the prover is WebAssembly. Allowing it everywhere would have weakened every page for one button. The prover runs in a worker whose file has a policy of its own; the pages keep theirs.
+
+## 20. Two clients at the same moment
+
+**One queue for everybody.** Every transaction left from one account, because its sequence number has to go up one by one. Alone, a client had the open file after 13 seconds. With a second client on the page it took 25. Payments of different invoices now leave from four sending accounts, and three clients at once each have their file after 8 to 12 seconds.
+
+**The transaction that never arrived.** With several payments on their way, some transactions of the fee account were accepted by the RPC server and then appeared in no ledger. The ledgers were nearly empty, so it was not a matter of price. I repeated it with fresh accounts: while an account pays the fee of a contract call that is still waiting, its own classic transaction gets lost. 8 of 60 were missing after 15 seconds, and 0 of 60 from an account that paid no fees for others. The fee account now sends nothing itself. It signs its operations and a sending account carries them.
+
+**Sending again without paying twice.** Whatever is still missing after ten seconds is sent again as the same signed envelope. The ledger accepts a sequence number once, so the second copy cannot pay a second time.

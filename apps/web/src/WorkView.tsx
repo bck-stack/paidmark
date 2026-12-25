@@ -108,6 +108,14 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
     };
   }, [prepare, read]);
 
+  /** On a phone the button is below the picture, so the page goes back up to the work it just opened. */
+  const headline = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (took === null) return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    headline.current?.scrollIntoView?.({ behavior: calm ? "auto" : "smooth", block: "start" });
+  }, [took]);
+
   const review = detail?.milestoneReview?.[0] ?? null;
   const open = !!review?.released && !!review.file_key;
   const amount = detail ? `${fromE7(detail.invoice.funded_amount)} ${detail.invoice.pay_symbol}` : null;
@@ -194,7 +202,7 @@ export function WorkView({ onWallet }: { onWallet: (rec: WalletRecord) => void }
         <span className="whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-ink-soft">Test money only</span>
       </HeaderBar>
       <main className={`mx-auto max-w-[1080px] ${PAGE_PAD} pt-6 pb-16 sm:pt-10`} data-testid="work-view">
-        <h1 className="text-[30px] leading-[1.1] font-bold tracking-tight text-balance text-ink sm:text-[44px]">{open ? "Paid, and open." : none ? "The studio is finishing your logo." : "Your logo is finished. It opens when you pay the studio."}</h1>
+        <h1 ref={headline} className="scroll-mt-20 text-[30px] leading-[1.1] font-bold tracking-tight text-balance text-ink sm:text-[44px]">{open ? "Paid, and open." : none ? "The studio is finishing your logo." : "Your logo is finished. It opens when you pay the studio."}</h1>
         <p className="mt-3 max-w-[640px] text-[16px] leading-relaxed text-ink-soft sm:text-[17px]">
           {open ? "One transaction paid the studio and carried the key to your file. Neither could happen without the other." : none ? "You are the client. The work appears here by itself, usually within a minute." : "You are the client. Your money already waits in the contract, and the studio has delivered. Look first, then decide."}
         </p>

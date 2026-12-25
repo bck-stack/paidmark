@@ -67,13 +67,17 @@ The factory derives `salt = sha256(u32_be(len(credential_id)) || credential_id |
 
 ```text
 FeeBumpTransaction (fee source: sponsor G...)
-  inner Transaction (source: relayer channel G..., sequence from relayer)
+  inner Transaction (source: a sending account G... or the relayer channel, only for the sequence number)
     InvokeHostFunction escrow.release_milestone(1001, 0)
       auth: SorobanAuthorizationEntry for passkey account C...
             signature = WebAuthnSigData over the entry's payload
 ```
 
-The passkey account is never a transaction source and never pays fees. The relayer holds a sequence number only; all fees are charged to the sponsor. The API serializes submissions through a mutex so the relayer sequence cannot race, and fetches a fresh sequence at submit time because auth signatures bind the nonce and expiration ledger, not the transaction sequence.
+The passkey account is never a transaction source and never pays fees. All fees are charged to the sponsor. The sequence number is fetched at submit time, because auth signatures bind the nonce and expiration ledger, not the transaction source.
+
+One account can only send one transaction after the other, so two clients who pay at the same moment would wait for each other. `apps/api/src/lanes.ts` spreads payments over four sending accounts. They have no rights in any contract, they only lend their sequence numbers. Steps of the same invoice keep their order. The relayer channel still sends alone what it has to authorize as creator, and what takes the next number of a contract: new invoices and counted incomes.
+
+A submitted transaction that no ledger has after ten seconds is sent again, byte for byte (`confirmSigned` in `packages/sdk/src/rpc-retry.ts`). It has one hash and one sequence number, so it can be applied once at most.
 
 ## CAP-84: invoice deposit addresses
 

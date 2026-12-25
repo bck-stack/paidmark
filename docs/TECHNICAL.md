@@ -84,7 +84,7 @@ A visitor without paid invoices uses the income of the demo studio, whose secret
 
 ### Trust model
 
-The API holds four Testnet keys with separate powers: the **fee sponsor** pays fee bumps and Testnet top-ups, the **escrow arbiter** signs `reconcile_direct_muxed_deposit` and `refund_unallocated_deposit` and has no say in a dispute, the optional **recovery guardian** signs `rotate_passkey` only (gated by a per-account recovery code), and the **relayer channel** is the inner transaction source and the creator of quick-demo invoices. No key can do another key's job; the addresses are under `roleSeparation` in `deployments/testnet.json`. A production deployment should also separate who runs them: a sponsor with budgets and abuse controls, an arbiter service with a service level, and a guardian chosen by the user (a multisig or hardware key). Studios issue invoices from their own passkey accounts, so the relayer is never a creator there.
+The API holds four Testnet keys with separate powers: the **fee sponsor** pays fee bumps and Testnet top-ups, the **escrow arbiter** signs `reconcile_direct_muxed_deposit` and `refund_unallocated_deposit` and has no say in a dispute, the optional **recovery guardian** signs `rotate_passkey` only (gated by a per-account recovery code), and the **relayer channel** is the creator of quick-demo invoices. Four sending accounts, derived from the channel key, carry the other transactions side by side and have no rights in any contract. No key can do another key's job; the addresses are under `roleSeparation` in `deployments/testnet.json`. A production deployment should also separate who runs them: a sponsor with budgets and abuse controls, an arbiter service with a service level, and a guardian chosen by the user (a multisig or hardware key). Studios issue invoices from their own passkey accounts, so the relayer is never a creator there.
 
 ### Webhooks
 
@@ -117,9 +117,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # Vitest: sdk 239, cli 17, api 354, web 173, income circuit 8 (791 tests; web runs in jsdom, no browser)
+pnpm test                          # Vitest: sdk 245, cli 17, api 359, web 173, income circuit 8 (802 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 28 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (201); 992 tests in total with Vitest
+cargo test --workspace             # Rust unit and integration tests (201); 1,003 tests in total with Vitest
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json

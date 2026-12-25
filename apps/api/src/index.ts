@@ -143,7 +143,7 @@ async function main(): Promise<void> {
   // Locked work that waits for a visitor. A copy on a developer's machine starts its own when somebody asks for the first one.
   const siteHost = process.env.PAIDMARK_PUBLIC_HOST?.trim() || process.env.RENDER_EXTERNAL_HOSTNAME?.trim();
   const ready = new ReadyDesk(invoices, storeKey, siteHost || "localhost", {
-    make: (key, quiet) => service.prepareReadyInvoice(key, quiet, (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
+    make: (key) => service.prepareReadyInvoice(key, (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
     untouched: async (id) => {
       const [{ invoice }, views] = await Promise.all([service.getInvoice(id), parcels.view(id, DEMO_LINK_SECRET)]);
       const v = views[0];
