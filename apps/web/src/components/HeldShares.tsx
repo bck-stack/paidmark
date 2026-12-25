@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { fromE7 } from "@paidmark/sdk/browser";
 import { api, type HeldShare, type InvoiceView } from "../api";
 import { useAmount, useMode } from "../mode";
 import { AddressLink, Button, ErrorNote, TxLink } from "./ui";

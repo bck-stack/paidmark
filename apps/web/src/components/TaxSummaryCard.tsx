@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { fromE7, taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@paidmark/sdk/browser";
+import { taxSplitSummary, taxSummaryCsv, type AssetTaxTotals, type RoleTotals } from "@paidmark/sdk/browser";
 import { api, type AppState, type BookEntry } from "../api";
 import { usd } from "../format";
 import { useAmount, useMode } from "../mode";

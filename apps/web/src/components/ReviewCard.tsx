@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { fromE7, splitAmount } from "@paidmark/sdk/browser";
+import { splitAmount } from "@paidmark/sdk/browser";
 import { api, type InvoiceView, type MilestoneReview, type Notifications } from "../api";
 import { pct } from "../format";
-import { useMode } from "../mode";
+import { useAmount, useMode } from "../mode";
 import { download, payLink } from "../receipts";
 import type { ReleaseSigner } from "../signer";
 import { DeliveredWork } from "./DeliveredWork";
@@ -103,6 +103,7 @@ export function ReviewCard({
   onReload: () => void;
 }) {
   const plain = useMode().mode === "plain";
+  const amount = useAmount();
   const [info, setInfo] = useState<Notifications | null>(null);
   const [looks, setLooks] = useState(0);
   const [asking, setAsking] = useState(false);
@@ -159,7 +160,7 @@ export function ReviewCard({
   const reviewOpen = delivered && !disputed && now < endsAt;
   const share = splitAmount(BigInt(inv.funded_amount), inv.milestones.map((m) => m.bps))[index] ?? 0n;
   const held = BigInt(inv.funded_amount) - BigInt(inv.released_amount) - BigInt(inv.refunded_amount);
-  const money = (stroops: bigint) => `${fromE7(stroops, 2)} ${inv.pay_symbol}`;
+  const money = (stroops: bigint) => `${amount(stroops, 2)} ${inv.pay_symbol}`;
   // An arbiter with a classic account signs in the Varial (Freighter) extension, so the page cannot know who is looking.
   const mayDecide = demoArbiter || (!!inv.arbiter && (isArbiter || inv.arbiter.startsWith("G")));
   const ownKey = signer === "wallet" || signer === "stellar";

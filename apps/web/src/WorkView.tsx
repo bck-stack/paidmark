@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { PARCEL_FREE_SAMPLES, fromE7, type PictureGrid } from "@paidmark/sdk/browser";
+import { PARCEL_FREE_SAMPLES, type PictureGrid } from "@paidmark/sdk/browser";
 import { ApiError, api, openClientInvoice, type InvoiceDetail, type LockedDeposit, type PrepareInfo, type ReadyInvoice, type ReadyKind } from "./api";
 import { DeliveredWork } from "./components/DeliveredWork";
 import { Brand, HeaderBar, ModeToggle, PAGE_PAD } from "./components/Header";
@@ -264,6 +264,14 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
   };
   const borrowed = !!loan && !!detail && (!!review?.file_hash || !!opening);
 
+  const lockedWork = (
+    <div className="rounded-lg border border-line bg-white p-3" data-testid="work-waiting">
+      <p className="mb-2 text-[13px]">
+        The finished work is here, locked. <strong>Tap any {PARCEL_FREE_SAMPLES} squares</strong> to see them as they are.
+      </p>
+      <LockedPicture grid={WORK_GRID} preview="/work-locked.jpg" label="the work" index={0} stateOf={(n) => (first === n ? "busy" : first === null ? "free" : "shut")} onTap={tapFirst} />
+    </div>
+  );
   return (
     <div className="min-h-screen">
       <HeaderBar width="max-w-[1080px]" brand={<Brand size={28} href={front ? undefined : withMode("/", mode)} />} aside={front ? <ModeToggle /> : undefined}>
@@ -291,16 +299,9 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
             <div className="min-w-0">
               {borrowed && detail ? (
-                <DeliveredWork id={loan.invoiceId} index={0} label={detail.invoice.milestones[0]?.label ?? "the work"} symbol={detail.invoice.pay_symbol} review={review!} firstSample={first} onMoney={onMoney} />
+                <DeliveredWork id={loan.invoiceId} index={0} label={detail.invoice.milestones[0]?.label ?? "the work"} symbol={detail.invoice.pay_symbol} review={review!} firstSample={first} waiting={lockedWork} onMoney={onMoney} />
               ) : (
-                !error && (
-                  <div className="rounded-lg border border-line bg-white p-3" data-testid="work-waiting">
-                    <p className="mb-2 text-[13px]">
-                      The finished work is here, locked. <strong>Tap any {PARCEL_FREE_SAMPLES} squares</strong> to see them as they are.
-                    </p>
-                    <LockedPicture grid={WORK_GRID} preview="/work-locked.jpg" label="the work" index={0} stateOf={(n) => (first === n ? "busy" : first === null ? "free" : "shut")} onTap={tapFirst} />
-                  </div>
-                )
+                !error && lockedWork
               )}
             </div>
             <aside className="min-w-0 rounded-2xl border border-line bg-white p-5" data-testid="work-action">

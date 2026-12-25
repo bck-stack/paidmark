@@ -131,7 +131,7 @@ async function main() {
         ...(funded.topUpTxHash ? [{ label: "USDC SAC top-up (bought on the SDEX)", txHash: funded.topUpTxHash }] : []),
       ],
     });
-    after.proofs = proofs;
+    after.proofs = proofs.sort((a, b) => a.step - b.step);
     writeDeployment(after);
     log(`recorded #${id} (payAsset USDC) and Proof #16 in deployments/testnet.json`);
   } finally {

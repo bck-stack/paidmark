@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { fromE7 } from "@paidmark/sdk/browser";
 import { api, type AuditReport } from "../api";
 import { useAmount, useMode } from "../mode";
 import { Badge, Button, Card, CardHeader, ErrorNote } from "./ui";

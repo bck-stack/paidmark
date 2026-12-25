@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { acceptedSymbols, fromE7 } from "@paidmark/sdk/browser";
+import { acceptedSymbols } from "@paidmark/sdk/browser";
 import { ApiError, api, type InvoiceView } from "../api";
 import { useAmount, useMode } from "../mode";
 import { ACCOUNT_RE } from "./ExternalWalletPay";

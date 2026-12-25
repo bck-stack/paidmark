@@ -194,7 +194,7 @@ describe("the client's review", () => {
     expect(screen.queryByTestId("split-offer")).toBeNull();
     fireEvent.click(screen.getByTestId("split-secret"));
     fireEvent.change(screen.getByTestId("split-range"), { target: { value: "3000" } });
-    expect(screen.getByTestId("split-parts").textContent).toBe("1.86 USDC back to you, 0.80 USDC to the studio");
+    expect(screen.getByTestId("split-parts").textContent).toBe("1.87 USDC back to you, 0.80 USDC to the studio");
     fireEvent.click(screen.getByTestId("split-offer"));
     expect((await screen.findByTestId("split-withdraw")).textContent).toBe("Take my offer back");
     expect(offered.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 3000 });
@@ -203,7 +203,7 @@ describe("the client's review", () => {
     const accepted = show(inv, open({ payer_offer: 3000, contractor_offer: 5000 }), makeWallet(), reviewOf({ released: true, disputed: false }), receipt);
     expect((await screen.findByTestId("split-note")).textContent).toContain("You offered 30%, the studio asks for 50%");
     fireEvent.click(screen.getByTestId("split-accept"));
-    expect((await screen.findByTestId("split-result-0")).textContent).toContain("1.33 USDC back to the client");
+    expect((await screen.findByTestId("split-result-0")).textContent).toContain("1.34 USDC back to the client");
     expect(accepted.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 5000 });
     expect(screen.getByTestId("checkout-tx").textContent).toContain("Settled, both sides are paid");
   });

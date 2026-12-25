@@ -167,7 +167,7 @@ More detail and the threat model: [`SECURITY.md`](SECURITY.md).
 - [`docs/TECHNICAL.md`](docs/TECHNICAL.md): checkout, escrow, API, CLI, contracts, proofs, cost of every step
 - [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`AUDIT_REPORT.md`](AUDIT_REPORT.md)
 - [`DIFFICULTIES.md`](DIFFICULTIES.md): engineering problems I hit on Testnet and how they were fixed
-- [Live stats](https://paidmark.onrender.com/?view=stats), [showcase invoice](https://paidmark.onrender.com/?invoice=1016), [offline refund page](https://paidmark.onrender.com/recovery)
+- [Live stats](https://paidmark.onrender.com/?view=stats), [showcase invoice](https://paidmark.onrender.com/?invoice=1084), [offline refund page](https://paidmark.onrender.com/recovery)
 
 License: MIT.
 

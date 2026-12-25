@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { api, payOptions, type AppState, type PayAsset } from "../api";
-import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
+import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
 import { usd } from "../format";
 import { download, payLink } from "../receipts";
 import { rememberIssued } from "../ownInvoices";

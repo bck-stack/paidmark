@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
-import { MY_PASSKEY, TAX_VAULT, TX, USDC_STUDIO_OPS, USDC_TAX_VAULT, fakeSig, makeState, makeWallet, quote } from "../test/fixtures";
+import { MY_PASSKEY, TX, USDC_STUDIO_OPS, USDC_TAX_VAULT, fakeSig, makeState, makeWallet, quote } from "../test/fixtures";
 import { InvoiceTab } from "./InvoiceTab";
 
 vi.mock("../wallet", () => ({ signChallenge: vi.fn(async () => fakeSig()) }));

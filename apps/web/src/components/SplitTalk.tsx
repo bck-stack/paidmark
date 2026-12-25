@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { fromE7 } from "@paidmark/sdk/browser";
 import type { MilestoneReview, SplitSide } from "../api";
 import { pct } from "../format";
+import { useAmount } from "../mode";
 import { ownSeal, useSealOpening } from "../sealedOffers";
 import { Button, ErrorNote } from "./ui";
 
@@ -57,7 +57,8 @@ export function SplitTalk({
   const [changing, setChanging] = useState<string | null>(null);
   const [bps, setBps] = useState(mine ?? theirs ?? 5000);
   const other = side === "client" ? "studio" : "client";
-  const money = (v: bigint) => `${fromE7(v, 2)} ${symbol}`;
+  const amount = useAmount();
+  const money = (v: bigint) => `${amount(v, 2)} ${symbol}`;
   const parts = splitParts(share, bps);
   const asked = theirs === null ? null : splitParts(share, theirs);
   const form = !mySeal || changing === mySeal;

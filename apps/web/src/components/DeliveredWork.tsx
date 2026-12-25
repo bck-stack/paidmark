@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { base64UrlDecode, fromE7, sha256HexOf, slipLedgerProblem, type ParcelSlip } from "@paidmark/sdk/browser";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { base64UrlDecode, sha256HexOf, slipLedgerProblem } from "@paidmark/sdk/browser";
 import { api, type MilestoneReview, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
+import { useAmount } from "../mode";
 import { sealedFile } from "../lockedFile";
 import { pct } from "../format";
 import { awarded, splitAward, startOpening, useOpening, type Opening } from "../opening";
@@ -26,6 +27,7 @@ export async function viewProblem(view: OpenView, review: Pick<MilestoneReview, 
 
 /** What the page says about the money while the client's device opens and checks the file. */
 function MoneyLine({ o, review, symbol }: { o: Opening; review: MilestoneReview; symbol: string }) {
+  const money = useAmount();
   const undecided = awarded(review);
   const pieces = o.of ? `All ${count(o.of)} pieces are` : "Every piece is";
   if (o.step === "open") {
@@ -49,7 +51,7 @@ function MoneyLine({ o, review, symbol }: { o: Opening; review: MilestoneReview;
     if (o.money === "returned") {
       return (
         <>
-          {which} Your device sent it to the contract, the contract opened it and gave {fromE7(o.returnedStroops ?? "0", 2)} {symbol} back to you. {o.txHash && <TxLink hash={o.txHash} />}
+          {which} Your device sent it to the contract, the contract opened it and gave {money(o.returnedStroops ?? "0", 2)} {symbol} back to you. {o.txHash && <TxLink hash={o.txHash} />}
         </>
       );
     }
@@ -149,6 +151,7 @@ export function DeliveredWork({
   justPaid = false,
   arbiter = false,
   firstSample = null,
+  waiting = null,
   onMoney,
 }: {
   id: number;
@@ -162,6 +165,8 @@ export function DeliveredWork({
   arbiter?: boolean;
   /** The sample the visitor pointed at before the delivery was here. */
   firstSample?: number | null;
+  /** What stands here until the delivery has been read. */
+  waiting?: ReactNode;
   /** This device has confirmed the file or proved it broken, and the ledger moved the money. */
   onMoney?: (o: Opening) => void;
 }) {
@@ -202,6 +207,7 @@ export function DeliveredWork({
         if (v && !v.locked && !wrong && !v.gone) void sealedFile(id, v.slip).then(() => live && setHere(true), () => undefined);
       } catch {
         // The card says what is on the ledger with or without the file.
+        if (live && tries > 0) timer = setTimeout(() => void read(tries - 1), 4_000);
       }
     };
     if (fileHash && !(view && !view.locked)) void read(15);
@@ -213,7 +219,8 @@ export function DeliveredWork({
   }, [id, index, fileHash, keyHash, piecesRoot, open]);
 
   if (!view) {
-    if (!looked || open) return null;
+    if (!looked) return waiting;
+    if (open) return null;
     return (
       <p className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid={`parcel-none-${index}`}>
         {keyHash

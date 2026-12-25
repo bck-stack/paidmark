@@ -65,3 +65,27 @@ it("a broken file: the money is called back only when the ledger has returned it
   expect(screen.getByTestId("work-money").textContent).toContain("came back to your account");
   window.history.replaceState(null, "", "/");
 });
+
+it("the locked picture stays in its place until the delivery has been read, also after a lost answer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const invoice = makeDetail(makeInvoice());
+  let reads = 0;
+  mockFetch({
+    "POST /api/ready": () => ({ ready: { invoiceId: 1008, account: "C", ticket: "t" } }),
+    "GET /api/invoices/1008": () => ({ ...invoice, milestoneReview: invoice.milestoneReview?.map((r) => ({ ...r, released: false, file_hash: "ab".repeat(32) })) }),
+    "GET /api/invoices/1008/parcels": () => (++reads === 1 ? { __status: 502, error: "busy" } : { parcels: [] }),
+    "POST /api/invoices/1008/release/prepare": () => ({ requestId: "r", challengeHex32: "00".repeat(32), signer: "C", action: "a", expiresAtLedger: 1 }),
+  });
+  render(
+    <ModeProvider>
+      <WorkView onWallet={() => undefined} />
+    </ModeProvider>,
+  );
+  await screen.findByText("Invoice #1008");
+  await vi.waitFor(() => expect(reads).toBe(1));
+  expect(screen.getByTestId("work-waiting")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(4_100);
+  await screen.findByTestId("parcel-none-0");
+  expect(reads).toBeGreaterThan(1);
+  expect(screen.queryByTestId("work-waiting")).toBeNull();
+});

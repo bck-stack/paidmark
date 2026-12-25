@@ -575,7 +575,7 @@ export function ClientCheckout({
                     testIdPrefix="pay-token"
                     options={choices.map((symbol) => {
                       const due = dueIn(paidIn(detail.invoice, symbol)!);
-                      return { value: symbol, label: due ? `${fromE7(due, 2)} ${symbol}` : symbol };
+                      return { value: symbol, label: due ? `${money(due, 2)} ${symbol}` : symbol };
                     })}
                   />
                   <span className="text-[12px] text-ink-faint">Same invoice, whichever you have. The studio takes {choices.slice(0, -1).join(", ")} or {choices.at(-1)}.</span>
@@ -816,8 +816,8 @@ export function ClientCheckout({
                   {receiptOf(i) && paidOut(i) < (milestoneShares[i] ?? 0n) ? (
                     <span className="num shrink-0 text-right text-[12px]" data-testid={`split-result-${i}`}>
                       <Badge tone="cobalt">Split</Badge>
-                      <span className="mt-1 block text-ink-soft">{fromE7(paidOut(i), 2)} {inv.pay_symbol} to the studio</span>
-                      <span className="block text-ink-soft">{fromE7(milestoneShares[i]! - paidOut(i), 2)} {inv.pay_symbol} back to the client</span>
+                      <span className="mt-1 block text-ink-soft">{money(paidOut(i), 2)} {inv.pay_symbol} to the studio</span>
+                      <span className="block text-ink-soft">{money(milestoneShares[i]! - paidOut(i), 2)} {inv.pay_symbol} back to the client</span>
                     </span>
                   ) : inv.released[i] ? <Badge tone="forest">Released</Badge> : awarded(detail.milestoneReview?.[i]) ? <Badge tone="cobalt">{splitOf(i) === null ? "Approved, file opening" : `Settled, ${pct(splitOf(i)!)} to the studio`}</Badge> : detail.milestoneReview?.[i]?.disputed ? <Badge tone="brick">Disputed</Badge> : <Badge tone="muted">{refunded ? "Refunded" : "Pending"}</Badge>}
                 </li>
