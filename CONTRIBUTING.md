@@ -42,7 +42,7 @@ The API and the scripts send from the same accounts. Do not run a proof script w
 | `contracts/paidmark-income`, `circuits` | income proofs: the contract, and the circuit with its keys |
 | `packages/sdk` | shared by API, CLI and browser; `./browser` works without the Stellar SDK. `parcel.ts` is the format of a locked file, `sealed-offer.ts` the seal of an offer, `dates.ts` the discount and late fee, `income.ts` the numbers of an income proof |
 | `packages/cli` | `paidmark status, quote, address, invoice, audit, proofs, verify-deployment, rescue` |
-| `apps/api/src` | `app.ts` routes, `service.ts` chain logic, `parcels.ts` locked files, `delivery.ts` webhooks, `demo-studio.ts` and `ready-desk.ts` the demo |
+| `apps/api/src` | `app.ts` routes, `service/` chain logic by subject (`service.ts` lists the parts), `parcels.ts` locked files, `delivery.ts` webhooks, `demo-studio.ts` and `ready-desk.ts` the demo |
 | `apps/web/src` | `App.tsx` first page and tabs, `WorkView.tsx` the locked work, `ClientCheckout.tsx` the payment page, `einvoice.ts` reads e-invoices, `IncomeView.tsx` and `ProofView.tsx` the two sides of an income proof |
 | `scripts` | deployment, proofs, smoke test, heartbeat, hygiene |
 | `deployments/testnet.json` | contract ids and proofs; read by the API, the CLI and the tests |
