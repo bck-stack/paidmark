@@ -216,7 +216,9 @@ export function DeliveredWork({
     if (!looked || open) return null;
     return (
       <p className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid={`parcel-none-${index}`}>
-        The studio put the fingerprint of its work on the ledger, but no file is here. Approve only if you already have the work.
+        {keyHash
+          ? "The studio signed for a locked file on the ledger, but the file has not arrived here. You can approve it once it has."
+          : "The studio put the fingerprint of its work on the ledger, but no file is here. Approve only if you already have the work."}
       </p>
     );
   }

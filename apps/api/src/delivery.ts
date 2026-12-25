@@ -367,7 +367,17 @@ export interface DeliveryEngineOptions {
 }
 
 /** Steps a client wants to hear about: work to review, and where the money went. */
-const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set(["milestone.delivered", "milestone.dispute_resolved", "milestone.split_offered", "milestone.split", "milestone.released", "invoice.refunded"]);
+export const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set([
+  "milestone.delivered",
+  "milestone.dispute_resolved",
+  "milestone.split_offered",
+  "milestone.split",
+  "milestone.awarded",
+  "milestone.bad_file",
+  "milestone.never_opened",
+  "milestone.released",
+  "invoice.refunded",
+]);
 /** Chats per invoice: the client, the studio, and a few people around them. */
 const MAX_CHATS = 5;
 

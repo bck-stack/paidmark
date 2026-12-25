@@ -143,9 +143,7 @@ export function SignedWebhooksCard({ refreshKey }: { refreshKey?: string }) {
               </div>
               {check && <p className={`text-[12px] ${check.valid ? "text-forest" : "text-brick"}`}>{check.valid ? w.validNote : w.invalidNote}</p>}
             </>
-          ) : (
-            <p className="text-ink-faint">{w.empty}</p>
-          )}
+          ) : null}
           <ErrorNote error={error} />
         </div>
       </div>

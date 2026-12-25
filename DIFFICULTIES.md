@@ -215,3 +215,9 @@ The recovery file of chapter 6 could put a new key on the account in one transac
 ## 23. Measure the clock before trusting it
 
 I had given both second price sources the same window of 24 hours. The euro price on Testnet comes from Chainlink, and its last updates were 24.0 hours apart, so for some minutes a day the guard thought it had only one source and refused invoices above 1,000 USD. RedStone writes when a price moves; in the sample its longest gap was 6 hours for a dollar coin and 4 hours for XLM. The windows are 25 and 12 hours now, and the stats page shows the age of every price, so that a wrong guess of this kind is visible.
+
+## 24. The error came from another contract
+
+Three people pressing "pay" in the same second is a normal moment for a public demo, so I tried it. One payment went through and two failed with `InvalidMilestoneBps`, on an invoice whose milestones were fine. The number was #10, and #10 means that in my escrow. In the contract of the coin it means "balance is not sufficient". A failed call only says `Error(Contract, #10)`; which contract said it stands in the diagnostic events, and I had not looked there.
+
+With the right name the cause was plain: all three payments read the balance of the account that lends the test money before any of them had spent it. Payments from that account now queue, and each one counts what is already promised. The SDK reports the contract next to the number, because every contract that calls a token will meet the same confusion.

@@ -337,6 +337,9 @@ describe("what the client sees", () => {
   it("says so when no file is here, or when this is not the client's link", async () => {
     const parcels = answer();
     show();
+    expect((await screen.findByTestId("parcel-none-0")).textContent).toContain("a locked file on the ledger, but the file has not arrived here");
+    cleanup();
+    show({ key_hash: null, pieces_root: null });
     expect((await screen.findByTestId("parcel-none-0")).textContent).toContain("Approve only if you already have the work");
     cleanup();
     parcels.mockResolvedValue({ parcels: [{ milestone: 0, locked: true }] });
