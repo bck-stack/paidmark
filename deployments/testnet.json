@@ -1681,9 +1681,9 @@
       },
       {
         "title": "approval in the recording at the top of the README",
-        "txHash": "cb3224d2c5b6277b827aff748e8af66691d35e62b68686acbda288b90c2f4016",
-        "ledger": 6429643,
-        "createdAt": "2026-12-25T04:11:14Z"
+        "txHash": "6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7",
+        "ledger": 6438572,
+        "createdAt": "2026-12-25T16:35:19Z"
       },
       {
         "title": "payment 0.50 USDC too high, the rest returned",
