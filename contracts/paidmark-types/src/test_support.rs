@@ -28,6 +28,8 @@ pub struct AssertionOptions {
     pub auth_data_len: usize,
     /// Relying party id whose SHA-256 starts the authenticator data.
     pub rp_id: &'static str,
+    /// The authenticator's signature counter.
+    pub sign_count: u32,
 }
 
 /// RP ID used by default test assertions.
@@ -43,6 +45,7 @@ impl Default for AssertionOptions {
             origin: "https://paidmark.example",
             auth_data_len: 37,
             rp_id: TEST_RP_ID,
+            sign_count: 0,
         }
     }
 }
@@ -97,7 +100,10 @@ impl SoftPasskey {
         challenge: &[u8; 32],
         opts: &AssertionOptions,
     ) -> WebAuthnSigData {
-        let auth_data = authenticator_data_for(opts.rp_id, opts.flags, opts.auth_data_len);
+        let mut auth_data = authenticator_data_for(opts.rp_id, opts.flags, opts.auth_data_len);
+        if let Some(counter) = auth_data.get_mut(33..37) {
+            counter.copy_from_slice(&opts.sign_count.to_be_bytes());
+        }
         let cdj = client_data_json(opts.assertion_type, challenge, opts.origin);
         let sig = self.sign_raw(&auth_data, cdj.as_bytes(), opts.high_s);
         WebAuthnSigData {

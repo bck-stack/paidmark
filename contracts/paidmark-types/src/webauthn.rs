@@ -21,6 +21,8 @@ pub const RP_ID_HASH_LEN: u32 = 32;
 pub const AUTH_DATA_MIN_LEN: u32 = 37;
 /// User Present flag bit in the authenticator data flags byte.
 pub const FLAG_USER_PRESENT: u8 = 0x01;
+/// User Verified flag bit: a fingerprint, a face or a PIN.
+pub const FLAG_USER_VERIFIED: u8 = 0x04;
 
 const TYPE_NEEDLE: &[u8] = b"\"type\":\"webauthn.get\"";
 const CHALLENGE_PREFIX: &[u8] = b"\"challenge\":\"";
@@ -117,6 +119,26 @@ pub fn precheck_webauthn_assertion(
         return Err(PaidmarkError::ChallengeMismatch);
     }
     Ok(())
+}
+
+/// Whether the authenticator checked a fingerprint, a face or a PIN.
+pub fn user_verified(sig_data: &WebAuthnSigData) -> bool {
+    sig_data
+        .authenticator_data
+        .get(32)
+        .is_some_and(|flags| flags & FLAG_USER_VERIFIED != 0)
+}
+
+/// The authenticator's own signature counter; 0 when it keeps none.
+pub fn signature_count(sig_data: &WebAuthnSigData) -> u32 {
+    let mut count = [0u8; 4];
+    if sig_data.authenticator_data.len() >= AUTH_DATA_MIN_LEN {
+        sig_data
+            .authenticator_data
+            .slice(33..AUTH_DATA_MIN_LEN)
+            .copy_into_slice(&mut count);
+    }
+    u32::from_be_bytes(count)
 }
 
 /// Full WebAuthn assertion verification against `pk` for `expected_challenge`,

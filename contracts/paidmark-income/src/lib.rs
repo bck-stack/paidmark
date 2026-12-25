@@ -1,5 +1,5 @@
-//! `paidmark-income`: "I was paid at least X through Paidmark since D", without
-//! the client, the invoice or the account.
+//! `paidmark-income`: "at least N different accounts paid me at least X through
+//! Paidmark since D", without the clients, the invoices or the account.
 //!
 //! 1. An earner makes a secret in the browser. Its Poseidon hash is `owner`.
 //! 2. `add` reads the receipts of paid invoices from the escrow. The account
@@ -8,12 +8,16 @@
 //!    the chain is a leaf of one Merkle tree for all earners.
 //! 3. `prove` checks a Groth16 proof over BN254 made in the browser
 //!    (`circuits/income.circom`): somebody who knows the secret of a leaf in
-//!    this tree was paid at least that much since that date. Which leaf it is
-//!    stays hidden. The result is kept under a number anybody can look up.
+//!    this tree was paid at least that much since that date, by at least that
+//!    many payers. Which leaf it is stays hidden. The result is kept under a
+//!    number anybody can look up; the same statement again gives the same number.
 //!
 //! `add` is public: everybody can see that an account counts its invoices. The
 //! proof is what cannot be traced back to it, and it hides the earner among
 //! everybody who has counted an invoice here.
+//!
+//! The number of payers is a number of accounts. It makes it harder to pay
+//! oneself in circles; it does not prove that they belong to different people.
 //!
 //! The contract holds no money and has no administrator and no upgrade path.
 #![no_std]
@@ -22,7 +26,9 @@ use soroban_poseidon::PoseidonSponge;
 use soroban_sdk::{
     contract, contractclient, contracterror, contractevent, contractimpl, contracttype,
     crypto::bn254::{Bn254Fr, Bn254G1Affine, Bn254G2Affine},
-    vec, Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec, U256,
+    vec,
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, Map, String, Symbol, TryFromVal, Val, Vec, U256,
 };
 
 mod empty;
@@ -36,6 +42,8 @@ mod test;
 pub const DEPTH: u32 = 16;
 /// One transaction counts at most this many invoices.
 pub const MAX_INVOICES: u32 = 10;
+/// The circuit adds up at most this many payments.
+pub const MAX_PAYERS: u32 = 32;
 /// A proof is accepted against any root of about the last day. Old roots are
 /// not wrong: income only grows. The limit keeps the list short.
 const ROOT_LIFE: u32 = 17_280;
@@ -58,10 +66,13 @@ pub enum IncomeError {
     /// The proof refers to a tree this contract never had, or had long ago.
     UnknownRoot = 65,
     InvalidProof = 66,
-    /// The amount is zero or the date lies in the future.
+    /// The amount or the number of payers is out of range, the date lies in
+    /// the future, or the nullifier is not a field element.
     InvalidStatement = 67,
     TooManyInvoices = 68,
     NotFound = 69,
+    /// Another account already counts for this secret.
+    OwnerTaken = 70,
 }
 
 /// The fields of the escrow's receipt, see `paidmark-escrow`.
@@ -99,6 +110,8 @@ pub trait Escrow {
 pub struct Payment {
     pub usd_e7: u64,
     pub paid_at: u64,
+    /// `payer_tag` of the account that paid.
+    pub payer: U256,
     pub before: U256,
 }
 
@@ -130,14 +143,15 @@ pub struct Proof {
     pub c: BytesN<64>,
 }
 
-/// A checked statement: somebody was paid at least `min_usd_e7` between
-/// `since` and `proved_at`. `purpose` is the SHA-256 of the text that says who
+/// A checked statement: somebody was paid at least `min_usd_e7` by at least
+/// `min_payers` accounts between `since` and `proved_at`. `purpose` is the SHA-256 of the text that says who
 /// the proof is for; the text itself is not on the ledger.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Statement {
     pub min_usd_e7: u64,
     pub since: u64,
+    pub min_payers: u32,
     pub purpose: BytesN<32>,
     pub proved_at: u64,
 }
@@ -148,12 +162,15 @@ enum DataKey {
     Earners,
     Statements,
     Account(Address),
+    /// The one account that counts for a secret.
+    Owner(U256),
     Counted(u64, Address),
     Earner(U256),
     Payment(U256, u32),
     Node(u32, u32),
     Root(U256),
     Statement(u64),
+    Nullifier(U256),
 }
 
 #[contractevent]
@@ -172,6 +189,7 @@ pub struct IncomeProved {
     pub id: u64,
     pub min_usd_e7: u64,
     pub since: u64,
+    pub min_payers: u32,
     pub purpose: BytesN<32>,
 }
 
@@ -237,10 +255,18 @@ fn set_leaf(env: &Env, hash: &mut PoseidonSponge<3, Bn254Fr>, index: u32, leaf: 
     value
 }
 
-/// What `account` got out of one receipt, in dollars.
-fn share_usd_e7(receipt: &MilestoneReceipt, account: &Address) -> u64 {
+/// An account as a field element: SHA-256 of its XDR without the first byte.
+fn payer_tag(env: &Env, payer: &Address) -> U256 {
+    let mut hash = env.crypto().sha256(&payer.to_xdr(env)).to_array();
+    hash[0] = 0;
+    U256::from_be_bytes(env, &Bytes::from_array(env, &hash))
+}
+
+/// What `account` got out of one receipt, in dollars. `None` for a payment that
+/// was made while no price was known; `value_receipts` of the escrow adds it.
+fn share_usd_e7(receipt: &MilestoneReceipt, account: &Address) -> Option<u64> {
     if receipt.payout_amount <= 0 {
-        return 0;
+        return Some(0);
     }
     let mut amount = 0i128;
     for p in receipt.payouts.iter() {
@@ -248,8 +274,11 @@ fn share_usd_e7(receipt: &MilestoneReceipt, account: &Address) -> u64 {
             amount += p.amount;
         }
     }
+    if amount > 0 && receipt.payout_usd_e7 == 0 {
+        return None;
+    }
     let usd = receipt.payout_usd_e7 * amount / receipt.payout_amount;
-    u64::try_from(usd).unwrap_or(0)
+    Some(u64::try_from(usd).unwrap_or(0))
 }
 
 #[contract]
@@ -263,8 +292,10 @@ impl Income {
 
     /// Counts the payments `account` received for these invoices. An invoice
     /// can be counted again after another of its milestones is paid; a payment
-    /// counts once. The first call ties the account to its secret for good, so
-    /// that one income cannot be lent to several people.
+    /// counts once. The first call ties the account and its secret to each
+    /// other for good: one income cannot be lent to several people, and nobody
+    /// can put payments under somebody else's secret. Counting stops at a
+    /// payment that has no value in dollars yet.
     pub fn add(
         env: Env,
         account: Address,
@@ -284,6 +315,13 @@ impl Income {
             None => store.set(&tied, &owner),
         }
         keep(&env, &tied);
+        let holder = DataKey::Owner(owner.clone());
+        match store.get::<_, Address>(&holder) {
+            Some(first) if first != account => return Err(IncomeError::OwnerTaken),
+            Some(_) => {}
+            None => store.set(&holder, &account),
+        }
+        keep(&env, &holder);
 
         let earner_key = DataKey::Earner(owner.clone());
         let mut earner: Earner = match store.get(&earner_key) {
@@ -305,7 +343,7 @@ impl Income {
         };
 
         let counted_before = earner.payments;
-        let mut link = PoseidonSponge::<4, Bn254Fr>::new(&env);
+        let mut link = PoseidonSponge::<5, Bn254Fr>::new(&env);
         let escrow = EscrowClient::new(&env, &Self::escrow(env.clone()));
         for id in invoices.iter() {
             let receipts = escrow.get_receipts(&id);
@@ -319,17 +357,24 @@ impl Income {
                 .get(Symbol::new(&env, "payer"))
                 .and_then(|v| Option::<Address>::try_from_val(&env, &v).ok())
                 .flatten();
-            if payer == Some(account.clone()) {
+            let Some(payer) = payer else { continue };
+            if payer == account {
                 return Err(IncomeError::OwnPayment);
             }
+            let payer = payer_tag(&env, &payer);
+            let mut counted = done;
             for receipt in receipts.iter().skip(done as usize) {
-                let usd_e7 = share_usd_e7(&receipt, &account);
+                let Some(usd_e7) = share_usd_e7(&receipt, &account) else {
+                    break;
+                };
+                counted += 1;
                 if usd_e7 == 0 {
                     continue;
                 }
                 let payment = Payment {
                     usd_e7,
                     paid_at: receipt.released_at,
+                    payer: payer.clone(),
                     before: earner.head.clone(),
                 };
                 earner.head = link.compute_hash(&vec![
@@ -337,13 +382,14 @@ impl Income {
                     earner.head.clone(),
                     U256::from_u128(&env, usd_e7 as u128),
                     U256::from_u128(&env, payment.paid_at as u128),
+                    payer.clone(),
                 ]);
                 let key = DataKey::Payment(owner.clone(), earner.payments);
                 store.set(&key, &payment);
                 keep(&env, &key);
                 earner.payments += 1;
             }
-            store.set(&counted_key, &receipts.len());
+            store.set(&counted_key, &counted);
             keep(&env, &counted_key);
         }
         if earner.payments == counted_before {
@@ -374,16 +420,32 @@ impl Income {
     }
 
     /// Checks a proof and keeps its statement. Anybody can send it, so the
-    /// earner's account does not appear in the transaction.
+    /// earner's account does not appear in the transaction. Returns the number
+    /// of the record; a statement that is there already keeps its number.
     pub fn prove(
         env: Env,
         min_usd_e7: u64,
         since: u64,
+        min_payers: u32,
         purpose: BytesN<32>,
+        nullifier: U256,
         root: U256,
         proof: Proof,
     ) -> Result<u64, IncomeError> {
-        Self::check(env.clone(), min_usd_e7, since, purpose.clone(), root, proof)?;
+        Self::check(
+            env.clone(),
+            min_usd_e7,
+            since,
+            min_payers,
+            purpose.clone(),
+            nullifier.clone(),
+            root,
+            proof,
+        )?;
+        let once = DataKey::Nullifier(nullifier);
+        if let Some(id) = env.storage().persistent().get(&once) {
+            return Ok(id);
+        }
         let id: u64 = env
             .storage()
             .instance()
@@ -391,12 +453,15 @@ impl Income {
             .unwrap_or(0)
             + 1;
         env.storage().instance().set(&DataKey::Statements, &id);
+        env.storage().persistent().set(&once, &id);
+        keep(&env, &once);
         let key = DataKey::Statement(id);
         env.storage().persistent().set(
             &key,
             &Statement {
                 min_usd_e7,
                 since,
+                min_payers,
                 purpose: purpose.clone(),
                 proved_at: env.ledger().timestamp(),
             },
@@ -406,6 +471,7 @@ impl Income {
             id,
             min_usd_e7,
             since,
+            min_payers,
             purpose,
         }
         .publish(&env);
@@ -417,11 +483,18 @@ impl Income {
         env: Env,
         min_usd_e7: u64,
         since: u64,
+        min_payers: u32,
         purpose: BytesN<32>,
+        nullifier: U256,
         root: U256,
         proof: Proof,
     ) -> Result<(), IncomeError> {
-        if min_usd_e7 == 0 || since > env.ledger().timestamp() {
+        if min_usd_e7 == 0
+            || min_payers == 0
+            || min_payers > MAX_PAYERS
+            || since > env.ledger().timestamp()
+            || Bn254Fr::from_u256(nullifier.clone()).to_u256() != nullifier
+        {
             return Err(IncomeError::InvalidStatement);
         }
         let latest = env.storage().persistent().get(&DataKey::Node(DEPTH, 0));
@@ -434,7 +507,9 @@ impl Income {
             Bn254Fr::from_u256(root),
             Bn254Fr::from_u256(U256::from_u128(&env, min_usd_e7 as u128)),
             Bn254Fr::from_u256(U256::from_u128(&env, since as u128)),
+            Bn254Fr::from_u256(U256::from_u32(&env, min_payers)),
             Bn254Fr::from_bytes(purpose),
+            Bn254Fr::from_u256(nullifier),
         ];
         let g1 = |b: &[u8; 64]| Bn254G1Affine::from_bytes(BytesN::from_array(&env, b));
         let g2 = |b: &[u8; 128]| Bn254G2Affine::from_bytes(BytesN::from_array(&env, b));

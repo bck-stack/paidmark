@@ -2,13 +2,20 @@
 //
 //   node build.mjs            compiles the circuit and checks that the committed
 //                             keys belong to it (needs `circom` 2.2.2 on the PATH)
-//   node build.mjs --setup    makes new keys; the contract has to be deployed again
+//
+// New keys, after which the contract has to be deployed again:
+//
+//   node build.mjs begin <name>                       build/1.zkey
+//   node build.mjs contribute <in> <out> <name>       on any other machine
+//   node build.mjs finish <last> <name> [<name>...]   the files of this repository
 //
 // Groth16 needs a setup in two parts. The first is the public "perpetual powers
 // of tau" ceremony, whose result is downloaded and compared with its published
-// checksum. The second belongs to this circuit: one contribution from this
-// machine, whose randomness is thrown away, and on top of it the hash of a
-// Testnet ledger that closed after the contribution was fixed.
+// checksum. The second belongs to this circuit: every contributor adds
+// randomness and forgets it, and the keys are safe if one of them did. On top
+// comes the hash of a Testnet ledger that closed after the last contribution
+// was fixed. `setup.json` names the contributors. Both are mine: a computer and
+// a fresh machine of GitHub Actions (`.github/workflows/zk-contribution.yml`).
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -88,20 +95,39 @@ export function rustKey(vk) {
   );
 }
 
-async function setup() {
-  const first = join(out, "0.zkey");
-  const second = join(out, "1.zkey");
-  mkdirSync(web, { recursive: true });
-  await snarkjs.zKey.newZKey(files.r1cs, files.ptau, first, quiet);
-  await snarkjs.zKey.contribute(first, second, "paidmark", randomBytes(64).toString("hex"), quiet);
-  const contributed = digest("sha256", second);
+const zkeyAt = (n) => join(out, `${n}.zkey`);
+
+/** Starts the setup of this circuit and adds the first contribution. */
+async function begin(name) {
+  await snarkjs.zKey.newZKey(files.r1cs, files.ptau, zkeyAt(0), quiet);
+  await contribute(zkeyAt(0), zkeyAt(1), name);
+}
+
+/** The randomness never leaves the memory of this process. */
+async function contribute(from, to, name) {
+  await snarkjs.zKey.contribute(from, to, name, randomBytes(64).toString("hex"), quiet);
+  console.log(`${name}: ${digest("sha256", to)}`);
+}
+
+/** Adds the beacon to the last contribution and writes every file that depends on the keys. */
+async function finish(last, contributors) {
+  if (!(await snarkjs.zKey.verifyFromR1cs(files.r1cs, files.ptau, last, quiet))) throw new Error("the last contribution does not belong to this circuit");
   const beacon = await laterLedger();
-  await snarkjs.zKey.beacon(second, files.zkey, `ledger ${beacon.sequence}`, beacon.hash, BEACON_ROUNDS, quiet);
+  mkdirSync(web, { recursive: true });
+  await snarkjs.zKey.beacon(last, files.zkey, `ledger ${beacon.sequence}`, beacon.hash, BEACON_ROUNDS, quiet);
   writeFileSync(files.wasm, readFileSync(join(out, "income_js", "income.wasm")));
   const vk = await snarkjs.zKey.exportVerificationKey(files.zkey, quiet);
   writeFileSync(files.vk, `${JSON.stringify(vk, null, 1)}\n`);
-  writeFileSync(files.record, `${JSON.stringify({ powersOfTau: PTAU, contributors: 1, contributionSha256: contributed, beacon: { network: "testnet", ...beacon, rounds: BEACON_ROUNDS }, circuitSha256: digest("sha256", join(here, "income.circom")), zkeySha256: digest("sha256", files.zkey), wasmSha256: digest("sha256", files.wasm) }, null, 2)}\n`);
-  mkdirSync(dirname(files.rust), { recursive: true });
+  const record = {
+    powersOfTau: PTAU,
+    contributors,
+    lastContributionSha256: digest("sha256", last),
+    beacon: { network: "testnet", ...beacon, rounds: BEACON_ROUNDS },
+    circuitSha256: digest("sha256", join(here, "income.circom")),
+    zkeySha256: digest("sha256", files.zkey),
+    wasmSha256: digest("sha256", files.wasm),
+  };
+  writeFileSync(files.record, `${JSON.stringify(record, null, 2)}\n`);
   writeFileSync(files.rust, rustKey(vk));
 }
 
@@ -120,8 +146,16 @@ async function check() {
   console.log("The circuit, its proving key and the key in the contract belong together.");
 }
 
+const [step, ...rest] = process.argv.slice(2);
+if (step === "contribute") {
+  await contribute(rest[0], rest[1], rest[2]);
+  process.exit(0);
+}
 compile();
 await powersOfTau();
-if (process.argv.includes("--setup")) await setup();
-await check();
+if (step === "begin") await begin(rest[0]);
+else {
+  if (step === "finish") await finish(rest[0], rest.slice(1));
+  await check();
+}
 process.exit(0);

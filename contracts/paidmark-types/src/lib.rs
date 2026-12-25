@@ -1,7 +1,7 @@
 //! Shared Paidmark types used by every Paidmark contract.
 //!
 //! This crate holds:
-//! - the shared `PaidmarkError` contract error enum (codes 1 to 34),
+//! - the shared `PaidmarkError` contract error enum,
 //! - the W3C WebAuthn (ES256 / P-256) assertion verifier built on the native
 //!   `secp256r1_verify` host function, with optional RP ID hash pinning,
 //! - the SEP-40 oracle trait used to read Reflector prices (crypto and fiat
@@ -17,6 +17,7 @@ extern crate std;
 pub mod error;
 pub mod fx;
 pub mod oracle;
+pub mod p256;
 pub mod ttl;
 pub mod types;
 pub mod validate;
@@ -37,6 +38,6 @@ pub use oracle::{
 pub use types::*;
 pub use validate::{validate_milestones, validate_splits};
 pub use webauthn::{
-    base64url_encode_32, precheck_webauthn_assertion, verify_webauthn_assertion,
-    CLIENT_DATA_JSON_MAX_LEN, RP_ID_HASH_LEN,
+    base64url_encode_32, precheck_webauthn_assertion, signature_count, user_verified,
+    verify_webauthn_assertion, CLIENT_DATA_JSON_MAX_LEN, RP_ID_HASH_LEN,
 };

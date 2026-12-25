@@ -1,7 +1,7 @@
 extern crate std;
 
 use paidmark_types::test_support::{rp_id_hash, AssertionOptions, SoftPasskey, TEST_RP_ID};
-use paidmark_types::{PaidmarkError, WebAuthnSigData};
+use paidmark_types::{AccountRules, PaidmarkError, WebAuthnSigData};
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractimpl,
@@ -57,6 +57,17 @@ fn deploy(env: &Env, pk: &SoftPasskey, guardian: Option<Address>) -> PasskeyAcco
     deploy_with_rp(env, pk, guardian, None)
 }
 
+const DELAY: u64 = 86_400;
+
+fn rules(guardian: Option<Address>, rp_id_hash: Option<BytesN<32>>) -> AccountRules {
+    AccountRules {
+        guardian,
+        recovery_delay_secs: DELAY as u32,
+        rp_id_hash,
+        require_verification: false,
+    }
+}
+
 fn deploy_with_rp(
     env: &Env,
     pk: &SoftPasskey,
@@ -68,8 +79,7 @@ fn deploy_with_rp(
         (
             pk.credential_id(env),
             pk.public_key(env),
-            guardian,
-            rp_id_hash,
+            rules(guardian, rp_id_hash),
         ),
     );
     PasskeyAccountClient::new(env, &id)
@@ -99,8 +109,7 @@ fn constructor_rejects_compressed_key() {
             (
                 pk.credential_id(&env),
                 BytesN::from_array(&env, &raw),
-                None::<Address>,
-                None::<BytesN<32>>,
+                rules(None, None),
             ),
         );
     }));
@@ -114,12 +123,7 @@ fn constructor_rejects_empty_credential_id() {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(
             PasskeyAccount,
-            (
-                Bytes::new(&env),
-                pk.public_key(&env),
-                None::<Address>,
-                None::<BytesN<32>>,
-            ),
+            (Bytes::new(&env), pk.public_key(&env), rules(None, None)),
         );
     }));
     assert!(res.is_err());
@@ -446,46 +450,6 @@ fn delegated_entry(
     }
 }
 
-fn rotate_invocation(env: &Env, acct: &Address, new: &SoftPasskey) -> SorobanAuthorizedInvocation {
-    let cid: Val = new.credential_id(env).into_val(env);
-    let pkv: Val = new.public_key(env).into_val(env);
-    invocation(
-        acct,
-        "rotate_passkey",
-        std::vec![
-            ScVal::try_from_val(env, &cid).unwrap(),
-            ScVal::try_from_val(env, &pkv).unwrap()
-        ],
-    )
-}
-
-#[test]
-fn guardian_can_rotate_via_delegation() {
-    let env = Env::default();
-    let guardian = env.register(ApprovingGuardian, ());
-    let old = SoftPasskey::from_seed(10);
-    let new = SoftPasskey::from_seed(11);
-    let acct = deploy(&env, &old, Some(guardian.clone()));
-    let inv = rotate_invocation(&env, &acct.address, &new);
-    env.set_auths(&[delegated_entry(&acct.address, &guardian, inv)]);
-    let info = acct.rotate_passkey(&new.credential_id(&env), &new.public_key(&env));
-    assert_eq!(info.public_key, new.public_key(&env));
-}
-
-#[test]
-#[should_panic]
-fn unknown_delegate_cannot_rotate() {
-    let env = Env::default();
-    let guardian = env.register(ApprovingGuardian, ());
-    let intruder = env.register(ApprovingGuardian, ());
-    let old = SoftPasskey::from_seed(10);
-    let new = SoftPasskey::from_seed(11);
-    let acct = deploy(&env, &old, Some(guardian));
-    let inv = rotate_invocation(&env, &acct.address, &new);
-    env.set_auths(&[delegated_entry(&acct.address, &intruder, inv)]);
-    acct.rotate_passkey(&new.credential_id(&env), &new.public_key(&env));
-}
-
 #[test]
 #[should_panic]
 fn guardian_cannot_authorize_payments() {
@@ -503,6 +467,8 @@ fn guardian_cannot_authorize_payments() {
     env.set_auths(&[delegated_entry(&acct.address, &guardian, inv)]);
     ProtectedClient::new(&env, &protected).protected(&acct.address);
 }
+
+mod recovery;
 
 /* ---------------- RP ID hash pinning ---------------- */
 

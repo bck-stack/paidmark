@@ -62,4 +62,16 @@ pub enum PaidmarkError {
     /// A sealed offer opens only after both sides have sealed one, and only
     /// with the number and the salt it was made from.
     SealedOfferMismatch = 42,
+    /// The milestone is decided and waits for the key of its file, or for the check of the opened file.
+    AwardPending = 43,
+    /// Nothing was decided about this milestone yet.
+    NothingAwarded = 44,
+    /// The piece is not part of the delivery on the ledger.
+    UnknownPiece = 45,
+    /// The key opens this piece as promised.
+    PieceIsSound = 46,
+    /// The account asks for a fingerprint, face or PIN, and this assertion had none.
+    UserVerificationMissing = 47,
+    /// There is no recovery to finish, or its waiting time is not over.
+    RecoveryNotReady = 48,
 }

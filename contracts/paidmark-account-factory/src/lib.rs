@@ -1,12 +1,14 @@
 //! `paidmark-account-factory`: deploys `paidmark-passkey-account` instances at
 //! deterministic addresses derived from the passkey credential id, its
-//! public key, the pinned RP ID hash and the recovery guardian, so a relayer
-//! can create a user's smart account in one sponsored transaction and nobody
-//! can squat that address with another key, another guardian or another
-//! relying party.
+//! public key and the account's rules (pinned relying party, recovery
+//! guardian, recovery delay, required verification), so a relayer can create a
+//! user's smart account in one sponsored transaction and nobody can squat that
+//! address with another key or weaker rules.
 #![no_std]
 
-use paidmark_types::{verify_webauthn_assertion, PaidmarkError, WebAuthnSigData};
+use paidmark_types::{
+    p256::is_on_curve, verify_webauthn_assertion, AccountRules, PaidmarkError, WebAuthnSigData,
+};
 use soroban_sdk::{
     contract, contractevent, contractimpl, contracttype, xdr::ToXdr, Address, Bytes, BytesN,
     ContractExecutable, Env,
@@ -46,12 +48,14 @@ pub struct AccountFactory;
 ///      || 0x00                                   if rp_id_hash is None
 ///       | 0x01 || rp_id_hash (32 bytes)          if Some
 ///      || 0x00                                   if guardian is None
-///       | 0x01 || u32_be(len(x)) || x            if Some, x = XDR(guardian) )
+///       | 0x01 || u32_be(len(x)) || x            if Some, x = XDR(guardian)
+///      || u32_be(recovery_delay_secs)
+///      || 0x01 if every signature needs verification, else 0x00 )
 /// ```
 ///
 /// The length prefixes and `None` / `Some` tags keep the encoding
 /// injective, so no two different parameter sets share a preimage. An
-/// address is then a commitment to its key, its RP ID pin and its guardian:
+/// address is then a commitment to its key and all of its rules:
 /// someone who learns a victim's public `(credential_id, public_key)` can
 /// only deploy it with their own guardian or RP ID at a different address,
 /// never at the victim's.
@@ -59,21 +63,20 @@ pub fn account_salt(
     env: &Env,
     credential_id: &Bytes,
     public_key: &BytesN<65>,
-    guardian: &Option<Address>,
-    rp_id_hash: &Option<BytesN<32>>,
+    rules: &AccountRules,
 ) -> BytesN<32> {
     let mut preimage = Bytes::new(env);
     preimage.extend_from_array(&credential_id.len().to_be_bytes());
     preimage.append(credential_id);
     preimage.extend_from_array(&public_key.to_array());
-    match rp_id_hash {
+    match &rules.rp_id_hash {
         None => preimage.push_back(0),
         Some(h) => {
             preimage.push_back(1);
             preimage.extend_from_array(&h.to_array());
         }
     }
-    match guardian {
+    match &rules.guardian {
         None => preimage.push_back(0),
         Some(g) => {
             let x = g.clone().to_xdr(env);
@@ -82,6 +85,8 @@ pub fn account_salt(
             preimage.append(&x);
         }
     }
+    preimage.extend_from_array(&rules.recovery_delay_secs.to_be_bytes());
+    preimage.push_back(u8::from(rules.require_verification));
     env.crypto().sha256(&preimage).to_bytes()
 }
 
@@ -90,7 +95,7 @@ fn bump_instance(env: &Env) {
 }
 
 fn validate(credential_id: &Bytes, public_key: &BytesN<65>) -> Result<(), PaidmarkError> {
-    if public_key.get(0) != Some(0x04) {
+    if !is_on_curve(&public_key.to_array()) {
         return Err(PaidmarkError::InvalidPublicKey);
     }
     if credential_id.is_empty() {
@@ -109,22 +114,18 @@ impl AccountFactory {
         env.storage().instance().set(&DataKey::Total, &0u32);
     }
 
-    /// Deploys a passkey account for `(credential_id, public_key, guardian,
-    /// rp_id_hash)` at the address derived from `account_salt` over all four.
+    /// Deploys a passkey account for `(credential_id, public_key, rules)` at
+    /// the address derived from `account_salt` over all of them.
     /// Permissionless so a fee sponsor can submit it on the user's behalf;
     /// the user never needs XLM.
-    ///
-    /// `rp_id_hash` (`SHA-256(rpId)`) pins the account to one WebAuthn
-    /// relying party; `None` accepts assertions from any origin.
     pub fn deploy_passkey_account(
         env: Env,
         credential_id: Bytes,
         public_key: BytesN<65>,
-        guardian: Option<Address>,
-        rp_id_hash: Option<BytesN<32>>,
+        rules: AccountRules,
     ) -> Result<Address, PaidmarkError> {
         validate(&credential_id, &public_key)?;
-        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
+        let salt = account_salt(&env, &credential_id, &public_key, &rules);
         let key = DataKey::AccountBySalt(salt.clone());
         if env.storage().persistent().has(&key) {
             return Err(PaidmarkError::AccountAlreadyExists);
@@ -143,12 +144,7 @@ impl AccountFactory {
             .with_current_contract(salt.clone())
             .deploy_contract(
                 ContractExecutable::Wasm(wasm_hash),
-                (
-                    credential_id,
-                    public_key,
-                    guardian.clone(),
-                    rp_id_hash.clone(),
-                ),
+                (credential_id, public_key, rules.clone()),
             );
 
         env.storage().persistent().set(&key, &account);
@@ -161,39 +157,36 @@ impl AccountFactory {
         PasskeyAccountDeployed {
             account: account.clone(),
             account_salt: salt,
-            guardian,
-            rp_id_hash,
+            guardian: rules.guardian,
+            rp_id_hash: rules.rp_id_hash,
             index: total,
         }
         .publish(&env);
         Ok(account)
     }
 
-    /// The account deployed for `(credential_id, public_key, guardian,
-    /// rp_id_hash)`, if any.
+    /// The account deployed for `(credential_id, public_key, rules)`, if any.
     pub fn get_account(
         env: Env,
         credential_id: Bytes,
         public_key: BytesN<65>,
-        guardian: Option<Address>,
-        rp_id_hash: Option<BytesN<32>>,
+        rules: AccountRules,
     ) -> Option<Address> {
-        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
+        let salt = account_salt(&env, &credential_id, &public_key, &rules);
         env.storage()
             .persistent()
             .get(&DataKey::AccountBySalt(salt))
     }
 
-    /// The address a passkey account for `(credential_id, public_key,
-    /// guardian, rp_id_hash)` has or will have.
+    /// The address a passkey account for `(credential_id, public_key, rules)`
+    /// has or will have.
     pub fn predict_address(
         env: Env,
         credential_id: Bytes,
         public_key: BytesN<65>,
-        guardian: Option<Address>,
-        rp_id_hash: Option<BytesN<32>>,
+        rules: AccountRules,
     ) -> Address {
-        let salt = account_salt(&env, &credential_id, &public_key, &guardian, &rp_id_hash);
+        let salt = account_salt(&env, &credential_id, &public_key, &rules);
         env.deployer()
             .with_current_contract(salt)
             .deployed_address()

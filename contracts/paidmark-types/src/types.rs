@@ -99,6 +99,8 @@ pub struct FxQuote {
     pub fx_rate_e7: i128,
     pub pay_amount_stroops: i128,
     pub oracle_timestamp: u64,
+    /// Whether a second price source agreed on every price of this quote.
+    pub confirmed: bool,
     pub ledger_sequence: u32,
 }
 
@@ -135,11 +137,29 @@ pub struct FxHealth {
     pub secondary_eur_usd_e7: i128,
     pub secondary_eur_timestamp: u64,
     pub secondary_eur_fresh: bool,
+    pub secondary_eur_window_secs: u64,
     pub xlm_deviation_bps: u32,
     pub usdc_deviation_bps: u32,
     pub eur_deviation_bps: u32,
     pub max_deviation_bps: u32,
     pub diverged: bool,
+}
+
+/// What a passkey account listens to besides its passkey. Fixed when the
+/// account is made; the owner can replace the guardian later.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountRules {
+    /// May propose a new passkey when the old one is lost, and nothing else.
+    pub guardian: Option<Address>,
+    /// How long a proposed passkey waits before it can take over. The owner
+    /// can stop it until then.
+    pub recovery_delay_secs: u32,
+    /// `SHA-256(rpId)` of the relying party the passkey belongs to. `Some`
+    /// pins every assertion to it; `None` accepts any origin.
+    pub rp_id_hash: Option<BytesN<32>>,
+    /// Every signature needs a fingerprint, a face or a PIN.
+    pub require_verification: bool,
 }
 
 /// Cross-contract interface of `paidmark-fx-guard`, used by the escrow.

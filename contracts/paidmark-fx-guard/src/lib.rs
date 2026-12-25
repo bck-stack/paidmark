@@ -14,8 +14,15 @@
 //!
 //! - A `EUR` invoice paid in `EURC` needs no exchange rate: `EURC` is
 //!   redeemable one to one for euros, so the client pays the face amount and
-//!   an oracle outage cannot stop the payment. The prices are only used to
-//!   report the USD value, which is 0 while they are unavailable.
+//!   an oracle outage cannot stop the payment. The prices report the USD
+//!   value (0 while they are unavailable), and they guard the token: when both
+//!   are fresh and `EURC` has moved away from the euro, the quote is refused.
+//!
+//! - The second sources update at their own pace, so each has its own window.
+//!   On Testnet RedStone writes `XLM` and `USDC` every few hours at the
+//!   latest, Chainlink writes `EURC` once in 24 hours when it moves little.
+//!   No oracle on Stellar publishes a second price for the other fiat
+//!   currencies: they are quoted up to 1,000 USD.
 //!
 //! Every price is normalized to 7-decimal USD, must lie inside
 //! `[now - staleness, now + 60 s]`, USDC and USDT must stay inside the depeg
@@ -40,6 +47,9 @@ mod test;
 const SINGLE_SOURCE_MAX_USD_E7: i128 = 1_000 * E7;
 /// Largest staleness window the admin may configure (24 hours).
 pub const MAX_STALENESS_LIMIT: u64 = 86_400;
+/// The same for a second source: one that writes once a day is late by some
+/// minutes at times, so it gets one hour on top.
+pub const MAX_SECONDARY_STALENESS_LIMIT: u64 = MAX_STALENESS_LIMIT + 3_600;
 /// Largest depeg tolerance the admin may configure (10%).
 pub const MAX_DEPEG_TOLERANCE_BPS: u32 = 1_000;
 /// Largest oracle deviation the admin may configure (20%).
@@ -59,7 +69,10 @@ pub struct FxConfig {
     pub eur_secondary_oracle: Address,
     pub max_staleness_secs: u64,
     pub fiat_max_staleness_secs: u64,
+    /// How old a RedStone price may be.
     pub secondary_max_staleness_secs: u64,
+    /// How old a Chainlink price may be.
+    pub eur_secondary_window_secs: u64,
     pub depeg_tolerance_bps: u32,
     pub max_deviation_bps: u32,
 }
@@ -92,14 +105,16 @@ fn load_config(env: &Env) -> Result<FxConfig, PaidmarkError> {
         .ok_or(PaidmarkError::NotInitialized)
 }
 
-fn valid_window(secs: u64) -> bool {
-    secs > 0 && secs <= MAX_STALENESS_LIMIT
+fn valid_window(secs: u64, limit: u64) -> bool {
+    secs > 0 && secs <= limit
 }
 
 fn validate(cfg: &FxConfig) -> Result<(), PaidmarkError> {
-    if !valid_window(cfg.max_staleness_secs)
-        || !valid_window(cfg.fiat_max_staleness_secs)
-        || !valid_window(cfg.secondary_max_staleness_secs)
+    let second = MAX_SECONDARY_STALENESS_LIMIT;
+    if !valid_window(cfg.max_staleness_secs, MAX_STALENESS_LIMIT)
+        || !valid_window(cfg.fiat_max_staleness_secs, MAX_STALENESS_LIMIT)
+        || !valid_window(cfg.secondary_max_staleness_secs, second)
+        || !valid_window(cfg.eur_secondary_window_secs, second)
         || cfg.depeg_tolerance_bps == 0
         || cfg.depeg_tolerance_bps > MAX_DEPEG_TOLERANCE_BPS
         || cfg.max_deviation_bps == 0
@@ -229,12 +244,12 @@ fn read_redstone(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Option<FxPrice> 
 }
 
 fn secondary_is_fresh(env: &Env, cfg: &FxConfig, p: &FxPrice) -> bool {
-    check_price_timestamp(
-        env.ledger().timestamp(),
-        p.timestamp,
-        cfg.secondary_max_staleness_secs,
-    )
-    .is_ok()
+    let window = if p.symbol == symbol_short!("EUR") {
+        cfg.eur_secondary_window_secs
+    } else {
+        cfg.secondary_max_staleness_secs
+    };
+    check_price_timestamp(env.ledger().timestamp(), p.timestamp, window).is_ok()
 }
 
 /// `|secondary - primary|` in basis points of `primary`, floored and
@@ -266,12 +281,7 @@ fn cross_check(env: &Env, cfg: &FxConfig, primary: &FxPrice) -> Result<bool, Pai
 
 /// Reads one price and applies the timestamp window (stale or more than
 /// `MAX_FUTURE_SKEW_SECS` in the future), the depeg guard and the
-/// second-source cross-check.
-fn guarded_price(env: &Env, cfg: &FxConfig, symbol: &Symbol) -> Result<FxPrice, PaidmarkError> {
-    confirmed_price(env, cfg, symbol).map(|(price, _)| price)
-}
-
-/// `guarded_price`, and whether a second source confirmed it.
+/// second-source cross-check. Also tells whether a second source confirmed it.
 fn confirmed_price(
     env: &Env,
     cfg: &FxConfig,
@@ -293,70 +303,23 @@ fn confirmed_price(
 
 #[contractimpl]
 impl FxGuard {
-    /// Stores the admin, the four oracle addresses and the guard
-    /// parameters (all windows in seconds, at most 24 hours).
-    #[allow(clippy::too_many_arguments)]
-    pub fn __constructor(
-        env: Env,
-        admin: Address,
-        crypto_oracle: Address,
-        fiat_oracle: Address,
-        secondary_oracle: Address,
-        eur_secondary_oracle: Address,
-        max_staleness_secs: u64,
-        fiat_max_staleness_secs: u64,
-        secondary_max_staleness_secs: u64,
-        depeg_tolerance_bps: u32,
-        max_deviation_bps: u32,
-    ) -> Result<(), PaidmarkError> {
+    /// Stores the admin, the four oracle addresses and the guard parameters
+    /// (windows in seconds: at most 24 hours, 25 for a second source).
+    pub fn __constructor(env: Env, config: FxConfig) -> Result<(), PaidmarkError> {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(PaidmarkError::AlreadyInitialized);
         }
-        let cfg = FxConfig {
-            admin,
-            crypto_oracle,
-            fiat_oracle,
-            secondary_oracle,
-            eur_secondary_oracle,
-            max_staleness_secs,
-            fiat_max_staleness_secs,
-            secondary_max_staleness_secs,
-            depeg_tolerance_bps,
-            max_deviation_bps,
-        };
-        validate(&cfg)?;
-        env.storage().instance().set(&DataKey::Config, &cfg);
+        validate(&config)?;
+        env.storage().instance().set(&DataKey::Config, &config);
         Ok(())
     }
 
-    /// Admin-only update of the oracles and guard parameters.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_config(
-        env: Env,
-        crypto_oracle: Address,
-        fiat_oracle: Address,
-        secondary_oracle: Address,
-        eur_secondary_oracle: Address,
-        max_staleness_secs: u64,
-        fiat_max_staleness_secs: u64,
-        secondary_max_staleness_secs: u64,
-        depeg_tolerance_bps: u32,
-        max_deviation_bps: u32,
-    ) -> Result<FxConfig, PaidmarkError> {
-        let old = load_config(&env)?;
-        old.admin.require_auth();
-        let cfg = FxConfig {
-            admin: old.admin,
-            crypto_oracle,
-            fiat_oracle,
-            secondary_oracle,
-            eur_secondary_oracle,
-            max_staleness_secs,
-            fiat_max_staleness_secs,
-            secondary_max_staleness_secs,
-            depeg_tolerance_bps,
-            max_deviation_bps,
-        };
+    /// Replaces the oracles and the guard parameters. Authorized by the admin
+    /// in office; the admin itself stays.
+    pub fn update_config(env: Env, config: FxConfig) -> Result<FxConfig, PaidmarkError> {
+        let admin = load_config(&env)?.admin;
+        admin.require_auth();
+        let cfg = FxConfig { admin, ..config };
         validate(&cfg)?;
         env.storage().instance().set(&DataKey::Config, &cfg);
         paidmark_types::ttl::bump_instance(&env);
@@ -365,9 +328,9 @@ impl FxGuard {
             fiat_oracle: cfg.fiat_oracle.clone(),
             secondary_oracle: cfg.secondary_oracle.clone(),
             eur_secondary_oracle: cfg.eur_secondary_oracle.clone(),
-            max_staleness_secs,
-            depeg_tolerance_bps,
-            max_deviation_bps,
+            max_staleness_secs: cfg.max_staleness_secs,
+            depeg_tolerance_bps: cfg.depeg_tolerance_bps,
+            max_deviation_bps: cfg.max_deviation_bps,
         }
         .publish(&env);
         Ok(cfg)
@@ -382,7 +345,7 @@ impl FxGuard {
     /// and USDC) or Chainlink (EUR).
     pub fn get_usd_price(env: Env, symbol: Symbol) -> Result<FxPrice, PaidmarkError> {
         let cfg = load_config(&env)?;
-        guarded_price(&env, &cfg, &symbol)
+        confirmed_price(&env, &cfg, &symbol).map(|(price, _)| price)
     }
 
     /// Second price of `symbol` (7 decimals): Chainlink for EUR, RedStone for
@@ -395,7 +358,9 @@ impl FxGuard {
 
     /// Exact settlement amount (in 7-decimal token units) needed to settle
     /// `invoice_amount_e7` of `invoice_currency` with `pay_symbol`, rounded
-    /// up by at most 1 stroop. `EUR` paid in `EURC` is always one to one.
+    /// up by at most 1 stroop. `EUR` paid in `EURC` is one to one, and refused
+    /// (`OracleDivergence`) while two fresh prices show that `EURC` is not worth
+    /// a euro.
     pub fn quote_settlement(
         env: Env,
         invoice_currency: Symbol,
@@ -407,8 +372,14 @@ impl FxGuard {
         }
         let cfg = load_config(&env)?;
         if invoice_currency == symbol_short!("EUR") && pay_symbol == symbol_short!("EURC") {
-            let (usd_e7, oracle_timestamp) = guarded_price(&env, &cfg, &invoice_currency)
-                .map_or((0, 0), |p| (p.usd_e7, p.timestamp));
+            let (usd_e7, oracle_timestamp, confirmed) =
+                match confirmed_price(&env, &cfg, &invoice_currency) {
+                    Ok((p, confirmed)) => (p.usd_e7, p.timestamp, confirmed),
+                    Err(PaidmarkError::OracleDivergence) => {
+                        return Err(PaidmarkError::OracleDivergence)
+                    }
+                    Err(_) => (0, 0, false),
+                };
             return Ok(FxQuote {
                 invoice_currency,
                 pay_symbol,
@@ -419,6 +390,7 @@ impl FxGuard {
                 fx_rate_e7: E7,
                 pay_amount_stroops: invoice_amount_e7,
                 oracle_timestamp,
+                confirmed,
                 ledger_sequence: env.ledger().sequence(),
             });
         }
@@ -429,7 +401,8 @@ impl FxGuard {
             confirmed_price(&env, &cfg, &pay_symbol)?
         };
         let invoice_usd_e7 = usd_value_e7(invoice_amount_e7, invoice_price.usd_e7)?;
-        if !(invoice_confirmed && pay_confirmed) && invoice_usd_e7 > SINGLE_SOURCE_MAX_USD_E7 {
+        let confirmed = invoice_confirmed && pay_confirmed;
+        if !confirmed && invoice_usd_e7 > SINGLE_SOURCE_MAX_USD_E7 {
             return Err(PaidmarkError::SecondPriceMissing);
         }
         let pay_amount_stroops =
@@ -444,6 +417,7 @@ impl FxGuard {
             fx_rate_e7: fx_rate_e7(invoice_price.usd_e7, pay_price.usd_e7)?,
             pay_amount_stroops,
             oracle_timestamp: invoice_price.timestamp.min(pay_price.timestamp),
+            confirmed,
             ledger_sequence: env.ledger().sequence(),
         })
     }
@@ -507,6 +481,7 @@ impl FxGuard {
             secondary_timestamp,
             secondary_fresh,
             secondary_max_staleness_secs: cfg.secondary_max_staleness_secs,
+            secondary_eur_window_secs: cfg.eur_secondary_window_secs,
             secondary_eur_usd_e7: s_eur.as_ref().map(|p| p.usd_e7).unwrap_or(0),
             secondary_eur_timestamp: s_eur.as_ref().map(|p| p.timestamp).unwrap_or(0),
             secondary_eur_fresh: fresh(&s_eur),

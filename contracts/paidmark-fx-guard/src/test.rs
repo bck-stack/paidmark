@@ -11,7 +11,7 @@ use soroban_sdk::{
     Address, Env, String,
 };
 
-use crate::{FxGuard, FxGuardClient};
+use crate::{FxConfig, FxGuard, FxGuardClient};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -26,6 +26,23 @@ struct Setup {
 
 fn s(env: &Env, v: &str) -> String {
     String::from_str(env, v)
+}
+
+/// One oracle for everything, and the windows the deployed guard uses.
+fn config(admin: &Address, oracle: &Address) -> FxConfig {
+    FxConfig {
+        admin: admin.clone(),
+        crypto_oracle: oracle.clone(),
+        fiat_oracle: oracle.clone(),
+        secondary_oracle: oracle.clone(),
+        eur_secondary_oracle: oracle.clone(),
+        max_staleness_secs: 900,
+        fiat_max_staleness_secs: 3_600,
+        secondary_max_staleness_secs: 43_200,
+        eur_secondary_window_secs: 90_000,
+        depeg_tolerance_bps: 200,
+        max_deviation_bps: 200,
+    }
 }
 
 /// Crypto feed: XLM 0.3000, USDC 0.9997, USDT 1.0001, EURC token 1.0650.
@@ -55,18 +72,12 @@ fn setup() -> Setup {
     let admin = Address::generate(&env);
     let guard_id = env.register(
         FxGuard,
-        (
-            admin,
-            oracle_id,
-            fiat_id,
-            redstone_id,
-            chainlink_id,
-            900u64,
-            3_600u64,
-            86_400u64,
-            200u32,
-            200u32,
-        ),
+        (FxConfig {
+            fiat_oracle: fiat_id,
+            secondary_oracle: redstone_id,
+            eur_secondary_oracle: chainlink_id,
+            ..config(&admin, &oracle_id)
+        },),
     );
     let guard = FxGuardClient::new(&env, &guard_id);
     Setup {
@@ -81,36 +92,49 @@ fn setup() -> Setup {
 
 #[test]
 fn constructor_rejects_invalid_params() {
-    for (stale, fiat, sec, depeg, dev) in [
-        (0u64, 3_600u64, 86_400u64, 200u32, 200u32),
-        (900, 0, 86_400, 200, 200),
-        (900, 3_600, 86_401, 200, 200),
-        (900, 3_600, 86_400, 0, 200),
-        (900, 3_600, 86_400, 200, 0),
-        (900, 3_600, 86_400, 200, 2_001),
-    ] {
-        let env = Env::default();
-        let admin = Address::generate(&env);
-        let a = Address::generate(&env);
+    let env = Env::default();
+    let a = Address::generate(&env);
+    let good = config(&a, &a);
+    let bad: [fn(&mut FxConfig); 8] = [
+        |c| c.max_staleness_secs = 0,
+        |c| c.max_staleness_secs = 86_401,
+        |c| c.fiat_max_staleness_secs = 0,
+        |c| c.secondary_max_staleness_secs = 90_001,
+        |c| c.eur_secondary_window_secs = 90_001,
+        |c| c.depeg_tolerance_bps = 0,
+        |c| c.max_deviation_bps = 0,
+        |c| c.max_deviation_bps = 2_001,
+    ];
+    env.register(FxGuard, (good.clone(),));
+    for change in bad {
+        let mut c = good.clone();
+        change(&mut c);
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            env.register(
-                FxGuard,
-                (
-                    admin,
-                    a.clone(),
-                    a.clone(),
-                    a.clone(),
-                    a.clone(),
-                    stale,
-                    fiat,
-                    sec,
-                    depeg,
-                    dev,
-                ),
-            );
+            env.register(FxGuard, (c.clone(),));
         }));
-        assert!(res.is_err());
+        assert!(res.is_err(), "{c:?}");
     }
+}
+
+/// Two fresh prices that show EURC away from the euro stop the one to one
+/// rate; one price alone, or an old one, does not.
+#[test]
+fn eurc_that_lost_its_peg_is_not_taken_for_a_euro() {
+    let t = setup();
+    let quote = || {
+        t.guard.try_quote_settlement(
+            &symbol_short!("EUR"),
+            &1_000_000_000,
+            &symbol_short!("EURC"),
+        )
+    };
+    assert!(quote().unwrap().unwrap().confirmed);
+    t.chainlink.set_eurc(&(price8(9_000) as i128), &(NOW - 60));
+    assert_eq!(quote(), Err(Ok(PaidmarkError::OracleDivergence)));
+    t.chainlink
+        .set_eurc(&(price8(9_000) as i128), &(NOW - 90_001));
+    let q = quote().unwrap().unwrap();
+    assert_eq!((q.pay_amount_stroops, q.confirmed), (1_000_000_000, false));
 }
 
 #[test]
@@ -288,7 +312,7 @@ fn stale_or_missing_redstone_price_skips_the_cross_check() {
     let t = setup();
     // A diverging but day-old RedStone price is ignored.
     t.redstone
-        .set_price(&s(&t.env, "XLM"), &price8(5_000), &(NOW - 86_401));
+        .set_price(&s(&t.env, "XLM"), &price8(5_000), &(NOW - 90_001));
     assert!(t.guard.try_get_usd_price(&symbol_short!("XLM")).is_ok());
     assert!(!t.guard.health().diverged);
     assert!(!t.guard.health().secondary_fresh);
@@ -372,7 +396,7 @@ fn eur_divergence_from_chainlink_is_rejected() {
 fn stale_or_missing_chainlink_price_skips_the_cross_check() {
     let t = setup();
     t.chainlink
-        .set_eurc(&(price8(20_000) as i128), &(NOW - 86_401));
+        .set_eurc(&(price8(20_000) as i128), &(NOW - 90_001));
     assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
     let h = t.guard.health();
     assert!(!h.diverged);
@@ -387,17 +411,10 @@ fn stale_or_missing_chainlink_price_skips_the_cross_check() {
     assert_eq!(t.guard.get_secondary_price(&symbol_short!("EUR")), None);
     let c = t.guard.get_config();
     let empty = t.env.register(MockChainlink, ());
-    t.guard.update_config(
-        &c.crypto_oracle,
-        &c.fiat_oracle,
-        &c.secondary_oracle,
-        &empty,
-        &c.max_staleness_secs,
-        &c.fiat_max_staleness_secs,
-        &c.secondary_max_staleness_secs,
-        &c.depeg_tolerance_bps,
-        &c.max_deviation_bps,
-    );
+    t.guard.update_config(&FxConfig {
+        eur_secondary_oracle: empty,
+        ..c
+    });
     assert!(t.guard.try_get_usd_price(&symbol_short!("EUR")).is_ok());
     assert_eq!(t.guard.health().secondary_eur_usd_e7, 0);
 }
@@ -567,32 +584,23 @@ fn health_reports_every_source() {
 fn update_config_requires_admin_and_validates() {
     let t = setup();
     let c = t.guard.get_config();
-    let cfg = t.guard.update_config(
-        &c.crypto_oracle,
-        &c.fiat_oracle,
-        &c.secondary_oracle,
-        &c.eur_secondary_oracle,
-        &600,
-        &1_800,
-        &3_600,
-        &100,
-        &150,
-    );
+    let next = FxConfig {
+        // Another admin in the new settings is ignored.
+        admin: Address::generate(&t.env),
+        max_staleness_secs: 600,
+        max_deviation_bps: 150,
+        ..c.clone()
+    };
+    let cfg = t.guard.update_config(&next);
+    assert_eq!(t.env.auths().len(), 1);
     assert_eq!(cfg.max_staleness_secs, 600);
     assert_eq!(cfg.max_deviation_bps, 150);
-    assert_eq!(t.env.auths().len(), 1);
+    assert_eq!(cfg.admin, c.admin);
     assert_eq!(
-        t.guard.try_update_config(
-            &c.crypto_oracle,
-            &c.fiat_oracle,
-            &c.secondary_oracle,
-            &c.eur_secondary_oracle,
-            &0,
-            &1_800,
-            &3_600,
-            &100,
-            &150
-        ),
+        t.guard.try_update_config(&FxConfig {
+            max_staleness_secs: 0,
+            ..next
+        }),
         Err(Ok(PaidmarkError::InvalidExpiry))
     );
 }
@@ -603,24 +611,9 @@ fn update_config_without_auth_fails() {
     let env = Env::default();
     let oracle_id = env.register(MockReflector, ());
     let admin = Address::generate(&env);
-    let guard_id = env.register(
-        FxGuard,
-        (
-            admin,
-            oracle_id.clone(),
-            oracle_id.clone(),
-            oracle_id.clone(),
-            oracle_id.clone(),
-            900u64,
-            3_600u64,
-            86_400u64,
-            200u32,
-            200u32,
-        ),
-    );
-    FxGuardClient::new(&env, &guard_id).update_config(
-        &oracle_id, &oracle_id, &oracle_id, &oracle_id, &600, &600, &600, &100, &100,
-    );
+    let c = config(&admin, &oracle_id);
+    let guard_id = env.register(FxGuard, (c.clone(),));
+    FxGuardClient::new(&env, &guard_id).update_config(&c);
 }
 
 /// One source alone may price up to 1,000 USD; above that a second one has to confirm it.
@@ -657,7 +650,7 @@ fn a_large_quote_needs_two_price_sources() {
 
     // Without the second EUR price, the invoice side is unconfirmed as well.
     t.chainlink
-        .set_eurc(&(price8(10_710) as i128), &(NOW - 86_401));
+        .set_eurc(&(price8(10_710) as i128), &(NOW - 90_001));
     assert_eq!(
         t.guard.try_quote_settlement(&eur, &large, &usdc),
         Err(Ok(PaidmarkError::SecondPriceMissing))
