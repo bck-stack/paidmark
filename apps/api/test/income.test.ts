@@ -15,19 +15,20 @@ const receipt = (paidAt: number, mine: number, rest: number, usd: number) => ({
   ],
 });
 const entry = (id: number, receipts: object[], payer = OTHER) => ({ invoice: { id: String(id), payer, reference: `Job ${id}` }, receipts }) as unknown as BookEntry;
-const PROOF = { minUsdE7: "50000000", since: 1, purposeHex: "ab".repeat(32), root: "5", proof: { a: "00".repeat(64), b: "00".repeat(128), c: "00".repeat(64) } };
+const PROOF = { minUsdE7: "50000000", since: 1, minPayers: 2, nullifier: "7", purposeHex: "ab".repeat(32), root: "5", proof: { a: "00".repeat(64), b: "00".repeat(128), c: "00".repeat(64) } };
 
 function desk(o: { books?: BookEntry[]; counted?: (number | null)[]; refusal?: string; owner?: string | null } = {}) {
   const relay = vi.fn(async () => ({ returnValue: "4", tx: { txHash: "cd".repeat(32) } as TxInfo }));
   const read = vi.fn(async (_c: string, method: string) => {
     if (method === "check" && o.refusal) throw new PaidmarkContractError(o.refusal);
-    if (method === "get_statement") return { value: { min_usd_e7: "50000000", since: "1", purpose: PROOF.purposeHex, proved_at: "9" } };
+    if (method === "get_statement") return { value: { min_usd_e7: "50000000", since: "1", min_payers: 2, purpose: PROOF.purposeHex, proved_at: "9" } };
     if (method === "get_owner") return { value: o.owner ?? null };
     if (method === "get_opening") return { value: { root: "5", index: 0, siblings: [], start: "0", payments: [] } };
     return { value: null };
   });
   const chain = { read, readStored: async (_c: string, keys: unknown[]) => keys.map((_, i) => o.counted?.[i] ?? null) } as unknown as PaidmarkStellar;
-  return { relay, read, desk: new IncomeDesk({ chain, contractId: C, books: async () => o.books ?? [], relay, prepare: vi.fn(), studio: STUDIO }) };
+  const value = vi.fn(async () => undefined);
+  return { relay, read, value, desk: new IncomeDesk({ chain, contractId: C, books: async () => o.books ?? [], relay, value, prepare: vi.fn(), studio: STUDIO }) };
 }
 
 describe("what an account earned", () => {
@@ -44,6 +45,14 @@ describe("what an account earned", () => {
     expect((await desk({ books, counted: [1, null] }).desk.account(ME)).countable).toEqual([{ invoiceId: 2, reference: "Job 2", usdE7: "20000000", paidAt: 10 }]);
   });
 
+  it("waits for the value of a payout that was made while there was no price, and asks for it once", async () => {
+    const h = desk({ books: [entry(1, [receipt(10, 1, 0, 2), receipt(20, 1, 0, 0), receipt(30, 1, 0, 3)])] });
+    const { countable } = await h.desk.account(ME);
+    expect(countable).toMatchObject([{ usdE7: "20000000", paidAt: 10 }]);
+    await h.desk.account(ME);
+    expect(h.value.mock.calls).toEqual([[1]]);
+  });
+
   it("goes into one transaction ten invoices at a time, oldest first", async () => {
     const books = Array.from({ length: 12 }, (_, i) => entry(i + 1, [receipt(100 - i, 1, 0, 1)]));
     const { countable } = await desk({ books }).desk.account(ME);
@@ -54,7 +63,7 @@ describe("what an account earned", () => {
 describe("a proof", () => {
   it("is written to the ledger only after the contract has accepted it", async () => {
     const h = desk();
-    expect(await h.desk.prove(PROOF)).toMatchObject({ id: 4, minUsdE7: "50000000", txHash: "cd".repeat(32) });
+    expect(await h.desk.prove(PROOF)).toMatchObject({ id: 4, minUsdE7: "50000000", minPayers: 2, txHash: "cd".repeat(32) });
     expect(h.read.mock.calls[0]?.[1]).toBe("check");
   });
 

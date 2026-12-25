@@ -63,7 +63,7 @@ export interface PasskeyAuthSigner {
  * signature stays `scvVoid`; each delegate (a `G...` ed25519 key) signs the
  * shared address-bound payload, and the account's `__check_auth` decides
  * whether to `delegate_auth` to them. Paidmark passkey accounts accept only
- * their registered guardian, and only for `rotate_passkey`.
+ * their registered guardian, and only for `propose_recovery`.
  */
 export interface DelegatesAuthSigner {
   kind: "delegates";
@@ -99,6 +99,17 @@ export async function authorizeWithDelegates(
 /* ScVal builders                                                      */
 /* ------------------------------------------------------------------ */
 
+export interface AccountRulesInput {
+  /** May propose another passkey, nothing else. */
+  guardian: string | null;
+  /** How long the owner can stop such a proposal. */
+  recoveryDelaySecs: number;
+  /** The website the account is pinned to. */
+  rpIdHash: Uint8Array | null;
+  /** Whether every signature needs a fingerprint, a face or a PIN. */
+  requireVerification: boolean;
+}
+
 export const scv = {
   u32: (v: number): xdr.ScVal => nativeToScVal(v, { type: "u32" }),
   u64: (v: number | bigint | string): xdr.ScVal => nativeToScVal(BigInt(v), { type: "u64" }),
@@ -121,6 +132,14 @@ export const scv = {
         .sort()
         .map((k) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: fields[k]! })),
     ),
+  /** `AccountRules` of a new passkey account. They are part of its address, so nobody can open it with others. */
+  accountRules: (r: AccountRulesInput): xdr.ScVal =>
+    scv.struct({
+      guardian: scv.option(r.guardian ? scv.address(r.guardian) : null),
+      recovery_delay_secs: scv.u32(r.recoveryDelaySecs),
+      rp_id_hash: scv.option(r.rpIdHash ? scv.bytes(r.rpIdHash) : null),
+      require_verification: scv.bool(r.requireVerification),
+    }),
   /** A unit-variant `#[contracttype]` enum value, for example `Other(Symbol)`. */
   enumVariant: (name: string, value?: xdr.ScVal): xdr.ScVal =>
     xdr.ScVal.scvVec(value ? [xdr.ScVal.scvSymbol(name), value] : [xdr.ScVal.scvSymbol(name)]),

@@ -130,6 +130,22 @@ fn later(t: &T, secs: u64) {
 }
 
 #[test]
+fn a_file_is_sealed_the_way_the_sdk_seals_it() {
+    // packages/sdk/test/parcel.test.ts checks the same root.
+    let env = Env::default();
+    let root = Sealed::new(&env, &picture(), None).lock(&env).pieces_root;
+    let hex: std::string::String = root
+        .to_array()
+        .iter()
+        .map(|b| std::format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "be336f9c05b993481dbcf4b418d000df6495caa469785b2db81e81cf3a2f4847"
+    );
+}
+
+#[test]
 fn an_approved_file_is_opened_checked_and_paid_with_one_signature() {
     let t = T::new();
     let (id, funded, sealed) = deliver(&t, None);

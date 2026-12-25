@@ -29,13 +29,15 @@ export interface IncomeOpeningJson {
   index: number;
   siblings: string[];
   start: string;
-  payments: { usdE7: string; paidAt: string }[];
+  payments: { usdE7: string; paidAt: string; payer: number }[];
 }
 
 export interface IncomeStatementJson {
   id: number;
   minUsdE7: string;
   since: number;
+  /** At least this many different accounts paid. */
+  minPayers: number;
   purposeHex: string;
   provedAt: number;
   contractId: string;
@@ -44,7 +46,9 @@ export interface IncomeStatementJson {
 export interface IncomeProofInput {
   minUsdE7: string;
   since: number;
+  minPayers: number;
   purposeHex: string;
+  nullifier: string;
   root: string;
   proof: { a: string; b: string; c: string };
 }
@@ -55,13 +59,26 @@ interface Deps {
   books: () => Promise<BookEntry[]>;
   relay: (method: string, args: xdr.ScVal[], asStudio?: boolean) => Promise<{ returnValue: unknown; tx: TxInfo }>;
   prepare: (account: string, args: xdr.ScVal[]) => Promise<PrepareInfo>;
+  /** `value_receipts` of the escrow: gives payouts from an hour without prices their dollar value. */
+  value: (invoiceId: number) => Promise<void>;
   /** Contractor of the demo studio, whose secret is public. */
   studio: string;
 }
 
 const bytes = (hex: string): xdr.ScVal => scv.bytes(new Uint8Array(Buffer.from(hex, "hex")));
 
-const proofArgs = (p: IncomeProofInput): xdr.ScVal[] => [scv.u64(p.minUsdE7), scv.u64(p.since), bytes(p.purposeHex), scv.u256(p.root), scv.struct({ a: bytes(p.proof.a), b: bytes(p.proof.b), c: bytes(p.proof.c) })];
+/** `Claim` and `Proof` of the contract. */
+const proofArgs = (p: IncomeProofInput): xdr.ScVal[] => [
+  scv.struct({
+    min_usd_e7: scv.u64(p.minUsdE7),
+    since: scv.u64(p.since),
+    min_payers: scv.u32(p.minPayers),
+    purpose: bytes(p.purposeHex),
+    nullifier: scv.u256(p.nullifier),
+    root: scv.u256(p.root),
+  }),
+  scv.struct({ a: bytes(p.proof.a), b: bytes(p.proof.b), c: bytes(p.proof.c) }),
+];
 
 /** The part of an invoice's receipts from number `from` on that went to `account`, as the contract counts it. */
 export function earned(entry: Pick<BookEntry, "receipts">, account: string, from: number): { usdE7: bigint; paidAt: number } {
@@ -70,6 +87,8 @@ export function earned(entry: Pick<BookEntry, "receipts">, account: string, from
   for (const r of entry.receipts.slice(from)) {
     const total = BigInt(r.payout_amount);
     const own = r.payouts.filter((p) => p.recipient === account).reduce((sum, p) => sum + BigInt(p.amount), 0n);
+    // Paid while no price was to be had. The contract stops here too until the receipt got its value.
+    if (total > 0n && own > 0n && BigInt(r.payout_usd_e7) === 0n) break;
     if (total <= 0n || own <= 0n) continue;
     usdE7 += (BigInt(r.payout_usd_e7) * own) / total;
     paidAt = Math.max(paidAt, Number(r.released_at));
@@ -79,6 +98,7 @@ export function earned(entry: Pick<BookEntry, "receipts">, account: string, from
 
 export class IncomeDesk {
   private demo: Promise<unknown> | null = null;
+  private readonly valued = new Set<number>();
 
   constructor(private readonly d: Deps) {}
 
@@ -97,14 +117,27 @@ export class IncomeDesk {
 
   async account(account: string): Promise<IncomeAccount> {
     const [owner, books] = await Promise.all([this.read<string | null>("get_owner", [scv.address(account)]), this.d.books()]);
+    for (const b of books) {
+      const id = Number(b.invoice.id);
+      if (this.valued.has(id) || !b.receipts.some((r) => BigInt(r.payout_usd_e7) === 0n && r.payouts.some((p) => p.recipient === account && BigInt(p.amount) > 0n))) continue;
+      this.valued.add(id);
+      // The next look at this account finds it valued.
+      this.d.value(id).catch(() => this.valued.delete(id));
+    }
     const paid = books.filter((b) => b.invoice.payer !== account && earned(b, account, 0).usdE7 > 0n);
     const counted = await this.d.chain.readStored<number>(this.d.contractId, paid.map((b) => scv.vec([scv.symbol("Counted"), scv.u64(b.invoice.id), scv.address(account)])));
-    const countable = paid
-      .map((b, i) => ({ b, sum: earned(b, account, Number(counted[i] ?? 0)) }))
-      .filter(({ sum }) => sum.usdE7 > 0n)
-      .sort((x, y) => x.sum.paidAt - y.sum.paidAt)
-      .slice(0, PER_TRANSACTION)
-      .map(({ b, sum }) => ({ invoiceId: Number(b.invoice.id), reference: b.invoice.reference, usdE7: String(sum.usdE7), paidAt: sum.paidAt }));
+    const open = paid
+      .map((b, i) => ({ b, counted: counted[i] ?? null }))
+      .sort((x, y) => earned(x.b, account, x.counted ?? 0).paidAt - earned(y.b, account, y.counted ?? 0).paidAt);
+    const countable: CountableInvoice[] = [];
+    for (const { b, counted } of open) {
+      if (countable.length === PER_TRANSACTION) break;
+      if (earned(b, account, counted ?? 0).usdE7 === 0n) continue;
+      // A counter nobody touched for months is archived and looks like none at all. The contract still knows it.
+      const from = counted ?? (owner === null ? 0 : Number(await this.read<number>("counted", [scv.u64(b.invoice.id), scv.address(account)])));
+      const { usdE7, paidAt } = earned(b, account, from);
+      if (usdE7 > 0n) countable.push({ invoiceId: Number(b.invoice.id), reference: b.invoice.reference, usdE7: String(usdE7), paidAt });
+    }
     return { account, owner: owner === null ? null : String(owner), countable };
   }
 
@@ -118,8 +151,8 @@ export class IncomeDesk {
 
   async opening(owner: string): Promise<IncomeOpeningJson> {
     if (BigInt(owner) === incomeOwner(DEMO_INCOME_SECRET)) await this.demoEarner();
-    const o = await this.read<{ root: string; index: number; siblings: string[]; start: string; payments: { usd_e7: string; paid_at: string }[] }>("get_opening", [scv.u256(owner), scv.u32(INCOME_PAYMENTS)]);
-    return { root: String(o.root), index: Number(o.index), siblings: o.siblings.map(String), start: String(o.start), payments: o.payments.map((p) => ({ usdE7: String(p.usd_e7), paidAt: String(p.paid_at) })) };
+    const o = await this.read<{ root: string; index: number; siblings: string[]; start: string; payments: { usd_e7: string; paid_at: string; payer: number }[] }>("get_opening", [scv.u256(owner), scv.u32(INCOME_PAYMENTS)]);
+    return { root: String(o.root), index: Number(o.index), siblings: o.siblings.map(String), start: String(o.start), payments: o.payments.map((p) => ({ usdE7: String(p.usd_e7), paidAt: String(p.paid_at), payer: Number(p.payer) })) };
   }
 
   /** Counts the demo studio's paid invoices once, so that the sample has an income to prove. */
@@ -152,7 +185,7 @@ export class IncomeDesk {
   }
 
   async statement(id: number): Promise<IncomeStatementJson> {
-    const s = await this.read<{ min_usd_e7: string; since: string; purpose: string; proved_at: string }>("get_statement", [scv.u64(id)]);
-    return { id, minUsdE7: String(s.min_usd_e7), since: Number(s.since), purposeHex: s.purpose, provedAt: Number(s.proved_at), contractId: this.d.contractId };
+    const s = await this.read<{ min_usd_e7: string; since: string; min_payers: number; purpose: string; proved_at: string }>("get_statement", [scv.u64(id)]);
+    return { id, minUsdE7: String(s.min_usd_e7), since: Number(s.since), minPayers: Number(s.min_payers), purposeHex: s.purpose, provedAt: Number(s.proved_at), contractId: this.d.contractId };
   }
 }

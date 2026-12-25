@@ -143,9 +143,9 @@ describe("contract errors", () => {
     expect(parseContractErrorCode("no code")).toBeNull();
   });
 
-  it("covers the 42 codes of the escrow and the 9 of the income proofs", () => {
-    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(51);
-    expect(PAIDMARK_ERRORS[69]).toBeDefined();
+  it("covers the 48 codes of the escrow and the accounts and the 10 of the income proofs", () => {
+    expect(Object.keys(PAIDMARK_ERRORS)).toHaveLength(58);
+    expect(PAIDMARK_ERRORS[70]).toBeDefined();
     expect(PAIDMARK_ERRORS[42]?.name).toBe("SealedOfferMismatch");
     expect(PAIDMARK_ERRORS[40]?.name).toBe("InvalidDateTerms");
     expect(PAIDMARK_ERRORS[41]?.name).toBe("FileKeyNeeded");

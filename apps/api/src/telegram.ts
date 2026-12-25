@@ -67,6 +67,9 @@ const NEWS: Partial<Record<string, string>> = {
   "milestone.dispute_resolved": "The dispute has been decided.",
   "milestone.split_offered": "One side offered to split a milestone. It counts as soon as the other side names the same part.",
   "milestone.split": "A milestone was split: a part for the contractor, the rest back to the payer.",
+  "milestone.awarded": "A milestone was approved. The money is set aside and the key of the file is on its way.",
+  "milestone.bad_file": "The opened file was not what the studio promised. The money went back to the payer.",
+  "milestone.never_opened": "The key of a file never came. The money went back to the payer.",
   "milestone.released": "A milestone was paid out.",
   "invoice.refunded": "The money that was still in escrow went back to the payer.",
 };

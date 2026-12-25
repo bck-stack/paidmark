@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { bytesToHex, signWithSoftwarePasskey, verifyAssertionLocally } from "@paidmark/sdk";
 import { MemoryStore } from "../src/delivery.js";
-import { READY_LOAN_MS, READY_STOCK, ReadyDesk, deskKey, type ReadyWork } from "../src/ready-desk.js";
+import { READY_LOAN_MS, READY_STOCK as STOCK, ReadyDesk, deskKey, type ReadyWork } from "../src/ready-desk.js";
 
+const READY_STOCK = STOCK.sound;
+const ALL = STOCK.sound + STOCK.spoiled;
 const SECRET = new Uint8Array(32).fill(7);
 const VISITOR = { credentialIdHex: "aa".repeat(16), publicKeyHex65: `04${"11".repeat(64)}` };
 
@@ -23,13 +25,16 @@ describe("ready desk", () => {
   it("fills its stock, lends every invoice to one visitor only, and makes new ones", async () => {
     const { d, work } = desk();
     await d.fill();
-    expect(d.stock).toBe(READY_STOCK);
+    expect([d.stock("sound"), d.stock("spoiled")]).toEqual([STOCK.sound, STOCK.spoiled]);
     const lent = await Promise.all(Array.from({ length: READY_STOCK + 1 }, () => d.lend("paidmark.example")));
     expect(new Set(lent.slice(0, READY_STOCK).map((l) => l!.invoiceId)).size).toBe(READY_STOCK);
     expect(lent[READY_STOCK]).toBeNull();
     await d.fill();
-    expect(work.make).toHaveBeenCalledTimes(2 * READY_STOCK);
+    expect(work.make).toHaveBeenCalledTimes(ALL + READY_STOCK);
     expect(await d.lend("somewhere.else")).toBeNull();
+    // An invoice of a dishonest studio is lent only to somebody who asks for one.
+    const spoiled = (await d.lend("paidmark.example", "spoiled"))!;
+    expect(work.make.mock.calls[spoiled.invoiceId - 1001]![1 as never]).toBe("spoiled");
   });
 
   it("gives the account to the visitor with the ticket, once", async () => {

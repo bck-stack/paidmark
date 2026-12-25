@@ -32,7 +32,12 @@ export const WEBHOOK_EVENT_TYPES = [
   "milestone.dispute_resolved",
   "milestone.split_offered",
   "milestone.offer_sealed",
-  "milestone.offer_opened",
+  "milestone.offers_opened",
+  "milestone.awarded",
+  "milestone.opened",
+  "milestone.bad_file",
+  "milestone.never_opened",
+  "invoice.overpayment_returned",
   "milestone.split",
 ] as const;
 

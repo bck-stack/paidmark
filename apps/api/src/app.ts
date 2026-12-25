@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, sellerToml, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -85,9 +85,14 @@ export const schemas = {
     enableGuardian: z.boolean().optional(),
     /** Explicit CAP-71 recovery guardian. */
     guardian: address.optional(),
+    /** Up to 30 days in which the owner can stop a new key that the guardian proposes. */
+    recoveryDelaySecs: z.number().int().min(0).max(30 * 86_400).optional(),
+    /** Accept only signatures made with a fingerprint, a face or a PIN. */
+    requireVerification: z.boolean().optional(),
   }),
+  passkeyOnly: z.object({ accountId: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account") }),
   passkeyAccount: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
-  rotatePasskey: z.object({
+  recoverPasskey: z.object({
     accountId: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
     newCredentialId: hex().refine((s) => s.length >= 2 && s.length <= 2046, "must be 1 to 1023 bytes"),
     newPublicKey: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)"),
@@ -136,9 +141,12 @@ export const schemas = {
     webhookUrl,
   }),
   studioSwitch: z.object({ online: z.boolean() }),
-  readyLend: z.object({ rpId }),
+  /** `spoiled`: an invoice whose studio delivers a broken file, to watch the money come back. */
+  readyLend: z.object({ rpId, kind: z.enum(["sound", "spoiled"]).default("sound") }),
   readyTake: z.object({ ticket: z.string().min(1).max(64), credentialIdHex: hex().refine((s) => s.length >= 2 && s.length <= 2046, "must be 1 to 1023 bytes"), publicKeyHex65: hex(65).refine((s) => s.toLowerCase().startsWith("04"), "must be an uncompressed P-256 key (04...)") }),
-  deliver: z.object({ fileHash: hex(32), keyHash: hex(32).optional() }),
+  deliver: z
+    .object({ fileHash: hex(32), keyHash: hex(32).optional(), piecesRoot: hex(32).optional() })
+    .refine((d) => !d.keyHash === !d.piecesRoot, "a locked file needs both keyHash and piecesRoot"),
   arbitrate: z.object({ milestoneIndex: z.number().int().min(0).max(4), payStudio: z.boolean() }),
   resolve: z.object({ payStudio: z.boolean() }),
   offer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000).nullable() }),
@@ -146,12 +154,23 @@ export const schemas = {
   openOffer: z.object({ side: z.enum(["client", "studio"]), studioBps: z.number().int().min(0).max(10_000), salt: hex(32) }),
   payWith: z.object({ pay: z.enum(PAY_SYMBOLS).optional() }),
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
-  square: z.object({ square: z.number().int().min(0).max(63) }),
+  sample: z.object({ sample: z.number().int().min(0).max(PARCEL_MAX_SAMPLES - 1) }),
+  sampleKeys: z.object({ sample: z.number().int().min(0).max(PARCEL_MAX_SAMPLES - 1), keys: z.array(hex(32)).min(1).max(PARCEL_MAX_SAMPLES_BYTES / PARCEL_PIECE_BYTES) }),
+  fileKey: z.object({ keyHex: hex(32) }),
+  settle: z.object({ secret: hex(32).optional() }),
+  badPiece: z.object({
+    piece: z.number().int().min(0).max(2 ** 14),
+    sealed: z.string().max(5_464).regex(/^[A-Za-z0-9+/]+=*$/, "must be base64"),
+    plainHash: hex(32),
+    path: z.array(hex(32)).max(14),
+  }),
   fundPrepare: z.object({ payer: address, pay: z.enum(PAY_SYMBOLS).optional() }),
   incomeCount: z.object({ owner: fieldElement, invoices: z.array(z.number().int().positive()).min(1).max(10) }),
   incomeProof: z.object({
     minUsdE7: z.string().regex(/^[1-9]\d{0,18}$/, "must be a positive whole number"),
     since: z.number().int().min(0),
+    minPayers: z.number().int().min(1).max(32),
+    nullifier: fieldElement,
     purposeHex: hex(32),
     root: fieldElement,
     proof: z.object({ a: hex(64), b: hex(128), c: hex(64) }),
@@ -159,7 +178,7 @@ export const schemas = {
   statementId: z.coerce.number().int().positive().max(1e12),
   sellerSubmit: z.object({ prepareId: z.string().uuid(), ...sigShape }),
   sellerSubmitCreate: z.object({ prepareId: z.string().uuid(), ...sigShape, webhookUrl }),
-  releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4) }),
+  releasePrepare: z.object({ milestoneIndex: z.number().int().min(0).max(4), confirmHash: hex(32).optional() }),
   milestoneIndex: z.coerce.number().int().min(0).max(4),
   releaseDemo: z.object({ milestoneIndex: z.number().int().min(0).max(4), mode: z.literal("demo").default("demo") }),
   submit: z.object({ requestId: z.string().uuid(), ...sigShape }),
@@ -446,6 +465,15 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }
   };
 
+  const afterReturn = async (id: number, txHash: string): Promise<void> => {
+    const inv = (await service.getInvoice(id).catch(() => null))?.invoice;
+    emit({ eventType: "invoice.refunded", invoiceId: id, summary: `Invoice #${id}: the money for a locked file went back to the payer`, data: { refundedAmount: inv ? fromE7(inv.refunded_amount) : null, txHash } });
+  };
+  service.onSwept = (kind, id, idx, txHash) => {
+    stateCache.invalidate();
+    void (kind === "paid" ? afterRelease(id, idx, txHash) : afterReturn(id, txHash));
+  };
+
   app.get("/api/health", (_req, res) => {
     res.json(service.health());
   });
@@ -501,11 +529,32 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }),
   );
   app.post(
-    "/api/passkey/rotate",
+    "/api/passkey/recover",
     writes,
     wrap(async (req) => {
-      const input = schemas.rotatePasskey.parse(req.body);
-      return mutate(() => service.rotatePasskey(input));
+      const input = schemas.recoverPasskey.parse(req.body);
+      return mutate(() => service.recoverPasskey(input));
+    }),
+  );
+  app.post(
+    "/api/passkey/recover/finish",
+    writes,
+    wrap(async (req) => {
+      const { accountId } = schemas.passkeyOnly.parse(req.body);
+      return mutate(() => service.finishRecovery(accountId));
+    }),
+  );
+  app.post(
+    "/api/passkey/recover/cancel/prepare",
+    writes,
+    wrap(async (req) => service.prepareCancelRecovery(schemas.passkeyOnly.parse(req.body).accountId)),
+  );
+  app.post(
+    "/api/passkey/recover/cancel/submit",
+    writes,
+    wrap(async (req) => {
+      const b = schemas.submit.parse(req.body);
+      return mutate(() => service.submitPrepared(b.requestId, b));
     }),
   );
   app.get(
@@ -677,9 +726,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   app.post(
     "/api/invoices/:id/release/prepare",
     writes,
-    wrap(async (req) =>
-      service.releasePrepare(schemas.invoiceId.parse(req.params.id), schemas.releasePrepare.parse(req.body).milestoneIndex),
-    ),
+    wrap(async (req) => {
+      const { milestoneIndex, confirmHash } = schemas.releasePrepare.parse(req.body);
+      return service.releasePrepare(schemas.invoiceId.parse(req.params.id), milestoneIndex, confirmHash);
+    }),
   );
   app.post(
     "/api/invoices/:id/release/submit",
@@ -690,8 +740,9 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       return mutate(
         () => service.submitPrepared(b.requestId, b),
         (r) => {
+          // No receipt: the money is set aside for a locked file and moves after the check.
           const idx = (r.result as { milestone_index?: unknown } | null)?.milestone_index;
-          return afterRelease(id, typeof idx === "number" ? idx : 0, r.txHash);
+          return typeof idx === "number" ? afterRelease(id, idx, r.txHash) : undefined;
         },
       );
     }),
@@ -704,7 +755,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const { milestoneIndex } = schemas.releaseDemo.parse(req.body ?? {});
       return mutate(
         () => service.releaseDemo(id, milestoneIndex),
-        (r) => afterRelease(id, milestoneIndex, r.txHash),
+        (r) => (r.receipt ? afterRelease(id, milestoneIndex, r.txHash) : afterReturn(id, r.txHash)),
       );
     }),
   );
@@ -712,7 +763,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // the payer may dispute inside the 7-day review window, and after it
   // anyone can claim the milestone for the contractor. A dispute is decided by
   // the arbiter the invoice names (`resolve`), by both sides naming the same
-  // split (`offer`), by two sealed numbers that overlap (`seal`, `open-offer`), or
+  // split (`offer`), by two sealed numbers that overlap (`seal`, `open-offers`), or
   // by the deadline (`settle-dispute`).
   const milestoneDetails = {
     deliver: (body: unknown) => schemas.deliver.parse(body),
@@ -736,7 +787,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     );
   }
   app.post(
-    "/api/invoices/:id/milestones/:idx/open-offer",
+    "/api/invoices/:id/milestones/:idx/open-offers",
     writes,
     wrap(async (req) => {
       const id = schemas.invoiceId.parse(req.params.id);
@@ -744,7 +795,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const { side, studioBps, salt } = schemas.openOffer.parse(req.body);
       return mutate(
         () => service.openOffer(id, idx, side, studioBps, salt),
-        (r) => (r.settled ? afterRelease(id, idx, r.txHash) : undefined),
+        () => undefined,
       );
     }),
   );
@@ -755,7 +806,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const id = schemas.invoiceId.parse(req.params.id);
       return mutate(
         () => service.settleLapsedDispute(id),
-        (r) => afterRelease(id, r.receipt.milestone_index, r.txHash),
+        (r) => (r.receipt ? afterRelease(id, r.receipt.milestone_index, r.txHash) : undefined),
       );
     }),
   );
@@ -784,24 +835,75 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     }),
   );
   app.post(
-    "/api/invoices/:id/milestones/:idx/parcel/squares",
+    "/api/invoices/:id/milestones/:idx/parcel/samples",
     rateLimit(30, 60_000),
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "private, no-store");
-      return parcelDesk().openSquare(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), schemas.square.parse(req.body ?? {}).square, linkSecret(req));
+      return parcelDesk().openSample(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), schemas.sample.parse(req.body ?? {}).sample, linkSecret(req));
     }),
   );
-  // The sealed file goes to the client before the payment, its key with it.
-  app.get("/api/invoices/:id/milestones/:idx/parcel/sealed", async (req, res) => {
-    const sealed = await parcelDesk().sealed(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
-    res.setHeader("Cache-Control", "private, no-store");
-    res.type("application/octet-stream").send(Buffer.from(sealed));
-  });
+  // A studio that keeps the key on its own device answers here. What it sends proves itself against the ledger.
+  app.post(
+    "/api/invoices/:id/milestones/:idx/parcel/sample-keys",
+    rateLimit(30, 60_000),
+    wrap(async (req) => {
+      const { sample, keys } = schemas.sampleKeys.parse(req.body);
+      return parcelDesk().giveSample(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), sample, keys);
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/milestones/:idx/parcel/key",
+    rateLimit(10, 60_000),
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      await parcelDesk().giveKey(id, idx, schemas.fileKey.parse(req.body).keyHex);
+      return mutate(async () => {
+        await service.followAward(id, idx);
+        return { taken: true };
+      });
+    }),
+  );
+  // The sealed file goes to the client before the payment, together with the hashes of its pieces.
+  for (const part of ["sealed", "leaves"] as const) {
+    app.get(`/api/invoices/:id/milestones/:idx/parcel/${part}`, async (req, res) => {
+      const bytes = await parcelDesk()[part](schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req));
+      res.setHeader("Cache-Control", "private, no-store");
+      res.type("application/octet-stream").send(Buffer.from(bytes));
+    });
+  }
   app.get(
     "/api/invoices/:id/milestones/:idx/parcel/key",
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "private, no-store");
       return { keyHex: await parcelDesk().key(schemas.invoiceId.parse(req.params.id), schemas.milestoneIndex.parse(req.params.idx), linkSecret(req)) };
+    }),
+  );
+  // After the approval of a locked file. Both calls carry their own proof, so nobody signs them.
+  app.post(
+    "/api/invoices/:id/milestones/:idx/settle",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      const { secret } = schemas.settle.parse(req.body ?? {});
+      return mutate(
+        () => service.settleDelivery(id, idx, secret ?? null),
+        (r) => afterRelease(id, idx, r.txHash),
+      );
+    }),
+  );
+  app.post(
+    "/api/invoices/:id/milestones/:idx/bad-piece",
+    writes,
+    wrap(async (req) => {
+      const id = schemas.invoiceId.parse(req.params.id);
+      const idx = schemas.milestoneIndex.parse(req.params.idx);
+      const b = schemas.badPiece.parse(req.body);
+      return mutate(
+        () => service.proveBadPiece(id, idx, { piece: b.piece, sealed: new Uint8Array(Buffer.from(b.sealed, "base64")), plainHash: hexToBytes(b.plainHash), path: b.path.map(hexToBytes) }),
+        (r) => afterReturn(id, r.txHash),
+      );
     }),
   );
   app.post(
@@ -821,7 +923,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const idx = schemas.milestoneIndex.parse(req.params.idx);
       return mutate(
         () => service.claimMilestone(id, idx),
-        (r) => afterRelease(id, idx, r.txHash),
+        (r) => (r.receipt ? afterRelease(id, idx, r.txHash) : undefined),
       );
     }),
   );
@@ -1107,7 +1209,8 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     rateLimit(8, 60_000),
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
-      return { ready: (await opts.ready?.lend(schemas.readyLend.parse(req.body).rpId)) ?? null };
+      const { rpId, kind } = schemas.readyLend.parse(req.body);
+      return { ready: (await opts.ready?.lend(rpId, kind)) ?? null };
     }),
   );
   app.post(

@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { setDefaultAutoSelectFamilyAttemptTimeout, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { PARCEL_FREE_SQUARES, errorMessage, type Deployment } from "@paidmark/sdk";
+import { PARCEL_FREE_SAMPLES, errorMessage, type Deployment } from "@paidmark/sdk";
 import { Autopay } from "./autopay.js";
 import { createApp, createStateCache, depositFundedEvent } from "./app.js";
-import { DEMO_STUDIO, DeliveryEngine, deliveryKey, deliveryStoreFromEnv, readPublicText, scopedStore } from "./delivery.js";
+import { DEMO_STUDIO, DeliveryEngine, deliverySecret, deliveryStoreFromEnv, readPublicText, scopedStore } from "./delivery.js";
 import { DemoStudio, serveDemoStudio } from "./demo-studio.js";
 import { DEMO_LINK_SECRET } from "./demo-work.js";
 import { ReadyDesk } from "./ready-desk.js";
+import { OfferDesk } from "./offer-desk.js";
 import { ParcelDesk } from "./parcels.js";
 import { REPO_ROOT, loadDotEnv } from "./env.js";
 import { reportProcessErrors, reporterFromEnv, type ErrorReporter } from "./monitoring.js";
@@ -79,9 +80,18 @@ async function main(): Promise<void> {
     },
   };
   const bot = new TelegramBot(service, telegramOptions);
-  const storeKey = await deliveryKey(store, process.env.PAIDMARK_WEBHOOK_SECRET?.trim());
-  const parcels = new ParcelDesk(invoices, storeKey, deployment.contracts.escrow.contractId, (id) => service.readReview(id), (id) => service.paidMilestones(id), service.demoWork);
-  service.fileKey = (id, idx, review) => parcels.keyFor(id, idx, review);
+  const storeKey = deliverySecret(process.env.PAIDMARK_WEBHOOK_SECRET?.trim(), kind, join(REPO_ROOT, ".data", "delivery.key"));
+  const parcels = new ParcelDesk({
+    store: invoices,
+    secret: storeKey,
+    escrow: deployment.contracts.escrow.contractId,
+    reviewOf: (id) => service.readReview(id),
+    leadOf: async (id) => (await service.getInvoice(id)).invoice.splits[0]!.recipient,
+    demo: service.demoWork,
+  });
+  service.settlement.files = parcels;
+  const offers = new OfferDesk(invoices, storeKey);
+  service.offers = offers;
   const delivery = new DeliveryEngine({
     store: invoices,
     key: storeKey,
@@ -116,7 +126,7 @@ async function main(): Promise<void> {
   });
   studioUrl = (await serveDemoStudio(demoStudio)).url;
   try {
-    const [open] = await Promise.all([delivery.load(), demoStudio.load(), parcels.load()]);
+    const [open] = await Promise.all([delivery.load(), demoStudio.load(), parcels.load(), offers.load(), service.settlement.load(invoices)]);
     console.log(`[api] Webhook delivery: ${kind} store, ${open} invoices report to a studio's server`);
   } catch (e) {
     console.warn(`[api] webhook deliveries of earlier runs could not be loaded: ${errorMessage(e)}`);
@@ -143,11 +153,11 @@ async function main(): Promise<void> {
   // Locked work that waits for a visitor. A copy on a developer's machine starts its own when somebody asks for the first one.
   const siteHost = process.env.PAIDMARK_PUBLIC_HOST?.trim() || process.env.RENDER_EXTERNAL_HOSTNAME?.trim();
   const ready = new ReadyDesk(invoices, storeKey, siteHost || "localhost", {
-    make: (key) => service.prepareReadyInvoice(key, (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
+    make: (key, kind) => service.prepareReadyInvoice(key, kind === "spoiled", (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
     untouched: async (id) => {
       const [{ invoice }, views] = await Promise.all([service.getInvoice(id), parcels.view(id, DEMO_LINK_SECRET)]);
       const v = views[0];
-      return invoice.status === "Funded" && v !== undefined && !v.locked && v.squares?.left === PARCEL_FREE_SQUARES;
+      return invoice.status === "Funded" && v !== undefined && !v.locked && v.samples?.left === PARCEL_FREE_SAMPLES;
     },
     hand: (account, current, next) => service.handOver(account, current, next),
   });
@@ -191,9 +201,14 @@ async function main(): Promise<void> {
         console.log(`[api] deposit box of invoice #${r.invoiceId} locked into escrow (${r.txHash})`);
       })
       .then(() => autopay.sweep())
+      .then(() => service.settlement.sweep())
       .catch((e: unknown) => console.warn(`[api] deposit box sweep failed: ${errorMessage(e)}`))
       .finally(() => (sweeping = false));
   }, 20_000);
+  // Room for new files: sealed ones of settled milestones go after two weeks.
+  const tidy = () => parcels.tidy().then((n) => n > 0 && console.log(`[api] deleted ${n} sealed files of settled milestones`), (e: unknown) => console.warn(`[api] old files could not be deleted: ${errorMessage(e)}`));
+  setTimeout(() => void tidy(), 60_000);
+  setInterval(() => void tidy(), 6 * 3_600_000);
   // PORT=0 picks a free ephemeral port; the log line reports the real one.
   const port = Number(process.env.PORT ?? 8788);
   const host = process.env.HOST ?? "0.0.0.0";

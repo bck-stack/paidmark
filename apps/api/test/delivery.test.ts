@@ -14,7 +14,7 @@ import {
   HttpStore,
   MemoryStore,
   RETRY_MS,
-  deliveryKey,
+  deliverySecret,
   endpointProblem,
   isPublicAddress,
   makeSender,
@@ -230,11 +230,18 @@ describe("webhook delivery", () => {
     expect(warn.mock.calls[0]![0]).toContain("3 in a row");
   });
 
-  it("keeps the generated signing key across restarts and prefers the configured one", async () => {
-    const store = new MemoryStore();
-    const a = await deliveryKey(store, undefined);
-    expect((await deliveryKey(store, undefined)).equals(a)).toBe(true);
-    expect((await deliveryKey(store, "configured-key")).toString()).toBe("configured-key");
+  it("keeps its own signing key in a file beside the store, and never runs a remote store without a configured one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "delivery-"));
+    try {
+      const file = join(dir, "deep", "delivery.key");
+      const a = deliverySecret(undefined, "file", file);
+      expect(a).toHaveLength(32);
+      expect(deliverySecret(undefined, "file", file).equals(a)).toBe(true);
+      expect(deliverySecret("configured-key", "remote", file).toString()).toBe("configured-key");
+      expect(() => deliverySecret(undefined, "remote", file)).toThrow("PAIDMARK_WEBHOOK_SECRET");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("the remote store sends its token and reports a refusal", async () => {

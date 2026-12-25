@@ -40,6 +40,7 @@ const sig = {
   clientDataJsonBase64: "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0=",
 };
 
+const PREPARED = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const calls: { name: string; args: unknown[] }[] = [];
 /** The cancel code the stub service accepts (the real one is an HMAC of the channel seed). */
 const CANCEL_OK = "c0".repeat(16);
@@ -120,13 +121,18 @@ const stub: ApiService = {
   }),
   getPasskey: rec("getPasskey", (accountId) => {
     if (accountId === "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA") throw new HttpError(404, "not a passkey account", "PasskeyAccountNotFound");
-    return { accountId: accountId as string, credentialIdHex: "0102", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: "cd".repeat(32), guardian: G, guardianIsApiGuardian: true, authCount: 2, rotationCount: 0, createdLedger: 9 };
+    return { accountId: accountId as string, credentialIdHex: "0102", publicKeyHex: "04" + "ab".repeat(64), rpIdHashHex: "cd".repeat(32), guardian: G, guardianIsApiGuardian: true, recoveryDelaySecs: 60, requireVerification: false, recovery: null, authCount: 2, rotationCount: 0, createdLedger: 9 };
   }),
-  rotatePasskey: rec("rotatePasskey", (input) => {
+  recoverPasskey: rec("recoverPasskey", (input) => {
     const i = input as { accountId: string; newCredentialId: string; newPublicKey: string; recoveryCode: string };
     if (i.recoveryCode === "00".repeat(16)) throw new HttpError(403, "recovery code does not match this account", "InvalidRecoveryCode");
-    return { txHash: tx.txHash, explorerUrl: "x", accountId: i.accountId, newCredentialId: i.newCredentialId, oldCredentialId: "0102", newPublicKey: i.newPublicKey, guardian: G, rotationCount: 1, cpuInstructions: 7, feeBumped: true, tx };
+    return { txHash: tx.txHash, accountId: i.accountId, newCredentialId: i.newCredentialId, oldCredentialId: "0102", newPublicKey: i.newPublicKey, guardian: G, readyAt: 1_800_000_000, waitSecs: 60, tx };
   }),
+  finishRecovery: rec("finishRecovery", (accountId) => ({ accountId: accountId as string, newCredentialId: "a1", rotationCount: 1, txHash: tx.txHash, tx })),
+  prepareCancelRecovery: rec("prepareCancelRecovery", { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: "cancel_recovery", expiresAtLedger: 1 }),
+  settleDelivery: rec("settleDelivery", { txHash: tx.txHash, tx, receipt: { milestone_index: 0 } as never }),
+  proveBadPiece: rec("proveBadPiece", { txHash: tx.txHash, tx, returnedStroops: "10" }),
+  followAward: rec("followAward", undefined),
   verifyPasskey: rec("verifyPasskey", (input) => {
     if ((input as { challengeHex32: string }).challengeHex32 === "ee".repeat(32)) {
       throw new PaidmarkContractError("HostError: Error(Contract, #26)");
@@ -202,8 +208,8 @@ const stub: ApiService = {
     return { requestId: "r", challengeHex32: "00".repeat(32), signer: C, action: `${action}(${id}, ${idx})`, expiresAtLedger: 1 };
   }),
   openOffer: rec("openOffer", (id) => {
-    if (id === 1002) throw new HttpError(409, "open_offer rejected in simulation: SealedOfferMismatch", "SealedOfferMismatch");
-    return { settled: true, txHash: "ab".repeat(32), tx: {} } as never;
+    if (id === 1002) throw new HttpError(409, "open_offers rejected in simulation: SealedOfferMismatch", "SealedOfferMismatch");
+    return { opened: { settled: true, txHash: "ab".repeat(32), tx: {} } } as never;
   }),
   settleLapsedDispute: rec("settleLapsedDispute", () => ({ txHash: "ab".repeat(32), tx: {}, receipt: { milestone_index: 0 } })),
   claimMilestone: rec("claimMilestone", (id) => {
@@ -398,18 +404,24 @@ describe("CAP-71 guardian recovery endpoints", () => {
     expect((await get("/api/passkey/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")).status).toBe(404);
   });
 
-  it("POST /api/passkey/rotate forwards a valid rotation and returns the tx on the same account", async () => {
+  it("POST /api/passkey/recover proposes the new key and says when it takes over", async () => {
     const body = { accountId: C, newCredentialId: "a1b2c3", newPublicKey: newPk, newRpId: "localhost", recoveryCode: "ab".repeat(16) };
-    const r = await post("/api/passkey/rotate", body);
+    const r = await post("/api/passkey/recover", body);
     expect(r.status).toBe(200);
-    expect(calls.at(-1)).toEqual({ name: "rotatePasskey", args: [body] });
+    expect(calls.at(-1)).toEqual({ name: "recoverPasskey", args: [body] });
     const j = await r.json();
-    expect(j).toMatchObject({ accountId: C, newCredentialId: "a1b2c3", oldCredentialId: "0102", feeBumped: true, txHash: tx.txHash });
-    expect(j.explorerUrl).toBeTruthy();
-    expect(j.cpuInstructions).toBeGreaterThan(0);
+    expect(j).toMatchObject({ accountId: C, newCredentialId: "a1b2c3", oldCredentialId: "0102", readyAt: 1_800_000_000, waitSecs: 60, txHash: tx.txHash });
   });
 
-  it("POST /api/passkey/rotate validates its body before calling the service", async () => {
+  it("finishes and stops a recovery, both only for a passkey account", async () => {
+    expect(await (await post("/api/passkey/recover/finish", { accountId: C })).json()).toMatchObject({ accountId: C, rotationCount: 1 });
+    expect(calls.filter((c) => c.name === "finishRecovery").at(-1)?.args).toEqual([C]);
+    expect(await (await post("/api/passkey/recover/cancel/prepare", { accountId: C })).json()).toMatchObject({ requestId: "r", signer: C });
+    expect((await post("/api/passkey/recover/cancel/submit", { requestId: PREPARED, ...sig })).status).toBe(200);
+    for (const path of ["finish", "cancel/prepare"]) expect((await post(`/api/passkey/recover/${path}`, { accountId: G })).status).toBe(400);
+  });
+
+  it("POST /api/passkey/recover validates its body before calling the service", async () => {
     const before = calls.length;
     const good = { accountId: C, newCredentialId: "a1", newPublicKey: newPk, recoveryCode: "ab".repeat(16) };
     for (const bad of [
@@ -422,15 +434,15 @@ describe("CAP-71 guardian recovery endpoints", () => {
       { ...good, recoveryCode: "short" },
       { accountId: C, newCredentialId: "a1", newPublicKey: newPk },
     ]) {
-      const r = await post("/api/passkey/rotate", bad);
+      const r = await post("/api/passkey/recover", bad);
       expect(r.status).toBe(400);
       expect((await r.json()).code).toBe("ValidationError");
     }
     expect(calls.length).toBe(before);
   });
 
-  it("POST /api/passkey/rotate maps a wrong recovery code to 403", async () => {
-    const r = await post("/api/passkey/rotate", { accountId: C, newCredentialId: "a1", newPublicKey: newPk, recoveryCode: "00".repeat(16) });
+  it("POST /api/passkey/recover maps a wrong recovery code to 403", async () => {
+    const r = await post("/api/passkey/recover", { accountId: C, newCredentialId: "a1", newPublicKey: newPk, recoveryCode: "00".repeat(16) });
     expect(r.status).toBe(403);
     expect((await r.json()).code).toBe("InvalidRecoveryCode");
   });
@@ -700,10 +712,10 @@ describe("contractor review window endpoints", () => {
     expect(calls.at(-1)).toEqual({ name: "milestonePrepare", args: [1003, 0, "seal", { side: "studio", seal: "ab".repeat(32) }] });
     expect((await post("/api/invoices/1003/milestones/0/seal/prepare", { side: "studio", seal: "ab" })).status).toBe(400);
     const open = { side: "client", studioBps: 6500, salt: "07".repeat(32) };
-    expect(await (await post("/api/invoices/1003/milestones/0/open-offer", open)).json()).toMatchObject({ settled: true });
+    expect(await (await post("/api/invoices/1003/milestones/0/open-offers", open)).json()).toMatchObject({ opened: { settled: true } });
     expect(calls).toContainEqual({ name: "openOffer", args: [1003, 0, "client", 6500, "07".repeat(32)] });
-    expect((await post("/api/invoices/1003/milestones/0/open-offer", { ...open, salt: "07" })).status).toBe(400);
-    expect((await post("/api/invoices/1002/milestones/0/open-offer", open)).status).toBe(409);
+    expect((await post("/api/invoices/1003/milestones/0/open-offers", { ...open, salt: "07" })).status).toBe(400);
+    expect((await post("/api/invoices/1002/milestones/0/open-offers", open)).status).toBe(409);
     expect(calls).toContainEqual({ name: "settleLapsedDispute", args: [1003] });
     expect((await post("/api/invoices/1003/milestones/0/resolve/prepare")).status).toBe(400);
     expect((await post("/api/invoices/1003/milestones/9/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(400);
@@ -711,6 +723,23 @@ describe("contractor review window endpoints", () => {
     expect((await post("/api/invoices/1001/milestones/0/deliver/prepare", { fileHash: "ab".repeat(32) })).status).toBe(409);
     const sub = await post("/api/invoices/1003/milestones/submit", { requestId: "nope" });
     expect(sub.status).toBe(400);
+  });
+
+  it("pays for an opened file with the client's secret, and carries the proof of a bad piece", async () => {
+    const secret = "5c".repeat(32);
+    expect((await post("/api/invoices/1003/milestones/0/settle", { secret })).status).toBe(200);
+    expect(calls).toContainEqual({ name: "settleDelivery", args: [1003, 0, secret] });
+    expect((await post("/api/invoices/1003/milestones/0/settle")).status).toBe(200);
+    expect(calls).toContainEqual({ name: "settleDelivery", args: [1003, 0, null] });
+    expect((await post("/api/invoices/1003/milestones/0/settle", { secret: "5c" })).status).toBe(400);
+
+    const bad = { piece: 7, sealed: Buffer.alloc(4096, 1).toString("base64"), plainHash: "aa".repeat(32), path: ["bb".repeat(32), "cc".repeat(32)] };
+    expect(await (await post("/api/invoices/1003/milestones/0/bad-piece", bad)).json()).toMatchObject({ returnedStroops: "10" });
+    const sent = calls.filter((c) => c.name === "proveBadPiece").at(-1)!.args[2] as { piece: number; sealed: Uint8Array; path: Uint8Array[] };
+    expect([sent.piece, sent.sealed.length, sent.path.map((h) => h[0])]).toEqual([7, 4096, [0xbb, 0xcc]]);
+    for (const wrong of [{ ...bad, sealed: Buffer.alloc(5000).toString("base64") }, { ...bad, path: ["bb"] }, { ...bad, piece: -1 }]) {
+      expect((await post("/api/invoices/1003/milestones/0/bad-piece", wrong)).status).toBe(400);
+    }
   });
 
   it("claim relays claim_milestone_after_review and maps review errors to 422", async () => {

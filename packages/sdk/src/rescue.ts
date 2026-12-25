@@ -3,17 +3,21 @@
  * no API, no website, no arbiter. The recovery key signs, pays the network fee and talks to a
  * public Stellar RPC server directly.
  *
- * The account contract lets its guardian do one thing, `rotate_passkey`. So a rescue is always
- * two steps: the recovery key puts a new passkey on the account, and that passkey signs.
+ * The account contract lets its guardian do one thing, `propose_recovery`: name another passkey.
+ * That one takes over after the waiting time of the account, during which the passkey in use can
+ * stop it. So a stolen recovery file does not take the account at once.
  *
  * Imports the Stellar SDK; the web app loads this module only when somebody needs it.
  */
 import { Keypair } from "@stellar/stellar-sdk";
-import { bytesEqual, hexToBytes } from "./bytes.js";
+import { p256 } from "@noble/curves/nist.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { base64UrlEncode, bytesEqual, bytesToHex, hexToBytes, utf8 } from "./bytes.js";
 import { PaidmarkContractError, parseContractErrorCode } from "./errors.js";
 import { isPayoutAddress, type RecoveryFile } from "./recovery-file.js";
 import { PaidmarkStellar, TESTNET, friendbotFund, scv, type InvokeResult } from "./stellar.js";
-import { createSoftwarePasskey, rpIdHash, signWithSoftwarePasskey } from "./webauthn.js";
+import { importSoftwarePasskey, rpIdHash, signWithSoftwarePasskey, type SoftwarePasskey } from "./webauthn.js";
 
 export { PaidmarkStellar } from "./stellar.js";
 
@@ -28,12 +32,18 @@ export interface RescueAccount {
   credentialIdHex: string;
   rpIdHashHex: string | null;
   rotationCount: number;
+  /** Waiting time between a proposal and the new key. */
+  recoveryDelaySecs: number;
+  /** A key somebody proposed; it takes over at `readyAt` (Unix seconds). */
+  pending: { publicKeyHex: string; readyAt: number } | null;
+  publicKeyHex: string;
   /** Tokens with a balance above zero. */
   holds: HeldToken[];
 }
 
 export interface MovedMoney {
-  rotation: InvokeResult;
+  /** Transactions that put the key of the file on the account; empty when it was there already. */
+  recovery: InvokeResult[];
   sent: (HeldToken & { txHash: string; explorerUrl: string })[];
   failed: (HeldToken & { reason: string })[];
 }
@@ -68,8 +78,9 @@ export function newRecoveryKey(): { address: string; secret: string } {
 
 /** Reads the account from the ledger. */
 export async function lookAtAccount(chain: Chain, account: string): Promise<RescueAccount> {
-  const [signer, ...amounts] = await Promise.all([
-    chain.read<{ credential_id: string; guardian: string | null; rp_id_hash: string | null; rotation_count: number }>(account, "get_signer"),
+  const [signer, recovery, ...amounts] = await Promise.all([
+    chain.read<{ credential_id: string; public_key: string; guardian: string | null; recovery_delay_secs: number; rp_id_hash: string | null; rotation_count: number }>(account, "get_signer"),
+    chain.read<{ public_key: string; ready_at: string } | null>(account, "get_recovery"),
     ...TOKENS.map((t) => chain.tokenBalance(t.tokenId, account)),
   ]);
   return {
@@ -77,6 +88,9 @@ export async function lookAtAccount(chain: Chain, account: string): Promise<Resc
     credentialIdHex: signer.value.credential_id,
     rpIdHashHex: signer.value.rp_id_hash ?? null,
     rotationCount: Number(signer.value.rotation_count),
+    recoveryDelaySecs: Number(signer.value.recovery_delay_secs),
+    pending: recovery.value && { publicKeyHex: recovery.value.public_key, readyAt: Number(recovery.value.ready_at) },
+    publicKeyHex: signer.value.public_key,
     holds: TOKENS.map((t, i) => ({ ...t, amount: amounts[i]! })).filter((t) => t.amount > 0n),
   };
 }
@@ -104,31 +118,73 @@ async function openAccount(chain: Chain, key: Keypair): Promise<void> {
   throw new Error("Stellar has not opened the account of the recovery key yet. Try again in a minute.");
 }
 
-const rotate = (chain: Chain, account: string, key: Keypair, next: { credentialId: Uint8Array; publicKey: Uint8Array }): Promise<InvokeResult> =>
+const propose = (chain: Chain, account: string, key: Keypair, next: { credentialId: Uint8Array; publicKey: Uint8Array }): Promise<InvokeResult> =>
   chain.invoke({
     source: key,
     contractId: account,
-    method: "rotate_passkey",
+    method: "propose_recovery",
     args: [scv.bytes(next.credentialId), scv.bytes(next.publicKey)],
     signers: { [account]: { kind: "delegates", delegates: [key] } },
   });
 
-/** Puts a new passkey on the account. The old one stops working in the same transaction. */
-export async function swapPasskey(chain: Chain, file: RecoveryFile, next: { credentialId: Uint8Array; publicKey: Uint8Array }): Promise<InvokeResult> {
+/** Names a new passkey for the account. It takes over at `readyAt` (Unix seconds), with `finishRecovery`. */
+export async function proposePasskey(chain: Chain, file: RecoveryFile, next: { credentialId: Uint8Array; publicKey: Uint8Array }): Promise<{ result: InvokeResult; readyAt: number }> {
   const key = await guardianKey(chain, file);
   await openAccount(chain, key);
-  return rotate(chain, file.account, key, next);
+  const result = await propose(chain, file.account, key, next);
+  return { result, readyAt: Number(result.returnValue) };
 }
+
+/** Puts the proposed passkey on the account once its time has come. The old one stops working in the same transaction. */
+export async function finishRecovery(chain: Chain, file: RecoveryFile): Promise<InvokeResult> {
+  if (!file.recoveryKey) throw new Error("This file holds a code for Paidmark's recovery helper, not a key of your own.");
+  const key = Keypair.fromSecret(file.recoveryKey);
+  await openAccount(chain, key);
+  for (let tries = 5; ; tries--) {
+    try {
+      return await chain.invoke({ source: key, contractId: file.account, method: "finish_recovery", args: [], signers: {} });
+    } catch (e) {
+      // The ledger's clock moves with every new ledger, about 5 seconds behind this one.
+      if (tries <= 0 || !(e instanceof PaidmarkContractError) || e.errorName !== "RecoveryNotReady") throw e;
+      await wait(5_000);
+    }
+  }
+}
+
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The passkey that moves the money out. It follows from the recovery key, so the same file finds
+ * it again after the waiting time, on any device.
+ */
+export async function rescuePasskey(file: RecoveryFile): Promise<SoftwarePasskey> {
+  for (let n = 0; ; n++) {
+    const scalar = hmac(sha256, utf8(file.recoveryKey!), utf8(`paidmark-rescue-key-v1:${file.account}:${n}`));
+    if (!p256.utils.isValidSecretKey(scalar)) continue;
+    const pub = p256.getPublicKey(scalar, false);
+    const [d, x, y] = [scalar, pub.slice(1, 33), pub.slice(33)].map(base64UrlEncode);
+    return importSoftwarePasskey({
+      credentialIdHex: bytesToHex(sha256(pub).slice(0, 16)),
+      publicKeyHex: bytesToHex(pub),
+      rpId: file.rpId,
+      privateJwk: { kty: "EC", crv: "P-256", d: d!, x: x!, y: y!, ext: true, key_ops: ["sign"] },
+    });
+  }
+}
+
+/** Below this the page waits for the ledger itself; above it the owner comes back later with the file. */
+const STAY_SECS = 150;
 
 /**
  * Sends everything the account holds to `to`. Each transfer is tried in a simulation first, so an
- * address that cannot take the money is found before the old passkey is replaced. The passkey
- * made for the transfers is thrown away afterwards; run it again for money that arrives later.
+ * address that cannot take the money is found before the old passkey is replaced. On an account
+ * with a long waiting time the first call only starts the wait and returns `waitUntil`; the same
+ * call afterwards moves the money. Run it again for money that arrives later.
  */
-export async function moveMoney(chain: Chain, file: RecoveryFile, to: string, onStep: (text: string) => void = () => {}): Promise<MovedMoney> {
+export async function moveMoney(chain: Chain, file: RecoveryFile, to: string, onStep: (text: string) => void = () => {}): Promise<MovedMoney | { waitUntil: number }> {
   if (!isPayoutAddress(to)) throw new Error("Enter a Stellar address that starts with G or C.");
   if (to === file.account) throw new Error("This is the account itself. Enter the address that should receive the money.");
-  const [key, { holds }] = await Promise.all([guardianKey(chain, file), lookAtAccount(chain, file.account)]);
+  const [key, { holds, pending, publicKeyHex }] = await Promise.all([guardianKey(chain, file), lookAtAccount(chain, file.account)]);
   if (holds.length === 0) throw new Error("This account holds no money.");
   const argsOf = (t: HeldToken) => [scv.address(file.account), scv.address(to), scv.i128(t.amount)];
   const failed: MovedMoney["failed"] = [];
@@ -144,9 +200,26 @@ export async function moveMoney(chain: Chain, file: RecoveryFile, to: string, on
   if (ready.length === 0) throw new Error(`${to} cannot receive this money: ${failed.map((f) => `${f.symbol}: ${f.reason}`).join("; ")}`);
 
   await openAccount(chain, key);
-  onStep("Replacing the lost key");
-  const passkey = await createSoftwarePasskey(file.rpId);
-  const rotation = await rotate(chain, file.account, key, passkey);
+  const passkey = await rescuePasskey(file);
+  const mine = bytesToHex(passkey.publicKey);
+  const recovery: InvokeResult[] = [];
+  if (publicKeyHex !== mine) {
+    let readyAt = pending?.publicKeyHex === mine ? pending.readyAt : 0;
+    if (!readyAt) {
+      onStep("Asking for a new key");
+      const asked = await propose(chain, file.account, key, passkey);
+      recovery.push(asked);
+      readyAt = Number(asked.returnValue);
+    }
+    const left = readyAt - Date.now() / 1000;
+    if (left > STAY_SECS) return { waitUntil: readyAt };
+    if (left > 0) {
+      onStep(`Waiting ${Math.ceil(left)} seconds, in which the old key could still stop this`);
+      await wait(left * 1000);
+    }
+    onStep("Replacing the lost key");
+    recovery.push(await finishRecovery(chain, file));
+  }
   const sent: MovedMoney["sent"] = [];
   for (const t of ready) {
     onStep(`Sending ${t.symbol}`);
@@ -163,5 +236,5 @@ export async function moveMoney(chain: Chain, file: RecoveryFile, to: string, on
       failed.push({ ...t, reason: reasonOf(e) });
     }
   }
-  return { rotation, sent, failed };
+  return { recovery, sent, failed };
 }

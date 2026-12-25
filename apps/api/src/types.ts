@@ -55,7 +55,7 @@ export interface RoleKeys {
   feeSponsor: string;
   /** `PAIDMARK_ARBITER_SECRET`: `reconcile_direct_muxed_deposit`, `refund_unallocated_deposit`, `resolve_dispute`. */
   escrowArbiter: string;
-  /** `PAIDMARK_GUARDIAN_SECRET`: CAP-71 demo recovery guardian, `rotate_passkey` only. */
+  /** `PAIDMARK_GUARDIAN_SECRET`: CAP-71 demo recovery guardian, `propose_recovery` only. */
   recoveryGuardian: string;
   /** `PAIDMARK_CHANNEL_SECRET`: inner transaction source and creator of relayer invoices. */
   relayerChannel: string;
@@ -201,8 +201,18 @@ export interface MilestoneReviewJson {
   file_hash: string | null;
   /** SHA-256 of the key the delivered file is locked with; null when it is not locked. */
   key_hash: string | null;
-  /** That key, once the milestone was paid with it. */
+  /** Root of the tree over the pieces of the locked file. */
+  pieces_root: string | null;
+  /** That key, once the money for the file was set aside. */
   file_key: string | null;
+  /** The decision that set money aside for a locked file: the contractor's part, when, and when the file was opened. "0" when not. */
+  award_bps: number | null;
+  awarded_at: string;
+  opened_at: string;
+  /** Until when the key may come or, once the file is open, until when it can be checked. */
+  award_ends_at: string;
+  /** SHA-256 of the secret with which the client's device confirms the opened file. */
+  award_confirm: string | null;
   /** The contractor's part, in basis points, that each side would accept (`offer_split`). */
   payer_offer: number | null;
   contractor_offer: number | null;
@@ -217,8 +227,9 @@ export type MilestoneAction = "deliver" | "dispute" | "resolve" | "offer" | "sea
 export interface MilestoneDetails {
   /** `deliver` */
   fileHash?: string;
-  /** `deliver`: SHA-256 of the key the file is locked with. */
+  /** `deliver`: SHA-256 of the key the file is locked with, and the root over its pieces. */
   keyHash?: string;
+  piecesRoot?: string;
   /** `seal`: hash of the sealed split, or null to withdraw it. */
   seal?: string | null;
   /** `resolve` */
@@ -402,6 +413,10 @@ export interface DeployPasskeyInput {
   enableGuardian?: boolean;
   /** Explicit CAP-71 recovery guardian (`G...` or `C...`). */
   guardian?: string;
+  /** How long the owner can stop a new key that the guardian proposes; two days when absent. */
+  recoveryDelaySecs?: number;
+  /** Accept only signatures made with a fingerprint, a face or a PIN. */
+  requireVerification?: boolean;
 }
 
 export interface DeployPasskeyResult {
@@ -411,9 +426,9 @@ export interface DeployPasskeyResult {
   rpIdHashHex: string | null;
   /** Active CAP-71 recovery guardian of the account (null: none). */
   guardian: string | null;
-  /** True when the guardian is this API's recovery guardian key, so `POST /api/passkey/rotate` can recover it. */
+  /** True when the guardian is this API's recovery guardian key, so `POST /api/passkey/recover` can recover it. */
   guardianIsApiGuardian: boolean;
-  /** Needed for `POST /api/passkey/rotate`; only returned for a fresh deploy with the API guardian. */
+  /** Needed for `POST /api/passkey/recover`; only returned for a fresh deploy with the API guardian. */
   recoveryCode: string | null;
   tx: TxInfo | null;
   txHash: string | null;
@@ -430,12 +445,16 @@ export interface PasskeyAccountInfo {
   rpIdHashHex: string | null;
   guardian: string | null;
   guardianIsApiGuardian: boolean;
+  recoveryDelaySecs: number;
+  requireVerification: boolean;
+  /** A new key somebody proposed. It takes over at `readyAt` (Unix seconds) unless the owner stops it. */
+  recovery: { credentialIdHex: string; publicKeyHex: string; readyAt: number } | null;
   authCount: number;
   rotationCount: number;
   createdLedger: number;
 }
 
-export interface RotatePasskeyInput {
+export interface RecoverPasskeyInput {
   accountId: string;
   /** Hex credential id of the replacement passkey. */
   newCredentialId: string;
@@ -447,17 +466,24 @@ export interface RotatePasskeyInput {
   recoveryCode: string;
 }
 
-export interface RotatePasskeyResult {
-  txHash: string;
-  explorerUrl: string;
+/** A proposed key. `POST /api/passkey/recover/finish` puts it on the account from `readyAt` on. */
+export interface RecoverPasskeyResult {
   accountId: string;
   newCredentialId: string;
-  oldCredentialId: string;
   newPublicKey: string;
+  oldCredentialId: string;
   guardian: string;
+  readyAt: number;
+  waitSecs: number;
+  txHash: string;
+  tx: TxInfo;
+}
+
+export interface FinishRecoveryResult {
+  accountId: string;
+  newCredentialId: string;
   rotationCount: number;
-  cpuInstructions: number;
-  feeBumped: boolean;
+  txHash: string;
   tx: TxInfo;
 }
 
@@ -638,7 +664,10 @@ export interface ApiService {
   getInvoice(id: number): Promise<InvoiceDetail>;
   deployPasskey(input: DeployPasskeyInput): Promise<DeployPasskeyResult>;
   getPasskey(accountId: string): Promise<PasskeyAccountInfo>;
-  rotatePasskey(input: RotatePasskeyInput): Promise<RotatePasskeyResult>;
+  recoverPasskey(input: RecoverPasskeyInput): Promise<RecoverPasskeyResult>;
+  finishRecovery(accountId: string): Promise<FinishRecoveryResult>;
+  /** `cancel_recovery` for the passkey in use to sign; sent with `submitPrepared`. */
+  prepareCancelRecovery(accountId: string): Promise<PrepareInfo>;
   verifyPasskey(input: {
     accountAddress?: string;
     publicKeyHex65?: string;
@@ -649,7 +678,8 @@ export interface ApiService {
   fundDemo(id: number, payWith?: PaySymbol): Promise<{ txHash: string; tx: TxInfo; muxedAddress: string; fundedStroops: string; lockedRate: string; topUpTxHash: string | null }>;
   fundWarm(id: number, payWith?: PaySymbol): Promise<{ topUpTxHash: string | null }>;
   fundPrepare(id: number, payer: string, payWith?: PaySymbol): Promise<PrepareInfo>;
-  releasePrepare(id: number, milestoneIndex: number): Promise<PrepareInfo>;
+  /** `confirmHash` is the SHA-256 of a secret on the client's device, which confirms a locked file after its check. */
+  releasePrepare(id: number, milestoneIndex: number, confirmHash?: string): Promise<PrepareInfo>;
   submitPrepared(requestId: string, sig: WebAuthnSigDataJson | WalletSigJson): Promise<{ action: string; signedBy: "passkey" | "wallet"; txHash: string; tx: TxInfo; result: unknown }>;
   releaseDemo(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   /** `execute: true` cancels via `cancel_invoice` and needs the invoice's `cancelCode`. */
@@ -679,13 +709,22 @@ export interface ApiService {
   /** `fileHash` (SHA-256 hex) is what `deliver` commits to on-chain. */
   milestonePrepare(id: number, milestoneIndex: number, action: MilestoneAction, details?: MilestoneDetails): Promise<PrepareInfo>;
   /** Permissionless once a dispute is past its deadline: the split the invoice names applies. */
-  /** Opens a sealed offer with its number and salt; `settled` when the two offers overlapped and the money moved. */
-  openOffer(id: number, milestoneIndex: number, side: "client" | "studio", studioBps: number, saltHex: string): Promise<{ settled: boolean; txHash: string; tx: TxInfo }>;
-  settleLapsedDispute(id: number): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>;
+  /** One side's sealed number for the desk. With both here one transaction opens them; `opened` is null until then. */
+  openOffer(id: number, milestoneIndex: number, side: "client" | "studio", studioBps: number, saltHex: string): Promise<{ opened: { settled: boolean; txHash: string; tx: TxInfo } | null }>;
+  /** Pays for an opened file with the secret of the client's device, or without it once the check time is over. */
+  settleDelivery(id: number, milestoneIndex: number, secretHex: string | null): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>;
+  /** Proves one piece of the opened file wrong; the money goes back. */
+  proveBadPiece(id: number, milestoneIndex: number, bad: { piece: number; sealed: Uint8Array; plainHash: Uint8Array; path: Uint8Array[] }): Promise<{ txHash: string; tx: TxInfo; returnedStroops: string }>;
+  /** Looks whether a decision set money aside for a locked file, and opens the file. */
+  followAward(id: number, milestoneIndex: number): Promise<void>;
+  /** Set by the app: told about money that moved without a request waiting for it. */
+  onSwept?: (kind: "paid" | "returned", id: number, milestoneIndex: number, txHash: string) => void;
+  settleLapsedDispute(id: number): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson | null }>;
   /** Demo studio invoices only: the studio delivers its next open milestone; null when there is nothing to deliver. */
   studioDeliver(id: number, fileHash: (milestoneIndex: number) => string): Promise<{ milestoneIndex: number; txHash: string; tx: TxInfo } | null>;
   /** Demo studio invoices only: the arbiter decides an open dispute. */
   studioArbitrate(id: number, milestoneIndex: number, payStudio: boolean): Promise<{ txHash: string; tx: TxInfo }>;
+  /** `receipt` is null for a locked file: its key is on the ledger now, and the payout follows after the check time. */
   claimMilestone(id: number, milestoneIndex: number): Promise<{ txHash: string; tx: TxInfo; receipt: unknown }>;
   selfTest(): Promise<SelfTestResult>;
   receipt(id: number): Promise<ReceiptInfo>;

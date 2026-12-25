@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
@@ -45,8 +45,9 @@ export interface LedgerEvent {
 
 export interface DeliveryStore {
   list(prefix: string): Promise<{ key: string; value: unknown }[]>;
+  /** `null` deletes the entry. */
   put(key: string, value: unknown): Promise<void>;
-  /** Bytes that are read back one at a time, apart from the records `list` returns. */
+  /** Bytes that are read back one at a time, apart from the records `list` returns. None at all deletes the entry. */
   putBytes(key: string, bytes: Uint8Array): Promise<void>;
   getBytes(key: string): Promise<Uint8Array | null>;
 }
@@ -59,10 +60,12 @@ export class MemoryStore implements DeliveryStore {
     return [...this.map].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) }));
   }
   async put(key: string, value: unknown) {
-    this.map.set(key, structuredClone(value));
+    if (value === null) this.map.delete(key);
+    else this.map.set(key, structuredClone(value));
   }
   async putBytes(key: string, bytes: Uint8Array) {
-    this.bytes.set(key, bytes.slice());
+    if (bytes.length === 0) this.bytes.delete(key);
+    else this.bytes.set(key, bytes.slice());
   }
   async getBytes(key: string) {
     return this.bytes.get(key) ?? null;
@@ -90,6 +93,7 @@ export class FileStore extends MemoryStore {
   }
   override async putBytes(key: string, bytes: Uint8Array) {
     const file = this.fileFor(key);
+    if (bytes.length === 0) return rmSync(file, { force: true });
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(`${file}.tmp`, bytes);
     renameSync(`${file}.tmp`, file);
@@ -306,7 +310,12 @@ const EVENT_TYPE: Record<string, WebhookEventType> = {
   milestone_dispute_resolved: "milestone.dispute_resolved",
   split_offered: "milestone.split_offered",
   offer_sealed: "milestone.offer_sealed",
-  offer_opened: "milestone.offer_opened",
+  offers_opened: "milestone.offers_opened",
+  milestone_awarded: "milestone.awarded",
+  delivery_opened: "milestone.opened",
+  bad_piece_proven: "milestone.bad_file",
+  unopened_reclaimed: "milestone.never_opened",
+  overpayment_returned: "invoice.overpayment_returned",
   milestone_split: "milestone.split",
   milestone_released: "milestone.released",
   invoice_refunded: "invoice.refunded",
@@ -322,7 +331,12 @@ const SUMMARY: Record<string, string> = {
   "milestone.dispute_resolved": "dispute resolved",
   "milestone.split_offered": "one side offered to split a milestone",
   "milestone.offer_sealed": "one side sealed an offer to split a milestone",
-  "milestone.offer_opened": "one side opened its sealed offer",
+  "milestone.offers_opened": "both sealed offers opened together",
+  "milestone.awarded": "money set aside for a locked file, its key is due",
+  "milestone.opened": "the locked file is open, its pieces are being checked",
+  "milestone.bad_file": "the opened file was not what was promised, the money went back",
+  "milestone.never_opened": "the key of the file never came, the money went back",
+  "invoice.overpayment_returned": "paid more than asked, the difference went back",
   "milestone.split": "milestone split between both sides",
   "milestone.released": "milestone approved and paid out",
   "invoice.completed": "completed, every milestone settled",
@@ -649,17 +663,23 @@ export class DeliveryEngine {
 }
 
 /**
- * The key that endpoint secrets are derived from. It has to outlive the
- * process, or a restart would invalidate every studio's secret: without a
- * configured one, a random key is made once and kept in the store.
+ * The secret every other one is derived from: signatures of webhooks, and the
+ * boxes that hold file keys in the store. It never goes into the store itself.
+ * On a developer's machine it gets a file of its own; a server with a remote
+ * store has to be given one.
  */
-export async function deliveryKey(store: DeliveryStore, configured: string | undefined): Promise<Buffer> {
+export function deliverySecret(configured: string | undefined, kind: string, ownFile: string): Buffer {
   if (configured) return Buffer.from(configured, "utf8");
-  const kept = (await store.list("key:delivery"))[0]?.value;
-  if (typeof kept === "string") return Buffer.from(kept, "hex");
-  const key = randomBytes(32);
-  await store.put("key:delivery", key.toString("hex"));
-  return key;
+  if (kind === "remote") throw new Error("PAIDMARK_WEBHOOK_SECRET is missing. With a remote store it has to be set, so that whoever reads the store cannot open the files in it.");
+  try {
+    return Buffer.from(readFileSync(ownFile, "utf8").trim(), "hex");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const secret = randomBytes(32);
+  mkdirSync(dirname(ownFile), { recursive: true });
+  writeFileSync(ownFile, secret.toString("hex"), { mode: 0o600 });
+  return secret;
 }
 
 export type DeliveryStatus = NonNullable<ReturnType<DeliveryEngine["status"]>>;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { auditEscrow, auditInvoice, readInvoices } from "../src/audit.js";
 import type { InvoiceJson, MilestoneReceiptJson } from "../src/deployment.js";
+import { PaidmarkContractError } from "../src/errors.js";
 import { cursorLedger, readContractEvents } from "../src/events.js";
 
 const at = (ledger: number) => `${(BigInt(ledger) << 32n) - 1n}-4294967295`;
@@ -98,11 +99,24 @@ describe("audit", () => {
     const asked: number[] = [];
     const readStored = async (_c: string, keys: unknown[]) => {
       asked.push(keys.length);
-      return [invoice(), [first], null, null, invoice({ id: "1003" }), null];
+      return [invoice(), [first], null, null, invoice({ id: "1003", released: [false, false] }), null];
     };
-    const got = await readInvoices({ ...(chain(["0"]) as object), readStored } as never, ESCROW, [1001, 1002, 1003]);
+    const read = async (_id: string, method: string) => {
+      if (method === "get_invoice") throw new PaidmarkContractError("HostError: Error(Contract, #11)");
+      return { value: [] };
+    };
+    const got = await readInvoices({ ...(chain(["0"]) as object), read, readStored } as never, ESCROW, [1001, 1002, 1003]);
     expect(asked).toEqual([6]);
     expect(got.map((s) => [s.invoice.id, s.receipts.length])).toEqual([[invoice().id, 1], ["1003", 0]]);
+  });
+
+  it("asks the contract for an archived invoice, and passes on a network error", async () => {
+    const readStored = async () => [null, null];
+    expect(await readInvoices({ ...(chain(["0"]) as object), readStored } as never, ESCROW, [1001])).toMatchObject([{ invoice: { id: invoice().id }, receipts: [first] }]);
+    const read = async () => {
+      throw new Error("no answer");
+    };
+    await expect(readInvoices({ read, readStored } as never, ESCROW, [1001])).rejects.toThrow("no answer");
   });
 
   it("compares the sum of all invoices with the contract's balance", async () => {

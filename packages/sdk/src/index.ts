@@ -13,6 +13,7 @@ export * from "./heartbeat.js";
 export * from "./recovery.js";
 export * from "./recovery-file.js";
 export * from "./parcel.js";
+export * from "./samples.js";
 export * from "./sealed-offer.js";
 export * from "./rescue.js";
 export * from "./errors.js";

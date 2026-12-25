@@ -1,5 +1,9 @@
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { errorMessage, fromE7, PARCEL_FREE_SQUARES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SQUARES_BYTES, openSealed, parcelHash, parcelProblem, unpackParcel, type LockedSale, type ParcelSlip } from "@paidmark/sdk";
+import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  PARCEL_FREE_SAMPLES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES_BYTES, checkParcel, errorMessage, fromE7, openParcel, openSample, parcelHash, sameSamples, sampleKeys, samplePieces, unpackParcel,
+  type BadPiece, type LockedSale, type OnLedger, type ParcelSlip,
+} from "@paidmark/sdk";
+import { Box } from "./box.js";
 import type { DeliveryStore } from "./delivery.js";
 import { DEMO_LINK_SECRET, type DemoWork } from "./demo-work.js";
 import { squaresProblem } from "./squares.js";
@@ -7,57 +11,89 @@ import { HttpError, type InvoiceDetail, type MilestoneReviewJson } from "./types
 
 /**
  * Deliveries of studios that bill through Paidmark. The studio's browser seals
- * the file; this desk keeps the sealed file, a preview, the squares of a
- * picture and the key. The client may take the sealed file and open a few
- * squares before paying. The key goes into the transaction that pays the
- * milestone, and the escrow contract refuses to pay without it. At the upload
- * the desk opens the file once, so a studio cannot collect for a file that
- * does not open. Whoever runs this server could read a file; the hash of the
- * slip on the ledger shows any change to it.
+ * the file piece by piece; this desk keeps the sealed pieces, a preview and,
+ * when the studio wants it so, the key. The client may take the sealed file
+ * and open a few samples before paying. The key comes out when the escrow has
+ * set the money for this milestone aside.
+ *
+ * With the key this desk opens every file once at the upload, so a studio
+ * cannot collect for a file that does not open. A studio that keeps the key
+ * on its own device hides the file from this server too; then its device
+ * answers for samples and key, and the client's check decides about the money.
  */
 
 /** Row size of the remote store. */
 const PART_BYTES = 1_000_000;
 /** The remote store holds 500 MB; its records and the base64 form need the rest. */
 const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
-export const PARCEL_BODY_LIMIT = PARCEL_MAX_FILE_BYTES + PARCEL_MAX_SQUARES_BYTES + 512 * 1024;
+/** What one studio may have here at a time. */
+const MAX_STUDIO_BYTES = 60 * 1024 * 1024;
+/** How long the sealed file stays after its milestone was settled, and how long without any news. */
+export const KEEP_SETTLED_MS = 14 * 86_400_000;
+export const KEEP_IDLE_MS = 120 * 86_400_000;
+export const PARCEL_BODY_LIMIT = PARCEL_MAX_FILE_BYTES + PARCEL_MAX_SAMPLES_BYTES + 1024 * 1024;
 
 interface Kept {
   slip: ParcelSlip;
-  /** The key, sealed with a secret that is not in the store. */
-  sealedKey: string;
+  /** The key, sealed with a secret that is not in the store. Null while only the studio has it. */
+  sealedKey: string | null;
+  /** Lead contractor of the invoice. */
+  by: string;
   parts: number;
-  /** Length of every square; all of them are one entry of the store. */
-  squareBytes: number[];
-  /** Squares the client has opened. */
+  /** Whether this server has compared the samples with the file; null when it cannot. */
+  compared: boolean | null;
+  /** Samples the client has chosen. */
   picked: number[];
+  /** Keys of samples, as the studio's device answered. */
+  given: Record<number, string[]>;
   at: string;
+  /** When the milestone was first seen settled. */
+  settledAt?: string;
+  /** The sealed file was deleted. */
+  gone?: true;
 }
 
-/** Pictures of the squares a client has opened, by number. */
-export interface OpenSquares {
-  opened: { n: number; image: string }[];
+/** What the client chose. `sealed` is base64; the page opens it with `keys` and compares it with the ledger itself. */
+export interface OpenSamples {
+  opened: { n: number; sealed: string; keys: string[] }[];
+  /** Chosen, but the studio's device has not answered yet. */
+  waiting: number[];
   left: number;
 }
 
 /** What a page may show about one delivery. Without the secret of the client's link it learns only that there is one. */
-export type ParcelView = { milestone: number; locked: true } | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; squares: OpenSquares | null; checkedAt: string };
+export type ParcelView =
+  | { milestone: number; locked: true }
+  | { milestone: number; locked: false; slip: ParcelSlip; preview: string | null; samples: OpenSamples | null; compared: boolean | null; checkedAt: string; gone: boolean };
 
 const at = (id: number, idx: number) => `${id}/${idx}`;
-const total = (sizes: number[]) => sizes.reduce((a, b) => a + b, 0);
 const dataUrl = (bytes: Uint8Array, type: string) => `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+const ledgerOf = (r: MilestoneReviewJson | undefined): OnLedger => ({ fileHash: r?.file_hash ?? null, keyHash: r?.key_hash ?? null, piecesRoot: r?.pieces_root ?? null });
+/** The money for this milestone is set aside for the contractor, so the client gets the key. */
+const awarded = (r: MilestoneReviewJson) => r.awarded_at !== "0" && (r.award_bps ?? 0) > 0;
+
+/** The ways a key can stand in a text: hex, base64 at any offset, or a list of bytes. The first part is enough, since a text may be cut short. */
+function tracesOf(keyHex: string): string[] {
+  const key = Buffer.from(keyHex, "hex");
+  const base64 = [0, 1, 2].flatMap((shift) => {
+    const whole = Buffer.concat([Buffer.alloc(shift), key]).toString("base64").slice(shift && 4, 14);
+    return [whole, whole.replace(/\+/g, "-").replace(/\//g, "_")];
+  });
+  const list = [...key.subarray(0, 5)];
+  return [keyHex.slice(0, 8), ...base64, list.join(","), list.join(", "), list.join(" ")];
+}
 
 /**
  * The network's error texts repeat the arguments of the refused call, and one
- * of them is the key of a file that nobody has paid for. Such a text ends here.
+ * of them is the key of a file. Such a text ends here.
  */
 export async function keepingKey<T>(keyHex: string | null, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
-    // A text cut short may hold only the first part of the key.
-    if (keyHex && `${errorMessage(e, 100_000)} ${String(e)}`.includes(keyHex.slice(0, 8))) {
-      throw new HttpError(422, "the network refused this approval; nothing was paid and the file stays locked", "ApprovalRefused");
+    const text = `${errorMessage(e, 100_000)} ${String(e)}`;
+    if (keyHex && (text.toLowerCase().includes(keyHex.slice(0, 8)) || tracesOf(keyHex).some((t) => text.includes(t)))) {
+      throw new HttpError(422, "the network refused to open this file; nothing was paid and it stays locked", "OpeningRefused");
     }
     throw e;
   }
@@ -70,7 +106,8 @@ export function lockedSale(invoiceId: number, detail: InvoiceDetail, views: Parc
   const waiting = reviews.findIndex((r) => !r.released && !!r.file_hash);
   const next = reviews.findIndex((r) => !r.released);
   const at = waiting >= 0 ? waiting : inv.status === "Draft" ? -1 : next >= 0 ? next : reviews.length - 1;
-  const state = inv.status === "Draft" ? "unpaid" : inv.status === "Refunded" ? "ended" : inv.status === "Completed" ? "open" : waiting >= 0 ? "locked" : "working";
+  const open = waiting >= 0 && !!reviews[waiting]!.file_key;
+  const state = inv.status === "Draft" ? "unpaid" : inv.status === "Refunded" ? "ended" : inv.status === "Completed" || open ? "open" : waiting >= 0 ? "locked" : "working";
   const step = inv.milestones[at];
   const e7 = step ? (BigInt(inv.invoice_amount_e7) * BigInt(step.bps)) / 10_000n : BigInt(inv.invoice_amount_e7);
   const view = views.find((v) => v.milestone === at);
@@ -81,33 +118,46 @@ export function lockedSale(invoiceId: number, detail: InvoiceDetail, views: Parc
 interface Delivery {
   slip: ParcelSlip;
   at: string;
+  compared: boolean | null;
+  gone: boolean;
   picked: number[];
+  given: Record<number, string[]>;
   preview: () => Promise<Uint8Array | null>;
-  squares: () => Promise<Uint8Array[]>;
+  leaves: () => Promise<Uint8Array>;
   sealed: () => Promise<Uint8Array>;
-  keyHex: () => string;
-  /** Remembers the opened squares. */
+  /** Null while only the studio has it. */
+  keyHex: () => string | null;
+  /** Remembers the chosen samples. */
   save: () => Promise<void>;
+}
+
+export interface ParcelDeskOptions {
+  store: DeliveryStore;
+  secret: Buffer;
+  escrow: string;
+  reviewOf: (invoiceId: number) => Promise<MilestoneReviewJson[] | null>;
+  /** Lead contractor of an invoice, whose files share one limit. */
+  leadOf: (invoiceId: number) => Promise<string>;
+  demo?: DemoWork | null;
+  maxTotalBytes?: number;
+  maxStudioBytes?: number;
+  now?: () => number;
 }
 
 export class ParcelDesk {
   private readonly kept = new Map<string, Kept>();
-  private readonly wrapKey: Buffer;
-  /** What visitors of the demo opened, until the next start of the server. */
+  private readonly box: Box;
+  /** What visitors of the demo chose, until the next start of the server. */
   private readonly demoPicked = new Map<string, number[]>();
-  private readonly squareCache = new Map<string, Uint8Array[]>();
+  /** Sealed files read lately; one look at a delivery asks for the same one several times. */
+  private readonly sealedCache = new Map<string, Promise<Uint8Array>>();
+  private readonly store: DeliveryStore;
+  private readonly now: () => number;
 
-  constructor(
-    private readonly store: DeliveryStore,
-    secret: Buffer,
-    private readonly escrow: string,
-    private readonly reviewOf: (invoiceId: number) => Promise<MilestoneReviewJson[] | null>,
-    /** Milestones that paid the studio something. */
-    private readonly paidOf: (invoiceId: number) => Promise<number[]>,
-    private readonly demo: DemoWork | null = null,
-    private readonly maxTotalBytes = MAX_TOTAL_BYTES,
-  ) {
-    this.wrapKey = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "paidmark-parcel-keys-v1", 32));
+  constructor(private readonly o: ParcelDeskOptions) {
+    this.store = o.store;
+    this.now = o.now ?? Date.now;
+    this.box = new Box(o.secret, "paidmark-parcel-keys-v1");
   }
 
   async load(): Promise<void> {
@@ -115,25 +165,23 @@ export class ParcelDesk {
   }
 
   private wrap(keyHex: string): string {
-    const iv = randomBytes(12);
-    const c = createCipheriv("aes-256-gcm", this.wrapKey, iv);
-    return Buffer.concat([iv, c.update(Buffer.from(keyHex, "hex")), c.final(), c.getAuthTag()]).toString("base64");
-  }
-
-  private unwrap(sealedKey: string): string {
-    const b = Buffer.from(sealedKey, "base64");
-    const d = createDecipheriv("aes-256-gcm", this.wrapKey, b.subarray(0, 12));
-    d.setAuthTag(b.subarray(-16));
-    return Buffer.concat([d.update(b.subarray(12, -16)), d.final()]).toString("hex");
+    return this.box.shut(Buffer.from(keyHex, "hex"));
   }
 
   private async onLedger(id: number, idx: number): Promise<MilestoneReviewJson> {
-    const review = (await this.reviewOf(id))?.[idx];
+    const review = (await this.o.reviewOf(id))?.[idx];
     if (!review) throw new HttpError(502, "the ledger gave no answer about this milestone, try again", "NoReview");
     return review;
   }
 
-  /** Takes one upload, after the slip's hash is on the ledger. The same delivery may be sent again. */
+  /** Bytes of the files that are still here. */
+  private used(but: string, by?: string): number {
+    let n = 0;
+    for (const [k, p] of this.kept) if (k !== but && !p.gone && (by === undefined || p.by === by)) n += p.slip.size + (p.slip.samples?.sizes ?? []).reduce((a, b) => a + b, 0);
+    return n;
+  }
+
+  /** Takes one upload, after its hashes are on the ledger. The same delivery may be sent again. */
   async accept(id: number, idx: number, body: Uint8Array): Promise<{ checkedAt: string }> {
     let parcel;
     try {
@@ -142,27 +190,35 @@ export class ParcelDesk {
       throw new HttpError(400, "this is not a delivery", "BadParcel");
     }
     const { slip } = parcel;
-    if (slip?.escrow !== this.escrow || slip.invoice !== id || slip.milestone !== idx) throw new HttpError(400, "this delivery belongs to another milestone", "BadParcel");
-    const review = await this.onLedger(id, idx);
-    let problem = await parcelProblem(parcel, review.file_hash ?? "");
-    if (!problem && review.key_hash !== slip.key) problem = "the key is not the one the contract asks for";
-    if (!problem && slip.squares) problem = await squaresProblem(await openSealed(parcel.sealed, parcel.keyHex), slip.squares, parcel.squares);
-    if (problem) throw new HttpError(422, problem, "BadParcel");
-    const known = this.kept.get(at(id, idx));
-    if (known?.slip.sealed === slip.sealed && known.slip.key === slip.key) return { checkedAt: known.at };
-    const used = [...this.kept].reduce((n, [k, p]) => (k === at(id, idx) ? n : n + p.slip.size + total(p.squareBytes)), 0);
-    const squareBytes = parcel.squares.map((s) => s.length);
-    if (used + slip.size + total(squareBytes) > this.maxTotalBytes) throw new HttpError(507, "this server has no room for more files right now", "ParcelsFull");
+    if (slip?.escrow !== this.o.escrow || slip.invoice !== id || slip.milestone !== idx) throw new HttpError(400, "this delivery belongs to another milestone", "BadParcel");
+    const checked = await checkParcel(parcel, ledgerOf(await this.onLedger(id, idx)));
+    if (checked.problem !== null) throw new HttpError(422, checked.problem, "BadParcel");
+    let compared: boolean | null = null;
+    if (checked.opened && slip.samples) {
+      const { file, samples } = checked.opened;
+      const problem = slip.samples.grid ? await squaresProblem(file, slip.samples.grid, samples) : null;
+      if (problem) throw new HttpError(422, problem, "BadParcel");
+      compared = slip.samples.grid ? true : sameSamples(file, slip.name, slip.samples.labels, samples);
+      if (compared === false) throw new HttpError(422, "the samples were not made from the locked file", "BadParcel");
+    }
+    const key = at(id, idx);
+    const known = this.kept.get(key);
+    if (known && !known.gone && known.slip.pieces === slip.pieces && known.slip.key === slip.key) return { checkedAt: known.at };
+    const by = await this.o.leadOf(id);
+    if (this.used(key, by) + parcel.sealed.length > (this.o.maxStudioBytes ?? MAX_STUDIO_BYTES)) {
+      throw new HttpError(507, `your deliveries here have reached ${(this.o.maxStudioBytes ?? MAX_STUDIO_BYTES) / 1_048_576} MB; there is room again when some of them are paid or refunded`, "StudioFull");
+    }
+    if (this.used(key) + parcel.sealed.length > (this.o.maxTotalBytes ?? MAX_TOTAL_BYTES)) throw new HttpError(507, "this server has no room for more files right now", "ParcelsFull");
     const parts = Math.ceil(parcel.sealed.length / PART_BYTES);
     // The record comes last: without it the parts of a broken upload are never read.
-    const writes = Array.from({ length: parts }, (_, i) => this.store.putBytes(`file:${at(id, idx)}/${i}`, parcel.sealed.subarray(i * PART_BYTES, (i + 1) * PART_BYTES)));
-    if (slip.preview) writes.push(this.store.putBytes(`preview:${at(id, idx)}`, parcel.preview));
-    const strip = Buffer.concat(parcel.squares);
-    for (let i = 0; i * PART_BYTES < strip.length; i++) writes.push(this.store.putBytes(`squares:${at(id, idx)}/${i}`, strip.subarray(i * PART_BYTES, (i + 1) * PART_BYTES)));
+    const writes = Array.from({ length: parts }, (_, i) => this.store.putBytes(`file:${key}/${i}`, parcel.sealed.subarray(i * PART_BYTES, (i + 1) * PART_BYTES)));
+    writes.push(this.store.putBytes(`leaves:${key}`, parcel.leaves));
+    if (slip.preview) writes.push(this.store.putBytes(`preview:${key}`, parcel.preview));
     await Promise.all(writes);
-    const kept: Kept = { slip, sealedKey: this.wrap(parcel.keyHex), parts, squareBytes, picked: [], at: new Date().toISOString() };
-    await this.store.put(`parcel:${at(id, idx)}`, kept);
-    this.kept.set(at(id, idx), kept);
+    const kept: Kept = { slip, sealedKey: parcel.keyHex && this.wrap(parcel.keyHex), by, parts, compared, picked: [], given: {}, at: new Date(this.now()).toISOString() };
+    await this.store.put(`parcel:${key}`, kept);
+    this.kept.set(key, kept);
+    this.sealedCache.delete(key);
     return { checkedAt: kept.at };
   }
 
@@ -172,80 +228,108 @@ export class ParcelDesk {
     return timingSafeEqual(hash(DEMO_LINK_SECRET), wanted) || (!!secret && timingSafeEqual(hash(secret), wanted));
   }
 
-  /** The parts of one stored entry that is cut into rows. */
-  private async rows(name: string, count: number): Promise<Buffer> {
-    const parts = await Promise.all(Array.from({ length: count }, (_, i) => this.store.getBytes(`${name}/${i}`)));
-    if (parts.some((p) => !p)) throw new HttpError(500, "a part of this file is missing", "ParcelBroken");
-    return Buffer.concat(parts as Uint8Array[]);
+  /** The sealed file of a stored delivery, put together from its rows. */
+  private rows(key: string, count: number): Promise<Uint8Array> {
+    let p = this.sealedCache.get(key);
+    if (!p) {
+      p = Promise.all(Array.from({ length: count }, (_, i) => this.store.getBytes(`file:${key}/${i}`))).then((parts) => {
+        if (parts.some((x) => !x)) throw new HttpError(500, "a part of this file is missing", "ParcelBroken");
+        return new Uint8Array(Buffer.concat(parts as Uint8Array[]));
+      });
+      this.sealedCache.set(key, p);
+      if (this.sealedCache.size > 6) this.sealedCache.delete(this.sealedCache.keys().next().value!);
+      p.catch(() => this.sealedCache.delete(key));
+    }
+    return p;
   }
 
   private async find(id: number, idx: number, review?: MilestoneReviewJson): Promise<Delivery | null> {
     const key = at(id, idx);
     const kept = this.kept.get(key);
     if (kept) {
-      const { slip, squareBytes } = kept;
+      const { slip } = kept;
+      const here = () => {
+        if (kept.gone) throw new HttpError(410, "the sealed file was deleted here some time after the milestone was settled", "ParcelGone");
+      };
       return {
         slip,
         at: kept.at,
+        compared: kept.compared,
+        gone: !!kept.gone,
         picked: kept.picked,
+        given: kept.given,
         preview: async () => (slip.preview ? this.store.getBytes(`preview:${key}`) : null),
-        squares: async () => {
-          let cut = this.squareCache.get(key);
-          if (!cut) {
-            const strip = await this.rows(`squares:${key}`, Math.ceil(total(squareBytes) / PART_BYTES));
-            let from = 0;
-            cut = squareBytes.map((n) => strip.subarray(from, (from += n)));
-            this.squareCache.set(key, cut);
-            if (this.squareCache.size > 8) this.squareCache.delete(this.squareCache.keys().next().value!);
-          }
-          return cut;
+        leaves: async () => {
+          here();
+          const leaves = await this.store.getBytes(`leaves:${key}`);
+          if (!leaves) throw new HttpError(500, "a part of this file is missing", "ParcelBroken");
+          return leaves;
         },
-        sealed: () => this.rows(`file:${key}`, kept.parts),
-        keyHex: () => this.unwrap(kept.sealedKey),
+        sealed: async () => {
+          here();
+          return this.rows(key, kept.parts);
+        },
+        keyHex: () => kept.sealedKey && this.box.open(kept.sealedKey).toString("hex"),
         save: () => this.store.put(`parcel:${key}`, kept),
       };
     }
-    if (!this.demo) return null;
+    if (!this.o.demo) return null;
     const r = review ?? (await this.onLedger(id, idx));
-    if (!r.key_hash || r.key_hash !== (await this.demo.keyHash(id, idx))) return null;
-    // The ledger says which of the two pictures it was. Neither fits when the demo had other ones at the time.
-    let parcel = await this.demo.parcel(id, idx);
-    if ((await parcelHash(parcel.slip)) !== r.file_hash) parcel = await this.demo.parcel(id, idx, true);
-    if ((await parcelHash(parcel.slip)) !== r.file_hash) return null;
-    let picked = this.demoPicked.get(key);
-    if (!picked) {
-      this.demoPicked.set(key, (picked = []));
-      if (this.demoPicked.size > 2_000) this.demoPicked.delete(this.demoPicked.keys().next().value!);
+    if (!r.key_hash || r.key_hash !== (await this.o.demo.keyHash(id, idx))) return null;
+    // The ledger says which of its files the demo studio delivered. None fits when it had other ones at the time.
+    for (const kind of this.o.demo.kinds(idx)) {
+      const parcel = await this.o.demo.parcel(id, idx, kind);
+      if ((await parcelHash(parcel.slip)) !== r.file_hash) continue;
+      let picked = this.demoPicked.get(key);
+      if (!picked) {
+        this.demoPicked.set(key, (picked = []));
+        if (this.demoPicked.size > 2_000) this.demoPicked.delete(this.demoPicked.keys().next().value!);
+      }
+      return {
+        slip: parcel.slip,
+        at: new Date(Number(r.delivered_at) * 1000).toISOString(),
+        compared: parcel.slip.keyAt === "server" ? true : null,
+        gone: false,
+        picked,
+        given: {},
+        preview: async () => parcel.preview,
+        leaves: async () => parcel.leaves,
+        sealed: async () => parcel.sealed,
+        keyHex: () => parcel.keyHex,
+        save: async () => undefined,
+      };
     }
-    return {
-      slip: parcel.slip,
-      at: new Date(Number(r.delivered_at) * 1000).toISOString(),
-      picked,
-      preview: async () => parcel.preview,
-      squares: async () => parcel.squares,
-      sealed: async () => parcel.sealed,
-      keyHex: () => parcel.keyHex,
-      save: async () => undefined,
-    };
+    return null;
   }
 
-  private async openedSquares(d: Delivery): Promise<OpenSquares | null> {
-    const grid = d.slip.squares;
-    if (!grid) return null;
-    const cut = d.picked.length > 0 ? await d.squares() : [];
-    return { opened: d.picked.map((n) => ({ n, image: dataUrl(cut[n]!, grid.type) })), left: PARCEL_FREE_SQUARES - d.picked.length };
+  private async openSamples(d: Delivery): Promise<OpenSamples | null> {
+    if (!d.slip.samples) return null;
+    const keyHex = d.keyHex();
+    const keysOf = (n: number) => (keyHex ? sampleKeys(d.slip, keyHex, n) : (d.given[n] ?? null));
+    const sealed = d.picked.length > 0 && !d.gone ? await d.sealed() : null;
+    const opened: OpenSamples["opened"] = [];
+    const waiting: number[] = [];
+    for (const n of d.picked) {
+      const keys = keysOf(n);
+      if (!keys) waiting.push(n);
+      else if (sealed) {
+        const { from, to } = samplePieces(d.slip, n);
+        opened.push({ n, sealed: Buffer.from(sealed.subarray(from, to)).toString("base64"), keys });
+      }
+    }
+    return { opened, waiting, left: PARCEL_FREE_SAMPLES - d.picked.length };
   }
 
   async view(id: number, secret: string | undefined): Promise<ParcelView[]> {
     const out: ParcelView[] = [];
-    const reviews = (await this.reviewOf(id)) ?? [];
+    const reviews = (await this.o.reviewOf(id)) ?? [];
     for (const [milestone, review] of reviews.entries()) {
       const d = review.file_hash ? await this.find(id, milestone, review) : null;
       if (!d) continue;
       if (!this.knows(d.slip, secret)) out.push({ milestone, locked: true });
       else {
-        const [preview, squares] = await Promise.all([d.preview(), this.openedSquares(d)]);
-        out.push({ milestone, locked: false, slip: d.slip, preview: preview && dataUrl(preview, d.slip.previewType!), squares, checkedAt: d.at });
+        const [preview, samples] = await Promise.all([d.preview(), this.openSamples(d)]);
+        out.push({ milestone, locked: false, slip: d.slip, preview: preview && dataUrl(preview, d.slip.previewType!), samples, compared: d.compared, checkedAt: d.at, gone: d.gone });
       }
     }
     return out;
@@ -258,16 +342,31 @@ export class ParcelDesk {
     return d;
   }
 
-  /** Opens one square of the picture for the client. The choice stays, and there are only a few. */
-  async openSquare(id: number, idx: number, n: number, secret: string | undefined): Promise<OpenSquares> {
+  /** Opens one sample for the client. The choice stays, and there are only a few. */
+  async openSample(id: number, idx: number, n: number, secret: string | undefined): Promise<OpenSamples> {
     const d = await this.mine(id, idx, secret);
-    if (!d.slip.squares || n >= d.slip.squares.hashes.length) throw new HttpError(404, "this delivery has no such square", "NoSquare");
+    if (!d.slip.samples || n >= d.slip.samples.sizes.length) throw new HttpError(404, "this delivery has no such sample", "NoSample");
     if (!d.picked.includes(n)) {
-      if (d.picked.length >= PARCEL_FREE_SQUARES) throw new HttpError(409, `you have opened your ${PARCEL_FREE_SQUARES} squares; the rest opens with the payment`, "SquaresUsed");
+      if (d.picked.length >= PARCEL_FREE_SAMPLES) throw new HttpError(409, `you have opened your ${PARCEL_FREE_SAMPLES} samples; the rest opens when you approve`, "SamplesUsed");
       d.picked.push(n);
       await d.save();
     }
-    return (await this.openedSquares(d))!;
+    return (await this.openSamples(d))!;
+  }
+
+  /** The answer of a studio's device about one sample its client chose. The keys prove themselves: they open what the ledger names. */
+  async giveSample(id: number, idx: number, n: number, keys: string[]): Promise<{ taken: true }> {
+    const kept = this.kept.get(at(id, idx));
+    if (!kept?.picked.includes(n)) throw new HttpError(409, "the client has not chosen this sample", "NotChosen");
+    if (!kept.given[n]) {
+      const d = (await this.find(id, idx))!;
+      const [leaves, sealed] = await Promise.all([d.leaves(), d.sealed()]);
+      const { from, to } = samplePieces(kept.slip, n);
+      if (!openSample(kept.slip, leaves, n, sealed.subarray(from, to), keys)) throw new HttpError(422, "these keys do not open the sample", "WrongKey");
+      kept.given[n] = keys;
+      await d.save();
+    }
+    return { taken: true };
   }
 
   /** The sealed file. It is worthless without the key, so the client may have it before paying. */
@@ -275,20 +374,78 @@ export class ParcelDesk {
     return (await this.mine(id, idx, secret)).sealed();
   }
 
-  /**
-   * The key for the transaction that pays this milestone. Null when the file
-   * was not locked, or went another way than through this server.
-   */
+  /** The two hashes of every piece, which lead to the root on the ledger. */
+  async leaves(id: number, idx: number, secret: string | undefined): Promise<Uint8Array> {
+    return (await this.mine(id, idx, secret)).leaves();
+  }
+
+  /** Whether the file of a delivery is here, whoever has its key. */
+  async has(id: number, idx: number, review: MilestoneReviewJson): Promise<boolean> {
+    return (await this.find(id, idx, review)) !== null;
+  }
+
+  /** The key for `open_delivery`. Null when the file was not locked, went another way than through this server, or its studio keeps the key. */
   async keyFor(id: number, idx: number, review: MilestoneReviewJson | undefined): Promise<string | null> {
     if (!review?.key_hash) return null;
+    if (review.file_key) return review.file_key;
     const d = await this.find(id, idx, review);
     return d?.slip.key === review.key_hash ? d.keyHex() : null;
   }
 
-  /** The key of a milestone that was settled by a split or an arbiter, where no key went on the ledger. */
+  /** The key of a delivery whose money is set aside: from the ledger, or from here a moment earlier. */
   async key(id: number, idx: number, secret: string | undefined): Promise<string> {
     const d = await this.mine(id, idx, secret);
-    if (!(await this.paidOf(id)).includes(idx)) throw new HttpError(403, "this file opens when the milestone is paid", "NotPaidYet");
-    return d.keyHex();
+    const review = await this.onLedger(id, idx);
+    if (review.file_key) return review.file_key;
+    if (!awarded(review)) throw new HttpError(403, "this file opens when the milestone is approved", "NotApprovedYet");
+    const keyHex = d.keyHex();
+    if (!keyHex) throw new HttpError(409, "the money is set aside; the studio's device has to send the key now", "KeyAtStudio");
+    return keyHex;
+  }
+
+  /** The key from a studio that kept it, once the contract has set the money aside. */
+  async giveKey(id: number, idx: number, keyHex: string): Promise<void> {
+    const kept = this.kept.get(at(id, idx));
+    if (!kept) throw new HttpError(404, "no file was delivered here", "NoParcel");
+    if (createHash("sha256").update(Buffer.from(keyHex, "hex")).digest("hex") !== kept.slip.key) throw new HttpError(422, "this is not the key of the delivery", "WrongKey");
+    if (kept.sealedKey) return;
+    if (!awarded(await this.onLedger(id, idx))) throw new HttpError(409, "the client has not approved yet; keep the key until then", "TooEarly");
+    kept.sealedKey = this.wrap(keyHex);
+    await this.store.put(`parcel:${at(id, idx)}`, kept);
+  }
+
+  /** Opens a delivery whose key is on the ledger; the first piece that is not as promised, or null. */
+  async badPiece(id: number, idx: number, review: MilestoneReviewJson): Promise<BadPiece | null> {
+    if (!review.file_key) return null;
+    const d = await this.find(id, idx, review);
+    if (!d || d.gone) return null;
+    const [leaves, sealed] = await Promise.all([d.leaves(), d.sealed()]);
+    return (await openParcel(d.slip, leaves, sealed, review.file_key)).bad;
+  }
+
+  /** Deletes sealed files of milestones that were settled two weeks ago, or never moved for months. */
+  async tidy(): Promise<number> {
+    let deleted = 0;
+    for (const [key, p] of this.kept) {
+      if (p.gone) continue;
+      const age = this.now() - Date.parse(p.at);
+      if (!p.settledAt) {
+        const [id, idx] = key.split("/").map(Number) as [number, number];
+        const review = (await this.o.reviewOf(id).catch(() => null))?.[idx];
+        // A refunded milestone loses its review; a missing answer proves nothing.
+        if (review && (review.released || review.file_hash !== (await parcelHash(p.slip)))) {
+          p.settledAt = new Date(this.now()).toISOString();
+          await this.store.put(`parcel:${key}`, p);
+        }
+      }
+      if (age < KEEP_IDLE_MS && !(p.settledAt && this.now() - Date.parse(p.settledAt) > KEEP_SETTLED_MS)) continue;
+      const nothing = new Uint8Array();
+      await Promise.all([...Array.from({ length: p.parts }, (_, i) => `file:${key}/${i}`), `leaves:${key}`].map((k) => this.store.putBytes(k, nothing)));
+      p.gone = true;
+      await this.store.put(`parcel:${key}`, p);
+      this.sealedCache.delete(key);
+      deleted++;
+    }
+    return deleted;
   }
 }

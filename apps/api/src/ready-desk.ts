@@ -12,7 +12,9 @@ import { HttpError } from "./types.js";
  * theirs, and from then on only they can approve. The first key follows from
  * the server's secret and a seed, so no key is ever stored.
  */
-export const READY_STOCK = 5;
+/** `spoiled`: from a studio that delivers a broken file, so that a visitor can watch the money come back. */
+export type ReadyKind = "sound" | "spoiled";
+export const READY_STOCK: Record<ReadyKind, number> = { sound: 5, spoiled: 2 };
 /** How long an invoice stays with the visitor who looks at it. */
 export const READY_LOAN_MS = 15 * 60_000;
 /** The review window is 7 days. An older invoice is not handed out any more. */
@@ -21,6 +23,7 @@ const REST_AFTER_FAILURE_MS = 120_000;
 
 export interface ReadyEntry {
   id: number;
+  kind: ReadyKind;
   account: string;
   seed: string;
   rpId: string;
@@ -34,8 +37,8 @@ export interface ReadyEntry {
 
 export interface ReadyWork {
   /** Creates the invoice, opens the account that `key` controls and pays from it. Resolves when the work is delivered. */
-  make(key: SoftwarePasskey): Promise<{ id: number; account: string }>;
-  /** Whether the invoice still waits for its client and nobody has opened a square of it. */
+  make(key: SoftwarePasskey, kind: ReadyKind): Promise<{ id: number; account: string }>;
+  /** Whether the invoice still waits for its client and nobody has opened a sample of it. */
   untouched(id: number): Promise<boolean>;
   /** `rotate_passkey`, signed by the current key. */
   hand(account: string, current: SoftwarePasskey, next: { credentialIdHex: string; publicKeyHex65: string }): Promise<{ txHash: string }>;
@@ -97,15 +100,15 @@ export class ReadyDesk {
   }
 
   /** Lends an invoice to a visitor, or null when none is ready. The ticket proves later that it is the same visitor. */
-  async lend(rpId: string): Promise<{ invoiceId: number; account: string; ticket: string } | null> {
+  async lend(rpId: string, kind: ReadyKind = "sound"): Promise<{ invoiceId: number; account: string; ticket: string } | null> {
     try {
       if (rpId !== this.rpId) return null;
-      for (const e of [...this.entries.values()].filter((x) => this.free(x)).sort((a, b) => a.madeAt - b.madeAt)) {
+      for (const e of [...this.entries.values()].filter((x) => x.kind === kind && this.free(x)).sort((a, b) => a.madeAt - b.madeAt)) {
         const before = e.lentAt;
         // Taken off the desk before the first `await`, so two visitors never get the same one.
         e.lentAt = this.now();
         e.ticket = randomBytes(24).toString("base64url");
-        // The visitor before opened squares and left: it stays off the desk, because a new one gets all five.
+        // The visitor before opened samples and left: it stays off the desk, because a new one gets all five.
         if (before !== null || !this.known.has(e.id)) {
           const untouched = await this.work.untouched(e.id).catch(() => null);
           if (!untouched) {
@@ -150,11 +153,11 @@ export class ReadyDesk {
   /** Puts new invoices on the desk until the stock is full. One at a time. */
   fill(): Promise<void> {
     this.filling ??= (async () => {
-      while (this.now() >= this.restUntil && [...this.entries.values()].filter((e) => this.free(e)).length < READY_STOCK) {
+      for (let kind = this.missing(); kind && this.now() >= this.restUntil; kind = this.missing()) {
         const seed = randomBytes(16).toString("hex");
         try {
-          const { id, account } = await this.work.make(await deskKey(this.secret, seed, this.rpId));
-          const e: ReadyEntry = { id, account, seed, rpId: this.rpId, madeAt: this.now(), lentAt: null, ticket: null, takenBy: null, handTx: null };
+          const { id, account } = await this.work.make(await deskKey(this.secret, seed, this.rpId), kind);
+          const e: ReadyEntry = { id, kind, account, seed, rpId: this.rpId, madeAt: this.now(), lentAt: null, ticket: null, takenBy: null, handTx: null };
           this.entries.set(id, e);
           this.known.add(id);
           await this.save(e);
@@ -167,7 +170,11 @@ export class ReadyDesk {
     return this.filling;
   }
 
-  get stock(): number {
-    return [...this.entries.values()].filter((e) => this.free(e)).length;
+  stock(kind: ReadyKind): number {
+    return [...this.entries.values()].filter((e) => e.kind === kind && this.free(e)).length;
+  }
+
+  private missing(): ReadyKind | null {
+    return (Object.keys(READY_STOCK) as ReadyKind[]).find((k) => this.stock(k) < READY_STOCK[k]) ?? null;
   }
 }

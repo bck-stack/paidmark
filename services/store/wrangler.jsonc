@@ -1,0 +1,9 @@
+{
+  "name": "paidmark-store",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "paidmark-store", "database_id": "093bc744-3e26-4177-bbfc-62d990f1c042" }]
+  // STORE_TOKEN is a secret: npx wrangler secret put STORE_TOKEN
+}

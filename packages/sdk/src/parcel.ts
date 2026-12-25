@@ -1,43 +1,61 @@
 /**
  * A delivery that opens with the payment.
  *
- * The contractor's browser seals the finished file with a fresh key and writes
- * a slip that names every part by its SHA-256. The hash of the slip is what
- * `mark_milestone_delivered` puts on the ledger, so before the client decides,
- * the contractor is bound to one exact file, one preview and one key. The host
- * hands the key out only when the escrow contract says that the milestone was
- * paid. A picture can also be cut into squares, each named on the slip by its
- * own hash: the client opens a few of them before paying, and the contractor
- * fixed all of them before knowing which. Browser-safe: Web Crypto only.
+ * The contractor's browser cuts the finished file into pieces of 4 KB and
+ * seals each with a key of its own, derived from one file key. A Merkle tree
+ * names every piece twice: as it travels, sealed, and as it opens. The escrow
+ * contract keeps the root of that tree, the hash of the file key and the hash
+ * of the slip, so before the client decides, the contractor is bound to every
+ * byte of one file.
+ *
+ * Two things follow. The client can open a few samples of its own choice
+ * before paying: the keys of those pieces show nothing about the others. And
+ * after the key is out, one piece that opens to something else than promised
+ * is enough for the contract to give the money back (`prove_bad_piece`), since
+ * it can open that piece itself.
+ *
+ * Browser-safe: Web Crypto and plain JavaScript only.
  */
-import { bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesEqual, bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
 
+/** `PIECE_BYTES` of the contract. */
+export const PARCEL_PIECE_BYTES = 4096;
 /** The largest file that travels with a delivery. */
 export const PARCEL_MAX_FILE_BYTES = 8 * 1024 * 1024;
 export const PARCEL_MAX_PREVIEW_BYTES = 400_000;
-/** All squares of one picture together. */
-export const PARCEL_MAX_SQUARES_BYTES = 4 * 1024 * 1024;
-export const PARCEL_MAX_SQUARES = 64;
-/** How many squares a client may open before paying. */
-export const PARCEL_FREE_SQUARES = 5;
-const MAX_HEAD_BYTES = 12_000;
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
+/** All samples of one file together. */
+export const PARCEL_MAX_SAMPLES_BYTES = 6 * 1024 * 1024;
+export const PARCEL_MAX_SAMPLES = 64;
+/** How many samples a client may open before paying. */
+export const PARCEL_FREE_SAMPLES = 5;
+const MAX_HEAD_BYTES = 16_000;
+const MAX_LABEL = 80;
+/** Two hashes per piece: sealed and open. */
+const LEAF_BYTES = 64;
 
 /** A picture cut into `cols * rows` squares, numbered row by row. */
-export interface SquareGrid {
+export interface PictureGrid {
   cols: number;
   rows: number;
   /** Size of the whole picture the squares were cut from, in pixels. */
   width: number;
   height: number;
+}
+
+/** Real parts of the work which the client may open before paying. */
+export interface ParcelSamples {
+  /** Set when the samples are the squares of a picture. */
+  grid: PictureGrid | null;
+  /** Kind of every sample. */
   type: string;
-  /** SHA-256 of every square. */
-  hashes: string[];
+  /** What each one is, such as "Page 3"; readable before it is opened. */
+  labels: string[];
+  sizes: number[];
 }
 
 export interface ParcelSlip {
-  v: 1;
+  v: 2;
   escrow: string;
   invoice: number;
   milestone: number;
@@ -46,58 +64,213 @@ export interface ParcelSlip {
   size: number;
   /** SHA-256 of the finished file. */
   file: string;
-  /** SHA-256 of the sealed file. */
-  sealed: string;
   /** SHA-256 of the key that opens it. */
   key: string;
+  /** Root of the tree over all pieces. */
+  pieces: string;
+  /** Who has the key until the payment: this server, or only the studio's own device. */
+  keyAt: "server" | "studio";
   /** SHA-256 and type of the marked preview, or null when the contractor gave none. */
   preview: string | null;
   previewType: string | null;
-  squares: SquareGrid | null;
+  samples: ParcelSamples | null;
   /** SHA-256 of the secret in the client's link; only its holder may see the preview and fetch the file. */
   link: string;
 }
 
 export interface Parcel {
   slip: ParcelSlip;
-  keyHex: string;
+  /** Null when only the studio has it. */
+  keyHex: string | null;
   preview: Uint8Array;
-  squares: Uint8Array[];
+  /** 64 bytes for every piece: SHA-256 as sealed, SHA-256 as opened. */
+  leaves: Uint8Array;
+  /** The samples, then the file, all sealed; as long as both together. */
   sealed: Uint8Array;
 }
 
-const FIELDS = ["v", "escrow", "invoice", "milestone", "name", "type", "size", "file", "sealed", "key", "preview", "previewType", "squares", "link"] as const satisfies readonly (keyof ParcelSlip)[];
+/** What `prove_bad_piece` takes. */
+export interface BadPiece {
+  piece: number;
+  sealed: Uint8Array;
+  plainHash: Uint8Array;
+  path: Uint8Array[];
+}
+
+const FIELDS = ["v", "escrow", "invoice", "milestone", "name", "type", "size", "file", "key", "pieces", "keyAt", "preview", "previewType", "samples", "link"] as const satisfies readonly (keyof ParcelSlip)[];
 const PREVIEW_TYPES = new Set(["image/webp", "image/jpeg", "image/png"]);
+const SAMPLE_TYPES = new Set([...PREVIEW_TYPES, "text/plain", "audio/wav"]);
 const HASH = /^[0-9a-f]{64}$/;
 
-const own = (b: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(b);
-
-export async function sha256HexOf(bytes: Uint8Array): Promise<string> {
-  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", own(bytes))));
-}
+export const sha256HexOf = async (bytes: Uint8Array): Promise<string> => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))));
 
 export const parcelLinkHash = (secret: string): Promise<string> => sha256HexOf(new TextEncoder().encode(secret));
 
 /** The hash that goes on the ledger: SHA-256 of the slip's fields as JSON, in one fixed order. */
 export function parcelHash(slip: ParcelSlip): Promise<string> {
-  const g = slip.squares;
-  const flat = { ...slip, squares: g && [g.cols, g.rows, g.width, g.height, g.type, ...g.hashes] };
+  const s = slip.samples;
+  const flat = { ...slip, samples: s && [s.grid && [s.grid.cols, s.grid.rows, s.grid.width, s.grid.height], s.type, s.labels, s.sizes] };
   return sha256HexOf(new TextEncoder().encode(JSON.stringify(FIELDS.map((f) => [f, flat[f]]))));
 }
 
-const importKey = (keyHex: string, use: "encrypt" | "decrypt") => crypto.subtle.importKey("raw", own(hexToBytes(keyHex)), "AES-GCM", false, [use]);
+/* Pieces ---------------------------------------------------------------- */
 
-/** Seals `file`. The nonce comes from the key, which seals one file only, so a repeat gives the same bytes. */
-async function seal(file: Uint8Array, keyHex: string): Promise<Uint8Array> {
-  const iv = hexToBytes(await sha256HexOf(concatBytes(new TextEncoder().encode("paidmark-parcel-v1"), hexToBytes(keyHex)))).slice(0, IV_BYTES);
-  return concatBytes(iv, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: own(iv) }, await importKey(keyHex, "encrypt"), own(file))));
+const total = (sizes: number[]): number => sizes.reduce((a, b) => a + b, 0);
+const piecesIn = (bytes: number): number => Math.ceil(bytes / PARCEL_PIECE_BYTES);
+const sectionsOf = (slip: Pick<ParcelSlip, "samples" | "size">): number[] => [...(slip.samples?.sizes ?? []), slip.size];
+
+/** Where every piece lies. A sample and the file start with a new piece, so the key of one says nothing about its neighbour. */
+export function pieceSpans(slip: Pick<ParcelSlip, "samples" | "size">): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  let at = 0;
+  for (const size of sectionsOf(slip)) {
+    for (const end = at + size; at < end; ) out.push({ from: at, to: (at = Math.min(end, at + PARCEL_PIECE_BYTES)) });
+  }
+  return out;
 }
 
-/** Opens a sealed file; throws when the key is wrong or a byte was changed. */
-export async function openSealed(sealed: Uint8Array, keyHex: string): Promise<Uint8Array> {
-  const iv = own(sealed.slice(0, IV_BYTES));
-  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await importKey(keyHex, "decrypt"), own(sealed.slice(IV_BYTES))));
+/** The first piece of sample `n` and how many it has. */
+export function samplePieces(slip: Pick<ParcelSlip, "samples" | "size">, n: number): { first: number; count: number; from: number; to: number } {
+  const sizes = slip.samples?.sizes ?? [];
+  if (!(n in sizes)) throw new Error("this delivery has no such sample");
+  const before = sizes.slice(0, n);
+  const from = total(before);
+  return { first: before.reduce((sum, size) => sum + piecesIn(size), 0), count: piecesIn(sizes[n]!), from, to: from + sizes[n]! };
 }
+
+const numbered = (key: Uint8Array, n: number): Uint8Array => {
+  const b = new Uint8Array(36);
+  b.set(key);
+  new DataView(b.buffer).setUint32(32, n);
+  return sha256(b);
+};
+
+export const pieceKey = (fileKey: Uint8Array, piece: number): Uint8Array => numbered(fileKey, piece);
+
+/** Seals or opens one piece: block `n` of 32 bytes is hidden with `sha256(piece key || n)`. */
+export function turnPiece(key: Uint8Array, piece: Uint8Array): Uint8Array {
+  const out = new Uint8Array(piece);
+  const b = new Uint8Array(36);
+  b.set(key);
+  const v = new DataView(b.buffer);
+  for (let n = 0; n * 32 < out.length; n++) {
+    v.setUint32(32, n);
+    const mask = sha256(b);
+    for (let i = n * 32, end = Math.min(i + 32, out.length); i < end; i++) out[i]! ^= mask[i & 31]!;
+  }
+  return out;
+}
+
+/** The levels of the tree, from the leaves up. Free places at the end are 32 zero bytes. */
+function levelsOf(leaves: Uint8Array): Uint8Array[][] {
+  const count = leaves.length / LEAF_BYTES;
+  let level: Uint8Array[] = [];
+  const leaf = new Uint8Array(5 + LEAF_BYTES);
+  const v = new DataView(leaf.buffer);
+  for (let i = 0; i < count; i++) {
+    v.setUint32(1, i);
+    leaf.set(leaves.subarray(i * LEAF_BYTES, (i + 1) * LEAF_BYTES), 5);
+    level.push(sha256(leaf));
+  }
+  while (level.length & (level.length - 1)) level.push(new Uint8Array(32));
+  const out = [level];
+  const node = new Uint8Array(65).fill(1, 0, 1);
+  while (level.length > 1) {
+    const up: Uint8Array[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      node.set(level[i]!, 1);
+      node.set(level[i + 1]!, 33);
+      up.push(sha256(node));
+    }
+    out.push((level = up));
+  }
+  return out;
+}
+
+export const piecesRoot = (leaves: Uint8Array): string => bytesToHex(levelsOf(leaves).at(-1)![0]!);
+
+const leafHalf = (leaves: Uint8Array, piece: number, half: 0 | 1): Uint8Array => leaves.subarray(piece * LEAF_BYTES + half * 32, piece * LEAF_BYTES + half * 32 + 32);
+
+/** Whether `leaves` are the ones the ledger names. */
+export function leavesProblem(slip: ParcelSlip, leaves: Uint8Array): string | null {
+  if (leaves.length !== pieceSpans(slip).length * LEAF_BYTES) return "the list of pieces has a wrong length";
+  return piecesRoot(leaves) === slip.pieces ? null : "the list of pieces is not the one on the ledger";
+}
+
+/** Runs `check` over all pieces with a short break now and then, so a page stays alive. The first bad piece, or null. */
+async function eachPiece(count: number, check: (piece: number) => boolean, progress?: (done: number, of: number) => void): Promise<number | null> {
+  let since = Date.now();
+  for (let i = 0; i < count; i++) {
+    if (!check(i)) return i;
+    if (Date.now() - since > 40) {
+      progress?.(i + 1, count);
+      await new Promise((r) => setTimeout(r, 0));
+      since = Date.now();
+    }
+  }
+  progress?.(count, count);
+  return null;
+}
+
+/** The first piece that did not arrive as the contractor sealed it, or null. Needs no key. */
+export function brokenPiece(slip: ParcelSlip, leaves: Uint8Array, sealed: Uint8Array): Promise<number | null> {
+  const spans = pieceSpans(slip);
+  return eachPiece(spans.length, (i) => bytesEqual(sha256(sealed.subarray(spans[i]!.from, spans[i]!.to)), leafHalf(leaves, i, 0)));
+}
+
+/**
+ * Opens a delivery whose pieces arrived as sealed. `bad` is what the contract
+ * needs to give the money back when a piece is not what the leaf promises.
+ */
+export async function openParcel(slip: ParcelSlip, leaves: Uint8Array, sealed: Uint8Array, keyHex: string, progress?: (done: number, of: number) => void): Promise<{ file: Uint8Array; samples: Uint8Array[]; bad: null } | { bad: BadPiece }> {
+  const spans = pieceSpans(slip);
+  const key = hexToBytes(keyHex);
+  if (bytesToHex(sha256(key)) !== slip.key) throw new Error("this is not the key of this file");
+  const open = new Uint8Array(sealed.length);
+  const wrong = await eachPiece(
+    spans.length,
+    (i) => {
+      const { from, to } = spans[i]!;
+      const plain = turnPiece(pieceKey(key, i), sealed.subarray(from, to));
+      open.set(plain, from);
+      return bytesEqual(sha256(plain), leafHalf(leaves, i, 1));
+    },
+    progress,
+  );
+  if (wrong !== null) {
+    const { from, to } = spans[wrong]!;
+    const path = levelsOf(leaves)
+      .slice(0, -1)
+      .map((level, up) => level[(wrong >> up) ^ 1]!);
+    return { bad: { piece: wrong, sealed: sealed.slice(from, to), plainHash: leafHalf(leaves, wrong, 1).slice(), path } };
+  }
+  let at = 0;
+  const parts = sectionsOf(slip).map((size) => open.slice(at, (at += size)));
+  return { file: parts.pop()!, samples: parts, bad: null };
+}
+
+/** The keys of one sample. They open its pieces and no others. */
+export function sampleKeys(slip: ParcelSlip, keyHex: string, n: number): string[] {
+  const { first, count } = samplePieces(slip, n);
+  const key = hexToBytes(keyHex);
+  return Array.from({ length: count }, (_, i) => bytesToHex(pieceKey(key, first + i)));
+}
+
+/** Opens one sample with its keys and compares it with what the ledger names. Null when it is something else. */
+export function openSample(slip: ParcelSlip, leaves: Uint8Array, n: number, sealedPart: Uint8Array, keys: string[]): Uint8Array | null {
+  const { first, count, from, to } = samplePieces(slip, n);
+  if (sealedPart.length !== to - from || keys.length !== count || keys.some((k) => !HASH.test(k))) return null;
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const sealed = sealedPart.subarray(i * PARCEL_PIECE_BYTES, (i + 1) * PARCEL_PIECE_BYTES);
+    const plain = turnPiece(hexToBytes(keys[i]!), sealed);
+    if (!bytesEqual(sha256(sealed), leafHalf(leaves, first + i, 0)) || !bytesEqual(sha256(plain), leafHalf(leaves, first + i, 1))) return null;
+    parts.push(plain);
+  }
+  return concatBytes(...parts);
+}
+
+/* Making and checking --------------------------------------------------- */
 
 export async function makeParcel(input: {
   escrow: string;
@@ -107,20 +280,37 @@ export async function makeParcel(input: {
   type: string;
   file: Uint8Array;
   preview?: { bytes: Uint8Array; type: string } | null;
-  squares?: (Omit<SquareGrid, "hashes"> & { parts: Uint8Array[] }) | null;
+  samples?: (Omit<ParcelSamples, "sizes"> & { parts: Uint8Array[] }) | null;
   linkSecret: string;
+  keyAt?: ParcelSlip["keyAt"];
   /** Repeats an earlier delivery of the same file. */
   keyHex?: string;
-}): Promise<Parcel> {
+  /** For the demo's dishonest studio: this piece opens to something else than its leaf says. */
+  spoil?: number;
+}): Promise<Parcel & { keyHex: string }> {
   if (input.file.length === 0) throw new Error("this file is empty");
   if (input.file.length > PARCEL_MAX_FILE_BYTES) throw new Error(`this file has ${(input.file.length / 1_048_576).toFixed(1)} MB; up to ${PARCEL_MAX_FILE_BYTES / 1_048_576} MB can be delivered here`);
   const keyHex = input.keyHex ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-  const sealed = await seal(input.file, keyHex);
+  const key = hexToBytes(keyHex);
+  const cut = input.samples?.parts.length ? input.samples : null;
+  const samples: ParcelSamples | null = cut && { grid: cut.grid, type: cut.type, labels: cut.labels.map((l) => l.slice(0, MAX_LABEL)), sizes: cut.parts.map((p) => p.length) };
+  const open = concatBytes(...(cut?.parts ?? []), input.file);
+  const spans = pieceSpans({ samples, size: input.file.length });
+  const sealed = new Uint8Array(open.length);
+  const leaves = new Uint8Array(spans.length * LEAF_BYTES);
+  await eachPiece(spans.length, (i) => {
+    const { from, to } = spans[i]!;
+    const plain = open.subarray(from, to);
+    const shut = turnPiece(pieceKey(key, i), plain);
+    if (i === input.spoil) shut[0]! ^= 1;
+    sealed.set(shut, from);
+    leaves.set(sha256(shut), i * LEAF_BYTES);
+    leaves.set(sha256(plain), i * LEAF_BYTES + 32);
+    return true;
+  });
   const preview = input.preview?.bytes ?? new Uint8Array();
-  const cut = input.squares ?? null;
-  const squares = cut?.parts ?? [];
   const slip: ParcelSlip = {
-    v: 1,
+    v: 2,
     escrow: input.escrow,
     invoice: input.invoice,
     milestone: input.milestone,
@@ -128,81 +318,101 @@ export async function makeParcel(input: {
     type: input.type.slice(0, 100) || "application/octet-stream",
     size: input.file.length,
     file: await sha256HexOf(input.file),
-    sealed: await sha256HexOf(sealed),
-    key: await sha256HexOf(hexToBytes(keyHex)),
+    key: await sha256HexOf(key),
+    pieces: piecesRoot(leaves),
+    keyAt: input.keyAt ?? "server",
     preview: input.preview ? await sha256HexOf(preview) : null,
     previewType: input.preview?.type ?? null,
-    squares: cut && { cols: cut.cols, rows: cut.rows, width: cut.width, height: cut.height, type: cut.type, hashes: await Promise.all(squares.map(sha256HexOf)) },
+    samples,
     link: await parcelLinkHash(input.linkSecret),
   };
-  return { slip, keyHex, preview, squares, sealed };
+  return { slip, keyHex, preview, leaves, sealed };
 }
 
-function gridProblem(g: SquareGrid | null): string | null {
-  if (g === null) return null;
-  const count = (n: unknown, max: number) => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= max;
+const count = (n: unknown, max: number) => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= max;
+
+function samplesProblem(s: ParcelSamples | null): string | null {
+  if (s === null) return null;
   const right =
-    typeof g === "object" && Object.keys(g).length === 6 && count(g.cols, PARCEL_MAX_SQUARES) && count(g.rows, PARCEL_MAX_SQUARES) && count(g.width, 10_000) && count(g.height, 10_000) &&
-    PREVIEW_TYPES.has(g.type) && Array.isArray(g.hashes) && g.hashes.length <= PARCEL_MAX_SQUARES && g.hashes.length === g.cols * g.rows && g.hashes.every((h) => typeof h === "string" && HASH.test(h));
-  return right ? null : "the delivery slip has wrong squares";
+    typeof s === "object" && Object.keys(s).length === 4 && SAMPLE_TYPES.has(s.type) && Array.isArray(s.sizes) && Array.isArray(s.labels) && count(s.sizes.length, PARCEL_MAX_SAMPLES) && s.labels.length === s.sizes.length &&
+    s.sizes.every((n) => count(n, PARCEL_MAX_SAMPLES_BYTES)) && total(s.sizes) <= PARCEL_MAX_SAMPLES_BYTES && s.labels.every((l) => typeof l === "string" && l.length <= MAX_LABEL);
+  const g = right ? s.grid : null;
+  const gridRight = g === null || (typeof g === "object" && Object.keys(g).length === 4 && count(g.cols, PARCEL_MAX_SAMPLES) && count(g.rows, PARCEL_MAX_SAMPLES) && count(g.width, 20_000) && count(g.height, 20_000) && g.cols * g.rows === s.sizes.length && PREVIEW_TYPES.has(s.type));
+  return right && gridRight ? null : "the delivery slip has wrong samples";
 }
 
 /** Why `value` is not a slip, or null. */
 export function slipProblem(value: unknown): string | null {
   const s = value as ParcelSlip | null;
-  if (!s || typeof s !== "object" || s.v !== 1) return "the delivery slip has an unknown version";
+  if (!s || typeof s !== "object" || s.v !== 2) return "the delivery slip has an unknown version";
   if (Object.keys(s).length !== FIELDS.length || FIELDS.some((f) => !(f in s))) return "the delivery slip has missing or extra fields";
-  if (typeof s.escrow !== "string" || !Number.isSafeInteger(s.invoice) || !Number.isSafeInteger(s.milestone) || !Number.isSafeInteger(s.size)) return "the delivery slip has a wrong field";
+  if (typeof s.escrow !== "string" || !Number.isSafeInteger(s.invoice) || !Number.isSafeInteger(s.milestone) || !count(s.size, PARCEL_MAX_FILE_BYTES) || !["server", "studio"].includes(s.keyAt)) return "the delivery slip has a wrong field";
   if (typeof s.name !== "string" || !s.name || s.name.length > 120 || typeof s.type !== "string" || s.type.length > 100) return "the delivery slip has a wrong file name or type";
-  if ([s.file, s.sealed, s.key, s.link].some((h) => typeof h !== "string" || !HASH.test(h))) return "the delivery slip has a wrong hash";
+  if ([s.file, s.key, s.pieces, s.link].some((h) => typeof h !== "string" || !HASH.test(h))) return "the delivery slip has a wrong hash";
   if (s.preview === null ? s.previewType !== null : !HASH.test(s.preview) || !PREVIEW_TYPES.has(s.previewType ?? "")) return "the delivery slip has a wrong preview";
-  return gridProblem(s.squares);
+  return samplesProblem(s.samples);
 }
 
 /** Where square `n` lies in its picture, in pixels. */
-export function squareBox(g: Pick<SquareGrid, "cols" | "rows" | "width" | "height">, n: number): { x: number; y: number; w: number; h: number } {
-  const edge = (i: number, count: number, size: number) => Math.round((i * size) / count);
+export function squareBox(g: PictureGrid, n: number): { x: number; y: number; w: number; h: number } {
+  const edge = (i: number, of: number, size: number) => Math.round((i * size) / of);
   const [col, row] = [n % g.cols, Math.floor(n / g.cols)];
   const [x, y] = [edge(col, g.cols, g.width), edge(row, g.rows, g.height)];
   return { x, y, w: edge(col + 1, g.cols, g.width) - x, h: edge(row + 1, g.rows, g.height) - y };
 }
 
-/**
- * Checks a whole parcel against the hash on the ledger, opens it once and
- * compares the file inside. Null when every part is what the slip says.
- */
-export async function parcelProblem(p: Parcel, ledgerHash: string): Promise<string | null> {
-  const { slip } = p;
-  const wrong = slipProblem(slip);
-  if (wrong) return wrong;
-  if ((await parcelHash(slip)) !== ledgerHash) return "this is not the delivery whose hash is on the ledger";
-  if (slip.size > PARCEL_MAX_FILE_BYTES || p.sealed.length !== slip.size + IV_BYTES + TAG_BYTES || p.preview.length > PARCEL_MAX_PREVIEW_BYTES) return "a part of the delivery has a wrong size";
-  if (slip.preview === null ? p.preview.length > 0 : (await sha256HexOf(p.preview)) !== slip.preview) return "the preview is not the one on the slip";
-  const hashes = slip.squares?.hashes ?? [];
-  if (p.squares.length !== hashes.length || p.squares.reduce((n, s) => n + s.length, 0) > PARCEL_MAX_SQUARES_BYTES) return "the squares are not the ones on the slip";
-  if ((await Promise.all(p.squares.map(sha256HexOf))).some((h, i) => h !== hashes[i])) return "the squares are not the ones on the slip";
-  if ((await sha256HexOf(p.sealed)) !== slip.sealed) return "the sealed file is not the one on the slip";
-  if (!HASH.test(p.keyHex) || (await sha256HexOf(hexToBytes(p.keyHex))) !== slip.key) return "the key is not the one on the slip";
-  const file = await openSealed(p.sealed, p.keyHex).catch(() => null);
-  if (!file) return "the key does not open the sealed file";
-  return (await sha256HexOf(file)) === slip.file ? null : "the file inside is not the one on the slip";
+/** The three hashes the escrow keeps about a locked delivery. */
+export interface OnLedger {
+  fileHash: string | null;
+  keyHash: string | null;
+  piecesRoot: string | null;
 }
 
-/** One upload: the length of the head, the head as JSON, the preview, the squares, the sealed file. */
+/** Whether a slip is the one the ledger names. */
+export async function slipLedgerProblem(slip: ParcelSlip, ledger: OnLedger): Promise<string | null> {
+  const wrong = slipProblem(slip);
+  if (wrong) return wrong;
+  if ((await parcelHash(slip)) !== ledger.fileHash) return "this is not the delivery whose hash is on the ledger";
+  if (slip.key !== ledger.keyHash) return "the contract waits for another key than the one of this file";
+  return slip.pieces === ledger.piecesRoot ? null : "the contract names other pieces than the ones of this file";
+}
+
+/**
+ * Checks a whole parcel against the ledger. With its key it is opened once as
+ * well. `opened` is what came out, so nobody has to open it twice.
+ */
+export async function checkParcel(p: Parcel, ledger: OnLedger): Promise<{ problem: string } | { problem: null; opened: { file: Uint8Array; samples: Uint8Array[] } | null }> {
+  const { slip } = p;
+  const no = (problem: string) => ({ problem });
+  const wrong = await slipLedgerProblem(slip, ledger);
+  if (wrong) return no(wrong);
+  if (p.sealed.length !== total(sectionsOf(slip)) || p.preview.length > PARCEL_MAX_PREVIEW_BYTES) return no("a part of the delivery has a wrong size");
+  if (slip.preview === null ? p.preview.length > 0 : (await sha256HexOf(p.preview)) !== slip.preview) return no("the preview is not the one on the slip");
+  const list = leavesProblem(slip, p.leaves);
+  if (list) return no(list);
+  if ((await brokenPiece(slip, p.leaves, p.sealed)) !== null) return no("a sealed piece is not the one on the slip");
+  if (slip.keyAt === "studio") return p.keyHex === null ? { problem: null, opened: null } : no("the slip says that only the studio has the key");
+  if (p.keyHex === null || !HASH.test(p.keyHex) || (await sha256HexOf(hexToBytes(p.keyHex))) !== slip.key) return no("the key is not the one on the slip");
+  const o = await openParcel(slip, p.leaves, p.sealed, p.keyHex);
+  if (o.bad) return no(`piece ${o.bad.piece + 1} does not open to what the slip promises`);
+  return (await sha256HexOf(o.file)) === slip.file ? { problem: null, opened: { file: o.file, samples: o.samples } } : no("the file inside is not the one on the slip");
+}
+
+/** One upload: the length of the head, the head as JSON, the preview, the leaves, the sealed pieces. */
 export function packParcel(p: Parcel): Uint8Array {
-  const head = new TextEncoder().encode(JSON.stringify({ slip: p.slip, keyHex: p.keyHex, previewBytes: p.preview.length, squareBytes: p.squares.map((s) => s.length) }));
+  const head = new TextEncoder().encode(JSON.stringify({ slip: p.slip, keyHex: p.slip.keyAt === "studio" ? null : p.keyHex, previewBytes: p.preview.length, leavesBytes: p.leaves.length }));
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, head.length);
-  return concatBytes(length, head, p.preview, ...p.squares, p.sealed);
+  return concatBytes(length, head, p.preview, p.leaves, p.sealed);
 }
 
 export function unpackParcel(body: Uint8Array): Parcel {
   const headBytes = body.length >= 4 ? new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0) : 0;
   if (headBytes === 0 || headBytes > MAX_HEAD_BYTES || body.length < 4 + headBytes) throw new Error("not a delivery");
-  const head = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + headBytes))) as { slip: ParcelSlip; keyHex: string; previewBytes: number; squareBytes: number[] };
-  const sizes = [head.previewBytes, ...(Array.isArray(head.squareBytes) ? head.squareBytes : [NaN])];
-  if (typeof head.keyHex !== "string" || sizes.some((n) => !Number.isSafeInteger(n) || n < 0) || sizes.reduce((a, b) => a + b, 4 + headBytes) > body.length) throw new Error("not a delivery");
+  const head = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + headBytes))) as { slip: ParcelSlip; keyHex: string | null; previewBytes: number; leavesBytes: number };
+  const sizes = [head.previewBytes, head.leavesBytes];
+  if ((head.keyHex !== null && typeof head.keyHex !== "string") || sizes.some((n) => !Number.isSafeInteger(n) || n < 0) || total(sizes) + 4 + headBytes > body.length) throw new Error("not a delivery");
   let at = 4 + headBytes;
-  const [preview, ...squares] = sizes.map((n) => body.slice(at, (at += n)));
-  return { slip: head.slip, keyHex: head.keyHex, preview: preview!, squares, sealed: body.slice(at) };
+  const [preview, leaves] = sizes.map((n) => body.slice(at, (at += n)));
+  return { slip: head.slip, keyHex: head.keyHex, preview: preview!, leaves: leaves!, sealed: body.slice(at) };
 }

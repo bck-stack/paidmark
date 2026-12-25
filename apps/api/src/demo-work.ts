@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { makeParcel, sha256HexOf, hexToBytes, type Parcel, type SquareGrid } from "@paidmark/sdk";
+import { PARCEL_PIECE_BYTES, hexToBytes, makeParcel, sha256HexOf, type CutSamples, type Parcel, type PictureGrid } from "@paidmark/sdk";
 import { REPO_ROOT } from "./env.js";
 
 /**
@@ -15,7 +15,18 @@ const DIR = join(REPO_ROOT, "apps", "api", "assets", "demo-work");
 export const DEMO_LINK_SECRET = "open-demo-delivery-for-everyone";
 const KEEP = 40;
 
-type Work = { file: Uint8Array; preview: Uint8Array; grid: Omit<SquareGrid, "hashes"> & { parts: Uint8Array[] } };
+/**
+ * `first` is the first version, `final` the finished artwork. `spoiled` is the
+ * finished artwork from a studio that cheats: it keeps its key to itself, so
+ * no server can check the file, and one piece opens to rubbish.
+ */
+export type DemoKind = "first" | "final" | "spoiled";
+/** The reference of an invoice whose client is meant to be cheated. */
+export const SPOILED_REFERENCE = "Brand sheet from a dishonest studio";
+/** A piece in the middle of the picture itself. */
+const SPOILED_AT = 0.7;
+
+type Work = { file: Uint8Array; preview: Uint8Array; samples: CutSamples };
 
 export class DemoWork {
   private readonly art = new Map<number, Promise<Work>>();
@@ -39,35 +50,40 @@ export class DemoWork {
     if (!w) {
       w = (async () => {
         const [file, text] = await Promise.all([readFile(join(DIR, `work-${n}.png`)), readFile(join(DIR, `work-${n}.json`), "utf8")]);
-        const { squares, preview, ...grid } = JSON.parse(text) as Omit<SquareGrid, "hashes"> & { preview: string; squares: string[] };
+        const { squares, preview, type, ...grid } = JSON.parse(text) as PictureGrid & { type: string; preview: string; squares: string[] };
         const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
-        return { file: new Uint8Array(file), preview: bytes(preview), grid: { ...grid, parts: squares.map(bytes) } };
+        return { file: new Uint8Array(file), preview: bytes(preview), samples: { grid, type, labels: squares.map(() => ""), parts: squares.map(bytes) } };
       })();
       this.art.set(n, w);
     }
     return w;
   }
 
-  /** An invoice with one milestone is delivered with the final artwork at once. */
-  parcel(id: number, idx: number, onlyOne = false): Promise<Parcel> {
-    const first = idx === 0 && !onlyOne;
-    const at = `${id}/${idx}/${first}`;
+  /** What may have been delivered for milestone `idx`. An invoice with one milestone gets the final artwork at once. */
+  kinds(idx: number): DemoKind[] {
+    return idx === 0 ? ["first", "final", "spoiled"] : ["final"];
+  }
+
+  parcel(id: number, idx: number, kind: DemoKind): Promise<Parcel> {
+    const at = `${id}/${idx}/${kind}`;
     let p = this.parcels.get(at);
     if (!p) {
-      p = this.work(first ? 0 : 1).then(({ file, preview, grid }) =>
-        makeParcel({
+      p = this.work(kind === "first" ? 0 : 1).then(({ file, preview, samples }) => {
+        const pieces = samples.parts.reduce((n, s) => n + Math.ceil(s.length / PARCEL_PIECE_BYTES), 0);
+        return makeParcel({
           escrow: this.escrow,
           invoice: id,
           milestone: idx,
-          name: first ? "north-quay-first-version.png" : "north-quay-final-artwork.png",
+          name: kind === "first" ? "north-quay-first-version.png" : "north-quay-final-artwork.png",
           type: "image/png",
           file,
           preview: { bytes: preview, type: "image/webp" },
-          squares: grid,
+          samples,
           linkSecret: DEMO_LINK_SECRET,
           keyHex: this.keyHex(id, idx),
-        }),
-      );
+          ...(kind === "spoiled" ? { keyAt: "studio" as const, spoil: pieces + Math.floor((file.length / PARCEL_PIECE_BYTES) * SPOILED_AT) } : {}),
+        });
+      });
       this.parcels.set(at, p);
       if (this.parcels.size > KEEP) this.parcels.delete(this.parcels.keys().next().value!);
     }

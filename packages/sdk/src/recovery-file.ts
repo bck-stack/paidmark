@@ -15,10 +15,15 @@ export interface RecoveryFile {
   rpId: string;
   /** Secret `S...` key of the guardian. Whoever holds it can take the account over. */
   recoveryKey?: string;
-  /** 128-bit code for `POST /api/passkey/rotate`, when the guardian is Paidmark's helper. */
+  /** 128-bit code for `POST /api/passkey/recover`, when the guardian is Paidmark's helper. */
   recoveryCode?: string;
   createdAt: string;
 }
+
+/** Waiting time before a new passkey takes over: the length an owner needs to notice and stop a thief. */
+export const RECOVERY_DELAY_SECS = 2 * 86_400;
+/** A short one, so that the whole recovery can be tried on Testnet in one sitting. */
+export const RECOVERY_TRIAL_SECS = 60;
 
 export const recoveryFileName = (f: Pick<RecoveryFile, "account">): string => `paidmark-recovery-${f.account.slice(0, 4)}-${f.account.slice(-4)}.json`;
 

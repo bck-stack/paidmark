@@ -1,4 +1,5 @@
 import type { InvoiceJson, MilestoneReceiptJson } from "./deployment.js";
+import { PaidmarkContractError } from "./errors.js";
 import { bpsShare, splitAmount } from "./fx.js";
 import { scv } from "./stellar.js";
 import type { xdr } from "@stellar/stellar-sdk";
@@ -121,28 +122,37 @@ export async function readInvoices(chain: Reader, escrow: string, ids: (string |
   if (chain.readStored) {
     const key = (name: string, id: string | number) => scv.vec([scv.symbol(name), scv.u64(id)]);
     const stored = await chain.readStored(escrow, ids.flatMap((id) => [key("Invoice", id), key("Receipts", id)]));
-    return ids.flatMap((_, i) => {
+    const found = await pool(ids, 6, async (id, i): Promise<StoredInvoice | null> => {
       const invoice = stored[2 * i] as InvoiceJson | null;
-      return invoice ? [{ invoice, receipts: (stored[2 * i + 1] as MilestoneReceiptJson[] | null) ?? [] }] : [];
+      const receipts = stored[2 * i + 1] as MilestoneReceiptJson[] | null;
+      if (invoice && (receipts || !invoice.released.some(Boolean))) return { invoice, receipts: receipts ?? [] };
+      // An entry nobody touched for months is archived and missing here. The contract still knows it.
+      return askContract(chain, escrow, id).catch((e: unknown) => {
+        if (e instanceof PaidmarkContractError && e.errorName === "InvoiceNotFound") return null;
+        throw e;
+      });
     });
+    return found.filter((x) => x !== null);
   }
-  return pool(ids, 6, async (id) => {
-    const [invoice, receipts] = await Promise.all([
-      chain.read<InvoiceJson>(escrow, "get_invoice", [scv.u64(id)]),
-      chain.read<MilestoneReceiptJson[]>(escrow, "get_receipts", [scv.u64(id)]),
-    ]);
-    return { invoice: invoice.value, receipts: receipts.value };
-  });
+  return pool(ids, 6, (id) => askContract(chain, escrow, id));
 }
 
-async function pool<T, R>(items: readonly T[], size: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+async function askContract(chain: Reader, escrow: string, id: string | number): Promise<StoredInvoice> {
+  const [invoice, receipts] = await Promise.all([
+    chain.read<InvoiceJson>(escrow, "get_invoice", [scv.u64(id)]),
+    chain.read<MilestoneReceiptJson[]>(escrow, "get_receipts", [scv.u64(id)]),
+  ]);
+  return { invoice: invoice.value, receipts: receipts.value };
+}
+
+async function pool<T, R>(items: readonly T[], size: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(size, items.length) }, async () => {
       while (next < items.length) {
         const i = next++;
-        out[i] = await fn(items[i]!);
+        out[i] = await fn(items[i]!, i);
       }
     }),
   );

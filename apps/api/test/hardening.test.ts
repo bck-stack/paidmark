@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, PaidmarkContractError, offerSeal, scValToNative, scv, type Deployment, type xdr } from "@paidmark/sdk";
 import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryCodeFor, verifyCancelCode, verifyRecoveryCode } from "../src/guardian.js";
+import { MemoryStore } from "../src/delivery.js";
+import { OfferDesk } from "../src/offer-desk.js";
 import { LiveService, excessRefFor } from "../src/service.js";
 import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
 import { HttpError } from "../src/types.js";
@@ -197,7 +199,7 @@ interface Read {
 
 function harness(
   signer: { guardian: string | null; rp_id_hash?: string | null },
-  opts: { arbiter?: string; reconciled?: string[]; refunded?: string[]; unallocated?: string; reconcileOk?: boolean } = {},
+  opts: { recovery?: { credential_id: string; public_key: string; ready_at: string }; arbiter?: string; reconciled?: string[]; refunded?: string[]; unallocated?: string; reconcileOk?: boolean } = {},
 ) {
   const sponsor = Keypair.random();
   const channel = Keypair.random();
@@ -216,7 +218,7 @@ function harness(
   const s = svc as unknown as Record<string, unknown>;
   s.relay = async (contractId: string, method: string, _args: unknown[], signers: Record<string, unknown> = {}) => {
     relayed.push({ contractId, method, signers });
-    const returnValue = method === "deploy_passkey_account" ? ACCOUNT : method === "rotate_passkey" ? { rotation_count: 1 } : method === "cancel_invoice" ? "891833334" : { funded_amount: "10", funding_method: "DirectReconcile", locked_fx_rate_e7: "1" };
+    const returnValue = method === "deploy_passkey_account" ? ACCOUNT : method === "propose_recovery" ? "1800000000" : method === "finish_recovery" ? { rotation_count: 1 } : method === "cancel_invoice" ? "891833334" : { funded_amount: "10", funding_method: "DirectReconcile", locked_fx_rate_e7: "1" };
     return { hash: "ab".repeat(32), ledger: 1, returnValue, cpuInstructions: 9, checkAuthCpuInstructions: 0, feeBumped: true, feeSource: sponsor.publicKey(), feeChargedStroops: 100, explorerUrl: "x" };
   };
   (svc.chain as unknown as Record<string, unknown>).read = async (contractId: string, method: string, args: xdr.ScVal[] = []) => {
@@ -233,9 +235,10 @@ function harness(
       const { PaidmarkContractError } = await import("@paidmark/sdk");
       throw new PaidmarkContractError("HostError: Error(Contract, #15)");
     }
+    if (method === "get_recovery") return { value: opts.recovery ?? null, cpuInstructions: 1 };
     if (method === "get_signer") {
       return {
-        value: { credential_id: "0102", public_key: "04" + "ab".repeat(64), rp_id_hash: signer.rp_id_hash ?? null, guardian: signer.guardian === "GUARDIAN" ? guardian.publicKey() : signer.guardian === "SPONSOR" ? sponsor.publicKey() : signer.guardian, auth_count: 0, rotation_count: 0, created_ledger: 5 },
+        value: { credential_id: "0102", public_key: "04" + "ab".repeat(64), rp_id_hash: signer.rp_id_hash ?? null, guardian: signer.guardian === "GUARDIAN" ? guardian.publicKey() : signer.guardian === "SPONSOR" ? sponsor.publicKey() : signer.guardian, auth_count: 0, rotation_count: 0, created_ledger: 5, recovery_delay_secs: signer.guardian ? 172_800 : 0, require_verification: false },
         cpuInstructions: 1,
       };
     }
@@ -270,9 +273,9 @@ describe("LiveService 3-key role separation", () => {
   it("the sponsor is neither guardian nor arbiter: a sponsor-guarded account is GuardianNotManaged and a sponsor-keyed code is rejected", async () => {
     const h = harness({ guardian: "SPONSOR" });
     const base = { accountId: ACCOUNT, newCredentialId: "a1", newPublicKey: "04" + "cd".repeat(64) };
-    expect(await codeOf(h.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(h.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
+    expect(await codeOf(h.svc.recoverPasskey({ ...base, recoveryCode: recoveryCodeFor(h.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
     const g = harness({ guardian: "GUARDIAN" });
-    expect(await codeOf(g.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(g.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("InvalidRecoveryCode");
+    expect(await codeOf(g.svc.recoverPasskey({ ...base, recoveryCode: recoveryCodeFor(g.sponsor.rawSecretKey(), ACCOUNT) }))).toBe("InvalidRecoveryCode");
     const asSponsor = harness({ guardian: null }, { arbiter: Keypair.random().publicKey() });
     asSponsor.s.readInvoice = async () => ({ id: "1010", payer: Keypair.random().publicKey(), status: "Draft" });
     expect(await codeOf(asSponsor.svc.reconcile(1010, {}))).toBe("ArbiterNotManaged");
@@ -283,7 +286,7 @@ describe("LiveService 3-key role separation", () => {
 describe("LiveService CAP-71 guardian recovery", () => {
   const newPk = "04" + "cd".repeat(64);
 
-  it("deploys with the API recovery guardian (not the sponsor) and returns a recovery code that unlocks rotate_passkey", async () => {
+  it("deploys with the API recovery guardian (not the sponsor) and returns a recovery code that lets it propose a new key", async () => {
     const h = harness({ guardian: "GUARDIAN" });
     const dep = await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false, enableGuardian: true });
     expect(dep).toMatchObject({ accountAddress: ACCOUNT, guardian: h.guardian.publicKey(), guardianIsApiGuardian: true });
@@ -291,15 +294,27 @@ describe("LiveService CAP-71 guardian recovery", () => {
     expect(dep.recoveryCode).toMatch(/^[0-9a-f]{32}$/);
     expect(h.relayed[0]?.method).toBe("deploy_passkey_account");
 
-    const r = await h.svc.rotatePasskey({ accountId: ACCOUNT, newCredentialId: "A1B2", newPublicKey: newPk, recoveryCode: dep.recoveryCode! });
-    expect(r).toMatchObject({ accountId: ACCOUNT, newCredentialId: "a1b2", oldCredentialId: "0102", guardian: h.guardian.publicKey(), rotationCount: 1, feeBumped: true });
+    const r = await h.svc.recoverPasskey({ accountId: ACCOUNT, newCredentialId: "A1B2", newPublicKey: newPk, recoveryCode: dep.recoveryCode! });
+    expect(r).toMatchObject({ accountId: ACCOUNT, newCredentialId: "a1b2", oldCredentialId: "0102", guardian: h.guardian.publicKey(), readyAt: 1_800_000_000, waitSecs: 172_800 });
     const call = h.relayed.at(-1)!;
     expect(call.contractId).toBe(ACCOUNT);
-    expect(call.method).toBe("rotate_passkey");
+    expect(call.method).toBe("propose_recovery");
     // Authorized by the guardian through CAP-71 delegation, not by a passkey.
     const auth = call.signers[ACCOUNT] as { kind: string; delegates: Keypair[] };
     expect(auth.kind).toBe("delegates");
     expect(auth.delegates.map((d) => d.publicKey())).toEqual([h.guardian.publicKey()]);
+  });
+
+  it("lets anyone finish a recovery whose time has come, and says when it has not", async () => {
+    const recovery = { credential_id: "a1b2", public_key: newPk, ready_at: "1800000000" };
+    const h = harness({ guardian: "GUARDIAN" }, { recovery });
+    expect(await h.svc.getPasskey(ACCOUNT)).toMatchObject({ recoveryDelaySecs: 172_800, recovery: { credentialIdHex: "a1b2", readyAt: 1_800_000_000 } });
+    expect(await h.svc.finishRecovery(ACCOUNT)).toMatchObject({ newCredentialId: "a1b2", rotationCount: 1 });
+    expect(h.relayed.at(-1)).toMatchObject({ method: "finish_recovery", signers: {} });
+    h.s.relay = async () => Promise.reject(new PaidmarkContractError("HostError: Error(Contract, #48)"));
+    const early = await h.svc.finishRecovery(ACCOUNT).catch((e: HttpError) => e);
+    expect(early).toMatchObject({ status: 409, code: "RecoveryNotReady", message: expect.stringContaining("2027-01-15") });
+    expect(await codeOf(harness({ guardian: "GUARDIAN" }).svc.finishRecovery(ACCOUNT))).toBe("RecoveryNotReady");
   });
 
   it("sends the invoice's test money while the account is still being deployed, and falls back to XLM", async () => {
@@ -344,14 +359,15 @@ describe("LiveService CAP-71 guardian recovery", () => {
     expect(h.relayed).toHaveLength(0);
   });
 
-  it("looks accounts up by (credential_id, public_key, guardian, rp_id_hash), matching the factory salt", async () => {
+  it("looks accounts up by the key and every rule, matching the factory salt", async () => {
     const h = harness({ guardian: "GUARDIAN" });
     await h.svc.deployPasskey({ credentialIdHex: "0102", publicKeyHex65: "04" + "ab".repeat(64), fundTestXlm: false, enableGuardian: true, rpId: "localhost" });
     const lookup = h.reads.find((r) => r.method === "get_account")!;
-    expect(lookup.args).toHaveLength(4);
-    expect(scValToNative(lookup.args[2]!)).toBe(h.guardian.publicKey());
+    expect(lookup.args).toHaveLength(3);
+    const rules = scValToNative(lookup.args[2]!) as { guardian: string; recovery_delay_secs: bigint; require_verification: boolean; rp_id_hash: Uint8Array };
+    expect([rules.guardian, Number(rules.recovery_delay_secs), rules.require_verification]).toEqual([h.guardian.publicKey(), 172_800, false]);
     // sha256("localhost")
-    expect(Buffer.from(scValToNative(lookup.args[3]!) as Uint8Array).toString("hex")).toBe("49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763");
+    expect(Buffer.from(rules.rp_id_hash).toString("hex")).toBe("49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763");
     expect(h.relayed[0]?.method).toBe("deploy_passkey_account");
   });
 
@@ -371,21 +387,21 @@ describe("LiveService CAP-71 guardian recovery", () => {
     expect(wrongRp.relayed).toHaveLength(0);
   });
 
-  it("refuses rotation with a wrong code, without a guardian, with a foreign guardian or a different RP ID", async () => {
+  it("refuses a recovery with a wrong code, without a guardian, with a foreign guardian or a different RP ID", async () => {
     const ok = harness({ guardian: "GUARDIAN", rp_id_hash: "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763" });
     const base = { accountId: ACCOUNT, newCredentialId: "a1", newPublicKey: newPk };
-    expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: "0".repeat(32) }))).toBe("InvalidRecoveryCode");
+    expect(await codeOf(ok.svc.recoverPasskey({ ...base, recoveryCode: "0".repeat(32) }))).toBe("InvalidRecoveryCode");
     const code = recoveryCodeFor(ok.guardian.rawSecretKey(), ACCOUNT);
-    expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: code, newRpId: "paidmark-login.evil" }))).toBe("RpIdMismatch");
-    expect(await codeOf(ok.svc.rotatePasskey({ ...base, newPublicKey: "04" + "ab".repeat(64), recoveryCode: code }))).toBe("SameKey");
+    expect(await codeOf(ok.svc.recoverPasskey({ ...base, recoveryCode: code, newRpId: "paidmark-login.evil" }))).toBe("RpIdMismatch");
+    expect(await codeOf(ok.svc.recoverPasskey({ ...base, newPublicKey: "04" + "ab".repeat(64), recoveryCode: code }))).toBe("SameKey");
     expect(ok.relayed).toHaveLength(0);
     // sha256("localhost") is the pinned hash above, so the same RP ID passes.
-    expect(await codeOf(ok.svc.rotatePasskey({ ...base, recoveryCode: code, newRpId: "localhost" }))).toBe("resolved");
+    expect(await codeOf(ok.svc.recoverPasskey({ ...base, recoveryCode: code, newRpId: "localhost" }))).toBe("resolved");
 
     const none = harness({ guardian: null });
-    expect(await codeOf(none.svc.rotatePasskey({ ...base, recoveryCode: code }))).toBe("NoGuardian");
+    expect(await codeOf(none.svc.recoverPasskey({ ...base, recoveryCode: code }))).toBe("NoGuardian");
     const foreign = harness({ guardian: Keypair.random().publicKey() });
-    expect(await codeOf(foreign.svc.rotatePasskey({ ...base, recoveryCode: recoveryCodeFor(foreign.guardian.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
+    expect(await codeOf(foreign.svc.recoverPasskey({ ...base, recoveryCode: recoveryCodeFor(foreign.guardian.rawSecretKey(), ACCOUNT) }))).toBe("GuardianNotManaged");
   });
 });
 
@@ -759,15 +775,17 @@ describe("LiveService contractor review window", () => {
     expect(asked).toEqual([5_000, 6_000]);
   });
 
-  it("the demo studio seals one half in answer to a sealed offer and opens it, once per seal", async () => {
+  it("opens two sealed offers together, and the demo studio answers with a seal of one half", async () => {
     const h = harness({ guardian: null });
-    const review = { milestone_index: 1, released: false, delivered_at: "5", payer_sealed: "ab".repeat(32) as string | null, contractor_sealed: null as string | null };
+    const review = { milestone_index: 1, released: false, delivered_at: "5", awarded_at: "0", payer_sealed: null as string | null, contractor_sealed: null as string | null };
     const opened: unknown[] = [];
     let refuse: Error | null = null;
+    const store = new MemoryStore();
+    h.svc.offers = new OfferDesk(store, Buffer.from("secret"));
     h.s.readInvoice = async () => funded([{ recipient: h.svc.studioAccounts().contractor, bps: 10_000 }]);
     Object.assign(h.svc.chain as unknown as Record<string, unknown>, {
       read: async (_c: string, method: string) => {
-        if (method === "open_offer" && refuse) throw refuse;
+        if (method === "open_offers" && refuse) throw refuse;
         return { value: [{ ...review, milestone_index: 0, released: true }, review] };
       },
       invoke: async (o: { method: string; args: xdr.ScVal[] }) => {
@@ -776,21 +794,31 @@ describe("LiveService contractor review window", () => {
         return { hash: "cd".repeat(32), ledger: 1, returnValue: null };
       },
     });
-    (h.svc as unknown as Record<string, unknown>).relay = async (_c: string, _m: string, args: xdr.ScVal[]) => {
-      const [, , byPayer, studioBps, salt] = args.map((a) => scValToNative(a) as unknown);
-      opened.push([byPayer, studioBps]);
-      expect(await offerSeal({ invoice: 1011, milestone: 1, side: "studio", studioBps: studioBps as number, saltHex: Buffer.from(salt as Uint8Array).toString("hex") })).toBe(review.contractor_sealed);
+    h.s.relay = async (_c: string, method: string, args: xdr.ScVal[]) => {
+      const [, , client, , studio] = args.map((a) => scValToNative(a) as unknown);
+      opened.push([method, client, studio]);
       return { hash: "cd".repeat(32), ledger: 1, returnValue: null };
     };
+    const seal = async (bps: number, salt: string) => (review.payer_sealed = await offerSeal({ invoice: 1011, milestone: 1, side: "client", studioBps: bps, saltHex: salt }));
+    const [one, two] = ["07".repeat(32), "08".repeat(32)];
+
+    await seal(3_000, one);
+    // A number that does not fit the seal on the ledger is not taken.
+    expect(await codeOf(h.svc.openOffer(1011, 1, "client", 6_000, one))).toBe("SealedOfferMismatch");
+    // The first number opens nothing, and the store does not show it.
+    expect(await h.svc.openOffer(1011, 1, "client", 3_000, one)).toEqual({ opened: null });
+    expect(JSON.stringify(await store.list(""))).not.toMatch(/3000|0707/);
     expect(await h.svc.studioAnswerSeal(1011, 1)).toMatchObject({ settled: false });
     const first = review.contractor_sealed;
+
+    await seal(6_500, two);
     refuse = new PaidmarkContractError("HostError: Error(Contract, #42)");
-    expect(await h.svc.studioAnswerSeal(1011, 1)).toBeNull();
-    refuse = null;
-    review.payer_sealed = "cd".repeat(32);
-    await h.svc.studioAnswerSeal(1011, 1);
+    await h.svc.openOffer(1011, 1, "client", 6_500, two);
+    await expect(h.svc.studioAnswerSeal(1011, 1)).rejects.toMatchObject({ status: 422 });
     expect(review.contractor_sealed).not.toBe(first);
-    expect(opened).toEqual([[false, 5_000], [false, 5_000]]);
+    refuse = null;
+    expect(await h.svc.studioAnswerSeal(1011, 1)).toMatchObject({ settled: true });
+    expect(opened).toEqual([["open_offers", 3_000, 5_000], ["open_offers", 6_500, 5_000]]);
     review.payer_sealed = null;
     expect(await h.svc.studioAnswerSeal(1011, 1)).toBeNull();
   });

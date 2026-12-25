@@ -40,18 +40,25 @@ export const PAIDMARK_ERRORS: Record<number, { name: string; message: string }> 
   38: { name: "PayTokenNotAccepted", message: "This invoice does not accept that token." },
   39: { name: "NoArbiter", message: "This invoice names no arbiter: the two sides agree on a split, or the deadline of the dispute settles it." },
   40: { name: "InvalidDateTerms", message: "The discount and due dates must lie before the expiry, the discount first, and neither rate may exceed 25%." },
-  41: { name: "FileKeyNeeded", message: "The delivered file is locked: this milestone is paid only together with the key that opens it." },
+  41: { name: "FileKeyNeeded", message: "The delivered file is locked: its key has to be on the ledger before this milestone is paid." },
   42: { name: "SealedOfferMismatch", message: "A sealed offer opens only after both sides have sealed one, and only with the number and the salt it was made from." },
   // paidmark-income
+  43: { name: "AwardPending", message: "This milestone is decided already. It waits for the key of its file, or for the check of the opened file." },
+  44: { name: "NothingAwarded", message: "Nothing was decided about this milestone yet." },
+  45: { name: "UnknownPiece", message: "This piece is not part of the delivery on the ledger." },
+  46: { name: "PieceIsSound", message: "The key opens this piece as promised, so it proves nothing against the studio." },
+  47: { name: "UserVerificationMissing", message: "This account asks for a fingerprint, a face or a PIN, and the signature came without one." },
+  48: { name: "RecoveryNotReady", message: "No recovery was asked for, or its waiting time is not over yet." },
   61: { name: "NothingToCount", message: "These invoices have no payment to this account that is not counted yet." },
   62: { name: "OwnPayment", message: "This account paid that invoice itself, so it is no income." },
   63: { name: "OtherOwner", message: "This account already counts its income for another secret." },
   64: { name: "TreeFull", message: "The income contract has no room for another earner." },
   65: { name: "UnknownRoot", message: "The proof was made for a list the contract does not know, or no longer knows. Make a new one." },
   66: { name: "InvalidProof", message: "The proof does not show this statement." },
-  67: { name: "InvalidStatement", message: "The amount must be more than zero and the date may not lie in the future." },
+  67: { name: "InvalidStatement", message: "The amount and the number of payers must be more than zero, and the date may not lie in the future." },
   68: { name: "TooManyInvoices", message: "One transaction counts at most ten invoices." },
   69: { name: "StatementNotFound", message: "There is no such statement." },
+  70: { name: "OwnerTaken", message: "This secret already counts the income of another account." },
 };
 
 /** Extracts a `PaidmarkError` code from a Soroban error string, if present. */

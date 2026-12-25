@@ -17,12 +17,22 @@ const save = (name: string, f: RecoveryFile) => {
 const own = save("own.json", { ...base, recoveryKey: key.secret });
 const code = save("code.json", { ...base, recoveryCode: "ab".repeat(16) });
 
+/** The account's waiting time, and the key that was proposed for it. */
+let delay = 0;
+let readyAt: number | null = null;
 const chain = {
   networkPassphrase: TESTNET.networkPassphrase,
   server: { getAccount: async () => ({}) },
   tokenBalance: async (t: string) => (t === TESTNET.nativeSac ? 3_000_000_000n : 0n),
-  read: async (_c: string, m: string) => ({ value: m === "get_signer" ? { credential_id: "01", guardian: key.address, rp_id_hash: null, rotation_count: 0 } : null }),
-  invoke: async (o: { method: string }) => ({ hash: "aa", explorerUrl: `https://stellar.expert/${o.method}` }),
+  read: async (_c: string, m: string) => ({
+    value:
+      m === "get_signer"
+        ? { credential_id: "01", public_key: `04${"11".repeat(64)}`, guardian: key.address, recovery_delay_secs: delay, rp_id_hash: null, rotation_count: 0 }
+        : m === "get_recovery" && readyAt !== null
+          ? { public_key: "04", ready_at: String(readyAt) }
+          : null,
+  }),
+  invoke: async (o: { method: string }) => ({ hash: "aa", explorerUrl: `https://stellar.expert/${o.method}`, returnValue: o.method === "propose_recovery" ? String(Math.floor(Date.now() / 1000) + delay) : null }),
 } as unknown as PaidmarkStellar;
 
 const run = async (path: string | undefined, to?: string) => {
@@ -42,8 +52,23 @@ describe("paidmark rescue", () => {
   it("moves the money with --to and never prints the key", async () => {
     const r = await run(own, key.address);
     expect(r.ok).toBe(true);
-    expect(r.text).toMatch(/New key {2}https:\/\/stellar\.expert\/rotate_passkey[\s\S]*Sent {5}300\.0000000 XLM/);
+    expect(r.text).toMatch(/New key {2}https:\/\/stellar\.expert\/propose_recovery\nNew key {2}https:\/\/stellar\.expert\/finish_recovery[\s\S]*Sent {5}300\.0000000 XLM/);
     expect(r.text).not.toContain(key.secret);
+  });
+
+  it("says when to come back on an account with a waiting time", async () => {
+    delay = 172_800;
+    try {
+      expect((await run(own)).text).toContain("waits 2 days");
+      const r = await run(own, key.address);
+      expect(r.text).toMatch(/takes over at 20\d\d-.*Run the same command after that/);
+      expect(r.text).not.toContain("Sent");
+      readyAt = 1_800_000_000;
+      expect((await run(own)).text).toContain("2027-01-15T08:00:00Z");
+    } finally {
+      delay = 0;
+      readyAt = null;
+    }
   });
 
   it("says that a code works on the website only", async () => {
