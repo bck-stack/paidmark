@@ -11,7 +11,7 @@ use soroban_sdk::{
     vec, Address, Bytes, BytesN, Env, String, Vec, U256,
 };
 
-use crate::{empty::EMPTY, fixture as f, Income, IncomeClient, IncomeError, Proof, DEPTH};
+use crate::{empty::EMPTY, fixture as f, Claim, Income, IncomeClient, IncomeError, Proof, DEPTH};
 
 const E7: i128 = 10_000_000;
 /// Order of the scalar field of BN254.
@@ -150,17 +150,6 @@ struct T {
     second: Address,
 }
 
-#[derive(Clone)]
-struct Claim {
-    min: u64,
-    since: u64,
-    payers: u32,
-    purpose: BytesN<32>,
-    nullifier: U256,
-    root: U256,
-    proof: Proof,
-}
-
 impl T {
     fn new() -> Self {
         let env = Env::default();
@@ -223,37 +212,31 @@ impl T {
     }
 
     fn prove(&self, dollars: u64, since: u64) -> Result<u64, IncomeError> {
-        self.send(&Claim {
-            min: dollars * E7 as u64,
-            since,
-            ..self.claim()
-        })
+        self.send(
+            &Claim {
+                min_usd_e7: dollars * E7 as u64,
+                since,
+                ..self.claim()
+            },
+            &self.proof(),
+        )
     }
 
     /// What the proof of `fixture.rs` says.
     fn claim(&self) -> Claim {
         Claim {
-            min: 1_500 * E7 as u64,
+            min_usd_e7: 1_500 * E7 as u64,
             since: 3_000,
-            payers: 2,
+            min_payers: 2,
             purpose: self.purpose(),
             nullifier: self.word(&f::NULLIFIER),
             root: self.word(&f::ROOT),
-            proof: self.proof(),
         }
     }
 
-    fn send(&self, c: &Claim) -> Result<u64, IncomeError> {
+    fn send(&self, claim: &Claim, proof: &Proof) -> Result<u64, IncomeError> {
         self.income
-            .try_prove(
-                &c.min,
-                &c.since,
-                &c.payers,
-                &c.purpose,
-                &c.nullifier,
-                &c.root,
-                &c.proof,
-            )
+            .try_prove(claim, proof)
             .map(|r| r.unwrap())
             .map_err(|e| e.unwrap())
     }
@@ -302,11 +285,11 @@ fn a_proof_says_nothing_else() {
     assert_eq!(t.prove(1_501, 3_000), Err(IncomeError::InvalidProof));
     assert_eq!(t.prove(1_500, 3_001), Err(IncomeError::InvalidProof));
     let c = t.claim();
-    let refused = |c: Claim, why| assert_eq!(t.send(&c), Err(why));
+    let refused = |c: Claim, why| assert_eq!(t.send(&c, &t.proof()), Err(why));
     for payers in [1, 3] {
         refused(
             Claim {
-                payers,
+                min_payers: payers,
                 ..c.clone()
             },
             IncomeError::InvalidProof,
@@ -336,9 +319,12 @@ fn a_proof_says_nothing_else() {
         },
         IncomeError::InvalidStatement,
     );
-    let mut swapped = c.clone();
-    core::mem::swap(&mut swapped.proof.a, &mut swapped.proof.c);
-    refused(swapped, IncomeError::InvalidProof);
+    let mut swapped = t.proof();
+    core::mem::swap(&mut swapped.a, &mut swapped.c);
+    assert_eq!(
+        t.income.try_check(&c, &swapped),
+        Err(Ok(IncomeError::InvalidProof))
+    );
     // A tree of one's own making.
     refused(
         Claim {
@@ -350,7 +336,7 @@ fn a_proof_says_nothing_else() {
     for payers in [0, 33] {
         refused(
             Claim {
-                payers,
+                min_payers: payers,
                 ..c.clone()
             },
             IncomeError::InvalidStatement,

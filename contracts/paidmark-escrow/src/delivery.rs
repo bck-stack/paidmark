@@ -78,24 +78,9 @@ fn award_ends_at(award: &Award) -> Result<u64, PaidmarkError> {
     .ok_or(PaidmarkError::MathOverflow)
 }
 
-/// What became of a decided milestone.
-pub(crate) enum Outcome {
-    Paid(MilestoneReceipt),
-    /// The money is set aside until the locked file is open and checked.
-    Awarded,
-}
-
-impl Outcome {
-    pub(crate) fn receipt(self) -> Option<MilestoneReceipt> {
-        match self {
-            Outcome::Paid(r) => Some(r),
-            Outcome::Awarded => None,
-        }
-    }
-}
-
 /// Carries out a decision about one milestone. A decision that pays for a
-/// locked file waits for its key; every other one pays at once. The key never
+/// locked file sets the money aside until the key opens the file (`None`);
+/// every other one pays at once. The key never
 /// travels in the transaction that decides, because the arguments of a
 /// transaction are public even when it fails.
 pub(crate) fn decide(
@@ -105,10 +90,10 @@ pub(crate) fn decide(
     contractor_bps: u32,
     agreed: Option<bool>,
     confirm: Option<BytesN<32>>,
-) -> Result<Outcome, PaidmarkError> {
+) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
     check_undecided(env, invoice, index)?;
     if contractor_bps == 0 || lock_of(env, invoice.id, index).is_none() {
-        return pay_decision(env, invoice, index, contractor_bps, agreed).map(Outcome::Paid);
+        return pay_decision(env, invoice, index, contractor_bps, agreed).map(Some);
     }
     let award = Award {
         contractor_bps,
@@ -127,7 +112,7 @@ pub(crate) fn decide(
         key_due_at: award_ends_at(&award)?,
     }
     .publish(env);
-    Ok(Outcome::Awarded)
+    Ok(None)
 }
 
 fn pay_decision(
@@ -241,7 +226,6 @@ impl Escrow {
             None,
             confirm,
         )
-        .map(Outcome::receipt)
     }
 
     /// Puts the key of a locked file on the ledger, once the money for it is

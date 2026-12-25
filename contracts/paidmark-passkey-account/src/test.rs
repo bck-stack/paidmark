@@ -168,7 +168,8 @@ fn call_with_assertion(
         "protected",
         std::vec![ScVal::Address(account_sc.clone())],
     );
-    let mut payload = auth_payload(env, 31, 1_000, &inv);
+    let nonce = 31 + i64::from(acct.get_signer().auth_count);
+    let mut payload = auth_payload(env, nonce, 1_000, &inv);
     if wrong_payload {
         payload[0] ^= 0xff;
     }
@@ -181,7 +182,7 @@ fn call_with_assertion(
     env.set_auths(&[SorobanAuthorizationEntry {
         credentials: SorobanCredentials::Address(SorobanAddressCredentials {
             address: account_sc,
-            nonce: 31,
+            nonce,
             signature_expiration_ledger: 1_000,
             signature: ScVal::try_from_val(env, &sig_val).unwrap(),
         }),

@@ -249,8 +249,8 @@ pub(crate) fn settle_and_refund(env: &Env, invoice: &mut Invoice) -> Result<i128
     let before = invoice.refunded_amount;
     // The rest of the invoice waits until the awarded part is settled.
     let refund = match settle_lapsed_dispute(env, invoice)? {
-        Some(Outcome::Awarded) => false,
-        Some(Outcome::Paid(_)) => invoice.released.iter().any(|r| !r),
+        Some(None) => false,
+        Some(Some(_)) => invoice.released.iter().any(|r| !r),
         None => true,
     };
     if refund {

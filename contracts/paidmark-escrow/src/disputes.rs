@@ -102,7 +102,7 @@ pub(crate) fn settle_split(
 pub(crate) fn settle_lapsed_dispute(
     env: &Env,
     invoice: &mut Invoice,
-) -> Result<Option<Outcome>, PaidmarkError> {
+) -> Result<Option<Option<MilestoneReceipt>>, PaidmarkError> {
     let now = env.ledger().timestamp();
     for i in 0..invoice.milestones.len() {
         if is_disputed(env, invoice.id, i)
@@ -181,8 +181,7 @@ impl Escrow {
         .publish(&env);
         if let Some(bps) = contractor_bps {
             if split_offer(&env, invoice_id, milestone_index, !by_payer) == Some(bps) {
-                return decide(&env, &mut invoice, milestone_index, bps, Some(true), None)
-                    .map(Outcome::receipt);
+                return decide(&env, &mut invoice, milestone_index, bps, Some(true), None);
             }
         }
         let key = DataKey::SplitOffer(invoice_id, milestone_index, by_payer);
@@ -268,8 +267,7 @@ impl Escrow {
         bump_instance(&env);
         if payer_bps >= contractor_bps {
             let half = contractor_bps + (payer_bps - contractor_bps) / 2;
-            return decide(&env, &mut invoice, milestone_index, half, Some(true), None)
-                .map(Outcome::receipt);
+            return decide(&env, &mut invoice, milestone_index, half, Some(true), None);
         }
         for (side, bps, _) in &offers {
             env.storage().persistent().remove(&DataKey::SealedOffer(
@@ -292,9 +290,7 @@ impl Escrow {
         invoice_id: u64,
     ) -> Result<Option<MilestoneReceipt>, PaidmarkError> {
         let mut invoice = load_invoice(&env, invoice_id)?;
-        settle_lapsed_dispute(&env, &mut invoice)?
-            .map(Outcome::receipt)
-            .ok_or(PaidmarkError::InvalidInvoiceState)
+        settle_lapsed_dispute(&env, &mut invoice)?.ok_or(PaidmarkError::InvalidInvoiceState)
     }
 
     /// Only the arbiter the invoice names, for a disputed milestone. `release_to_contractor`
@@ -318,7 +314,7 @@ impl Escrow {
             return Err(PaidmarkError::InvalidInvoiceState);
         }
         let receipt = if release_to_contractor {
-            decide(&env, &mut invoice, milestone_index, TOTAL_BPS, None, None)?.receipt()
+            decide(&env, &mut invoice, milestone_index, TOTAL_BPS, None, None)?
         } else {
             clear_review(&env, invoice_id, milestone_index);
             refund_remaining(&env, &mut invoice)?;

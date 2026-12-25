@@ -176,23 +176,16 @@ fn a_signature_counter_that_goes_back_is_reported_and_stops_nothing() {
     let env = Env::default();
     let pk = SoftPasskey::from_seed(15);
     let acct = deploy(&env, &pk, None);
-    let mut events = std::vec![];
-    for (n, count) in [(1u8, 5u32), (2, 9), (3, 9), (4, 0)] {
-        let payload = [n; 32];
+    let events = [5, 9, 9, 0].map(|sign_count| {
         let options = AssertionOptions {
-            sign_count: count,
+            sign_count,
             ..Default::default()
         };
-        let sig = Some(pk.sign_with(&env, &payload, &options));
-        env.try_invoke_contract_check_auth::<PaidmarkError>(
-            &acct.address,
-            &BytesN::from_array(&env, &payload),
-            sig.into_val(&env),
-            &Vec::new(&env),
-        )
-        .unwrap();
-        events.push(env.events().all().events().len());
-    }
+        assert!(call_with_assertion(
+            &env, &acct, &pk, &options, false, false
+        ));
+        env.events().all().events().len()
+    });
     assert_eq!(events, [0, 0, 1, 0]);
     assert_eq!(acct.get_signer().sign_count, 9);
     assert_eq!(acct.get_signer().auth_count, 4);

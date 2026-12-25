@@ -5,16 +5,16 @@
   },
   "contributors": [
     "computer",
-    "GitHub Actions run 51748989470"
+    "GitHub Actions run 51749979147"
   ],
-  "lastContributionSha256": "693926a8a139e1d01a38d776d6c98c09903a5d8c3e4bfba342da863a73287672",
+  "lastContributionSha256": "9e7bc21dc4d3b45f5fa625edc5dd72fa00627e7bc0275db5c00766e27fcba2e2",
   "beacon": {
     "network": "testnet",
-    "sequence": 6432169,
-    "hash": "63a3472106e1d9fd33d3a6e37a5f2a011d20e73cf2ce678e25bef0afbc16d787",
+    "sequence": 6432252,
+    "hash": "a19f477af10e51a8551d2c7acb7160c19c981ec044d8697de63d3beb25853d68",
     "rounds": 10
   },
-  "circuitSha256": "0d5417f9064555749e279fd37f2586feae2aa1de68d52511d4a7eed0fda25983",
-  "zkeySha256": "8998b440ebe961760f053e5f78ea8d825d09179e1294c7494f1b9f98f98a63c2",
-  "wasmSha256": "bb2519665cebcc857cc4068a1ae790e59e2e48c5bf3b1ec4e5315c56f6a3c0eb"
+  "circuitSha256": "1aaba19826c3f6342fb0ebebb534103b81b5f2f4104e0b0579a117e9bdcbffdf",
+  "zkeySha256": "e93c528a38ce2039b7cb0b5bd07455e82608739c685dd630273db73b5b9912c1",
+  "wasmSha256": "1f75bb18ce1617ee16f94391ce31fcdc960d072b4af82a4a394ce17015119ae5"
 }

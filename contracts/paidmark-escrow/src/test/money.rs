@@ -10,7 +10,7 @@ fn a_payment_above_the_price_goes_back_in_the_same_call() {
     let price = t.quoted(id);
     let invoice = t.escrow.deposit_for_invoice(
         &t.payer,
-        &t.muxed(id),
+        t.muxed(id),
         &(price + 5_000_000),
         &symbol_short!("XLM"),
     );
@@ -83,7 +83,7 @@ fn a_payment_made_without_a_price_gets_its_value_from_the_next_one() {
     t.env.ledger().set_timestamp(dark);
     let paid =
         t.escrow
-            .deposit_for_invoice(&t.payer, &t.muxed(id), &AMOUNT_E7, &symbol_short!("EURC"));
+            .deposit_for_invoice(&t.payer, t.muxed(id), &AMOUNT_E7, &symbol_short!("EURC"));
     assert_eq!(paid.locked_pay_usd_e7, 0);
     let first = t.escrow.release_milestone(&id, &0, &None).unwrap();
     assert_eq!(first.payout_usd_e7, 0);

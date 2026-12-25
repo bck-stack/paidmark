@@ -146,6 +146,19 @@ pub struct Proof {
     pub c: BytesN<64>,
 }
 
+/// What a proof is checked against.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Claim {
+    pub min_usd_e7: u64,
+    pub since: u64,
+    pub min_payers: u32,
+    pub purpose: BytesN<32>,
+    /// The same for the same claim of the same earner.
+    pub nullifier: U256,
+    pub root: U256,
+}
+
 /// A checked statement: somebody was paid at least `min_usd_e7` by at least
 /// `min_payers` accounts between `since` and `proved_at`. `purpose` is the SHA-256 of the text that says who
 /// the proof is for; the text itself is not on the ledger.
@@ -435,27 +448,9 @@ impl Income {
     /// Checks a proof and keeps its statement. Anybody can send it, so the
     /// earner's account does not appear in the transaction. Returns the number
     /// of the record; a statement that is there already keeps its number.
-    pub fn prove(
-        env: Env,
-        min_usd_e7: u64,
-        since: u64,
-        min_payers: u32,
-        purpose: BytesN<32>,
-        nullifier: U256,
-        root: U256,
-        proof: Proof,
-    ) -> Result<u64, IncomeError> {
-        Self::check(
-            env.clone(),
-            min_usd_e7,
-            since,
-            min_payers,
-            purpose.clone(),
-            nullifier.clone(),
-            root,
-            proof,
-        )?;
-        let once = DataKey::Nullifier(nullifier);
+    pub fn prove(env: Env, claim: Claim, proof: Proof) -> Result<u64, IncomeError> {
+        Self::check(env.clone(), claim.clone(), proof)?;
+        let once = DataKey::Nullifier(claim.nullifier);
         if let Some(id) = env.storage().persistent().get(&once) {
             return Ok(id);
         }
@@ -472,36 +467,35 @@ impl Income {
         env.storage().persistent().set(
             &key,
             &Statement {
-                min_usd_e7,
-                since,
-                min_payers,
-                purpose: purpose.clone(),
+                min_usd_e7: claim.min_usd_e7,
+                since: claim.since,
+                min_payers: claim.min_payers,
+                purpose: claim.purpose.clone(),
                 proved_at: env.ledger().timestamp(),
             },
         );
         keep(&env, &key);
         IncomeProved {
             id,
-            min_usd_e7,
-            since,
-            min_payers,
-            purpose,
+            min_usd_e7: claim.min_usd_e7,
+            since: claim.since,
+            min_payers: claim.min_payers,
+            purpose: claim.purpose,
         }
         .publish(&env);
         Ok(id)
     }
 
     /// The check of `prove` without keeping anything.
-    pub fn check(
-        env: Env,
-        min_usd_e7: u64,
-        since: u64,
-        min_payers: u32,
-        purpose: BytesN<32>,
-        nullifier: U256,
-        root: U256,
-        proof: Proof,
-    ) -> Result<(), IncomeError> {
+    pub fn check(env: Env, claim: Claim, proof: Proof) -> Result<(), IncomeError> {
+        let Claim {
+            min_usd_e7,
+            since,
+            min_payers,
+            purpose,
+            nullifier,
+            root,
+        } = claim;
         if min_usd_e7 == 0
             || min_payers == 0
             || min_payers > MAX_PAYERS
