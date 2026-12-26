@@ -2,7 +2,7 @@
 
 ![Paidmark CI](https://github.com/bck-stack/paidmark/actions/workflows/ci.yml/badge.svg)
 
-**Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press with a finger opens the file, and the contract pays you once the file has turned out to be the one you promised. If it has not, the money goes back.
+**Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press, confirmed with Face ID or a fingerprint, opens the file, and the contract pays you once the file has turned out to be the one you promised. If it has not, the money goes back.
 
 <p align="center">
   <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, presses a finger, and the finished file opens as the studio is paid."></a>
@@ -17,7 +17,7 @@
 No wallet, no sign-up, no install. Everything uses test money.
 
 1. **Open the [locked work](https://paidmark.onrender.com/?view=work).** You are the client. The logo is finished and your payment already waits in the contract. Open up to five squares of the picture for free: these are the real pixels, and the rest stays shut.
-2. **Press your finger.** The money is set aside for the studio, the key is published, your device opens the picture, compares every piece with the ledger, and only then the studio is paid. That is one press; the page shows how many seconds it took and links the transactions.
+2. **Press once.** Your phone asks for your face or your finger. The money is set aside for the studio, the key is published, your device opens the picture, compares every piece with the ledger, and only then the studio is paid. That is one press; the page shows how many seconds it took and links the transactions.
 3. **Approve a broken file.** Below the picture, **Be the client of a dishonest studio** opens an invoice whose file has one bad piece. Your device finds it and sends it to the contract. The contract opens the piece itself and returns the money; no arbiter is asked.
 4. **Pay one wrong on purpose.** Further down on the same page, **Send 0.50 too much** pays an invoice from an ordinary wallet, without a memo and with the wrong amount. Two transactions: your transfer, then the one that pays the invoice and sends the 0.50 back.
 5. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
@@ -30,6 +30,13 @@ No wallet, no sign-up, no install. Everything uses test money.
 You finish the work. Then somebody has to go first. Send the file, and the client can stop answering. Ask for the money first, and the client has to trust you. In a 2025 survey, [48% of Dutch freelancers had clients who paid late](https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments) (Knab, 600 answers).
 
 An escrow answers half of it: the money is there. But the file and the money still change hands in two steps, and three things keep clients away from stablecoins at all: a wallet with a seed phrase, a memo that must not be forgotten, and an invoice in euros that is paid in something else.
+
+## Why Stellar
+
+- **One contract, an address for every invoice.** `W...` addresses came with Protocol 30 (CAP-84). The invoice number is in the address, so there is no memo to forget.
+- **A face can sign for an account.** The network checks passkey signatures inside the account's contract (CAP-51), and a sponsor pays the fee. The client needs neither a seed phrase nor XLM.
+- **A contract can check the file and the income itself.** SHA-256, BN254 and Poseidon are functions of the network. So the ledger opens a broken piece or checks a zero-knowledge proof, not my server.
+- **Euros and dollars are there.** Circle issues EURC and USDC on Stellar, and a payment settles in about five seconds.
 
 ## How it compares
 
@@ -68,9 +75,9 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 | | What the contract does | On Testnet |
 | --- | --- | --- |
-| The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. | |
+| The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. | [contract tests](contracts/paidmark-escrow/src/test.rs) |
 | The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. | [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba) |
-| The key never comes | After 3 days anyone may send the money back to the client. | |
+| The key never comes | After 3 days anyone may send the money back to the client. | [contract tests](contracts/paidmark-escrow/src/test/delivery.rs) |
 | The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. | [sealed offers, paid in the middle](https://stellar.expert/explorer/testnet/tx/1fb706e18a3e71bbf54b82e63a6ea3921595ee4cfe30ccf3ee428b05b71cfc68), [both signed the same split](https://stellar.expert/explorer/testnet/tx/9a2c9a3d010d42742d61420d89f357ca0df038ae9fb00c9ff6ce2ee1f10a3fe4) |
 | They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. | [decided by the named arbiter](https://stellar.expert/explorer/testnet/tx/dd64c14f989c38213fed601811034e0d0505a1823533b0f1a7f2185877c23571), [ended by the deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c) |
 | Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. | [0.50 too much, returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [too late, returned](https://stellar.expert/explorer/testnet/tx/a125b966f01b30f88c128752de3a59f39761b60c6b54cd7848f0c643e167c275) |
@@ -78,7 +85,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 | A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. | [the kept share, claimed later](https://stellar.expert/explorer/testnet/tx/2e5d4b3b3136711f86583352c97de675dec581dd28b722c41e1825926d1a81c4) |
 | The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. | [recovered with the owner's own key](https://stellar.expert/explorer/testnet/tx/e9edf4c2a1a45a9bfd1fdaaf5d567c1ecc1905b565e37c6dbb330ef37a051592) |
 | You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. | [income proof](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6) |
-| The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. | |
+| The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. | the switch for the demo studio's server, next to a paid invoice in the app |
 | Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. | |
 
 ### Stellar parts it needs
