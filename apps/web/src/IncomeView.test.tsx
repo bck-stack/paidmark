@@ -142,6 +142,8 @@ it("shows the active proving step on screen while making the proof", async () =>
   fireEvent.click(screen.getByTestId("income-make"));
   await waitFor(() => expect(screen.getByTestId("income-make").textContent).toBe("Making the proof in this browser"));
   expect(screen.getByTestId("income-steps").querySelector('[aria-current="step"]')?.textContent).toContain("Make the proof in this browser");
+  // The label comes first; the prover is called a moment later.
+  await waitFor(() => expect(finishProof).toBeTypeOf("function"));
   finishProof({ a: "aa", b: "bb", c: "cc" });
   await screen.findByTestId("income-open");
 });

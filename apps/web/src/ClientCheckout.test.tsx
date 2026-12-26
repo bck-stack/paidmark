@@ -125,7 +125,7 @@ describe("the client's review", () => {
       },
       [`POST /api/invoices/${inv.id}/settle-dispute`]: () => ({ txHash: TX, tx, receipt: {} }),
       [`POST /api/invoices/${inv.id}/milestones/submit`]: () => {
-        review = after ?? reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400) });
+        review = after ?? reviewOf({ disputed: true, disputed_at: String(now()), dispute_timeout_at: String(now() + 14 * 86_400 + 60) });
         if (paid) receipts = [paid];
         return { action: "dispute", txHash: TX, tx, result: null };
       },
