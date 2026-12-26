@@ -130,9 +130,13 @@ impl Fixture {
             .set_price(&symbol_short!("XLM"), &price14(xlm_cents_x100 as i128), &ts);
         self.oracle
             .set_price(&symbol_short!("USDC"), &price14(10_000), &ts);
-        self.fiat.set_price(&symbol_short!("EUR"), &price14(10_700), &ts);
-        self.redstone
-            .set_price(&String::from_str(&self.env, "XLM"), &price8(xlm_cents_x100), &ts);
+        self.fiat
+            .set_price(&symbol_short!("EUR"), &price14(10_700), &ts);
+        self.redstone.set_price(
+            &String::from_str(&self.env, "XLM"),
+            &price8(xlm_cents_x100),
+            &ts,
+        );
         self.redstone
             .set_price(&String::from_str(&self.env, "USDC"), &price8(10_000), &ts);
         self.chainlink.set_eurc(&(price8(10_700) as i128), &ts);
@@ -216,21 +220,26 @@ fn delivery_depth_empty_piece_and_expiry_boundary() {
     let inv = f.escrow.get_invoice(&id);
     f.escrow.deposit_for_invoice(
         &f.payer,
-        &MuxedAddress::new(f.escrow_id.clone(), id),
+        MuxedAddress::new(f.escrow_id.clone(), id),
         &inv.quoted_pay_amount_stroops,
         &symbol_short!("XLM"),
     );
     f.env.ledger().set_timestamp(expiry);
     f.set_prices(expiry, 3_000);
     let key = BytesN::from_array(&f.env, &[0x11; 32]);
-    let key_hash = f.env.crypto().sha256(&Bytes::from_array(&f.env, &[0x11; 32])).to_bytes();
+    let key_hash = f
+        .env
+        .crypto()
+        .sha256(&Bytes::from_array(&f.env, &[0x11; 32]))
+        .to_bytes();
 
     // Build a depth == MAX_PIECE_DEPTH (14) valid proof for piece 0 (kills delivery.rs:154 > -> >=)
     let bad_sealed = Bytes::from_array(&f.env, &[0xAA; 16]);
     let wrong_plain_hash = BytesN::from_array(&f.env, &[0xBB; 32]);
     let leaf14 = leaf_hash(&f.env, 0, &bad_sealed, &wrong_plain_hash);
     let sibling = BytesN::from_array(&f.env, &[0x22; 32]);
-    let path14_arr: std::vec::Vec<BytesN<32>> = (0..MAX_PIECE_DEPTH).map(|_| sibling.clone()).collect();
+    let path14_arr: std::vec::Vec<BytesN<32>> =
+        (0..MAX_PIECE_DEPTH).map(|_| sibling.clone()).collect();
     let root14 = root_of(&f.env, 0, leaf14, &path14_arr);
     let mut path14 = soroban_sdk::Vec::new(&f.env);
     for s in &path14_arr {
@@ -274,7 +283,7 @@ fn delivery_depth_empty_piece_and_expiry_boundary() {
     let inv2 = f2.escrow.get_invoice(&id2);
     f2.escrow.deposit_for_invoice(
         &f2.payer,
-        &MuxedAddress::new(f2.escrow_id.clone(), id2),
+        MuxedAddress::new(f2.escrow_id.clone(), id2),
         &inv2.quoted_pay_amount_stroops,
         &symbol_short!("XLM"),
     );
@@ -318,9 +327,10 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     // Send 50% of quoted amount (well > 1 stroop, well below 98% slippage floor)
     let too_low = inv.quoted_pay_amount_stroops / 2;
     f.xlm_token
-        .transfer(&f.payer, &MuxedAddress::from(box_addr), &too_low);
+        .transfer(&f.payer, MuxedAddress::from(box_addr), &too_low);
     assert_eq!(
-        f.escrow.try_fund_from_box(&id, &f.payer, &symbol_short!("XLM")),
+        f.escrow
+            .try_fund_from_box(&id, &f.payer, &symbol_short!("XLM")),
         Err(Ok(PaidmarkError::AmountTooLow))
     );
 
@@ -341,7 +351,7 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let inv2 = f2.escrow.get_invoice(&id2);
     let funded2 = f2.escrow.deposit_for_invoice(
         &f2.payer,
-        &MuxedAddress::new(f2.escrow_id.clone(), id2),
+        MuxedAddress::new(f2.escrow_id.clone(), id2),
         &inv2.quoted_pay_amount_stroops,
         &symbol_short!("XLM"),
     );
@@ -356,7 +366,7 @@ fn funding_slippage_floor_boundaries_and_return_events() {
         .escrow
         .try_deposit_for_invoice(
             &f2.payer,
-            &MuxedAddress::new(f2.escrow_id.clone(), id3),
+            MuxedAddress::new(f2.escrow_id.clone(), id3),
             &inv3.quoted_pay_amount_stroops,
             &symbol_short!("XLM"),
         )
@@ -376,24 +386,46 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let q_disc = f3.escrow.get_invoice(&id_disc).quoted_pay_amount_stroops;
     f3.escrow.deposit_for_invoice(
         &f3.payer,
-        &MuxedAddress::new(f3.escrow_id.clone(), id_disc),
+        MuxedAddress::new(f3.escrow_id.clone(), id_disc),
         &q_disc,
         &symbol_short!("XLM"),
     );
-    let ev_disc = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
-    assert!(ev_disc.contains("early_discount_returned"), "missing EarlyDiscountReturned: {}", ev_disc);
-    assert!(!ev_disc.contains("overpayment_returned"), "unexpected OverpaymentReturned: {}", ev_disc);
+    let ev_disc = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
+    assert!(
+        ev_disc.contains("early_discount_returned"),
+        "missing EarlyDiscountReturned: {}",
+        ev_disc
+    );
+    assert!(
+        !ev_disc.contains("overpayment_returned"),
+        "unexpected OverpaymentReturned: {}",
+        ev_disc
+    );
 
     // 3b) discount + overpayment
     let id_both = f3.create_single(early_dates.clone(), NOW + 10 * DAY, 5_000);
     let q_both = f3.escrow.get_invoice(&id_both).quoted_pay_amount_stroops;
     f3.escrow.deposit_for_invoice(
         &f3.payer,
-        &MuxedAddress::new(f3.escrow_id.clone(), id_both),
+        MuxedAddress::new(f3.escrow_id.clone(), id_both),
         &(q_both + 5_000),
         &symbol_short!("XLM"),
     );
-    let ev_both = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+    let ev_both = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(ev_both.contains("early_discount_returned"));
     assert!(ev_both.contains("overpayment_returned"));
 
@@ -402,11 +434,18 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let q_exact = f3.escrow.get_invoice(&id_exact).quoted_pay_amount_stroops;
     f3.escrow.deposit_for_invoice(
         &f3.payer,
-        &MuxedAddress::new(f3.escrow_id.clone(), id_exact),
+        MuxedAddress::new(f3.escrow_id.clone(), id_exact),
         &q_exact,
         &symbol_short!("XLM"),
     );
-    let ev_exact = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+    let ev_exact = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(!ev_exact.contains("early_discount_returned"));
     assert!(!ev_exact.contains("overpayment_returned"));
 
@@ -416,11 +455,18 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let q_over = f3.escrow.get_invoice(&id_over).quoted_pay_amount_stroops;
     f3.escrow.deposit_for_invoice(
         &f3.payer,
-        &MuxedAddress::new(f3.escrow_id.clone(), id_over),
+        MuxedAddress::new(f3.escrow_id.clone(), id_over),
         &(q_over + 10_000),
         &symbol_short!("XLM"),
     );
-    let ev_over = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+    let ev_over = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(ev_over.contains("overpayment_returned"));
     assert!(!ev_over.contains("early_discount_returned"));
 
@@ -430,22 +476,49 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let id_b1 = f3.create_single(no_dates(), NOW + 10 * DAY, 5_000);
     let q_b1 = f3.escrow.get_invoice(&id_b1).quoted_pay_amount_stroops;
     let b1 = f3.escrow.deposit_box(&id_b1, &f3.payer);
-    f3.xlm_token.transfer(&f3.payer, &MuxedAddress::from(b1), &q_b1);
-    f3.escrow.fund_from_box(&id_b1, &f3.payer, &symbol_short!("XLM"));
-    let ev_b1 = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+    f3.xlm_token
+        .transfer(&f3.payer, MuxedAddress::from(b1), &q_b1);
+    f3.escrow
+        .fund_from_box(&id_b1, &f3.payer, &symbol_short!("XLM"));
+    let ev_b1 = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(!ev_b1.contains("deposit_box_refunded"));
     assert!(!ev_b1.contains("early_discount_returned"));
     // Exactly one transfer event (box -> escrow) and NO second 0-amount transfer back to payer
-    let tok_b1 = f3.env.events().all().filter_by_contract(&f3.xlm).events().len();
-    assert_eq!(tok_b1, 1, "exact fund_from_box must not call 0-amount refund transfer");
+    let tok_b1 = f3
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f3.xlm)
+        .events()
+        .len();
+    assert_eq!(
+        tok_b1, 1,
+        "exact fund_from_box must not call 0-amount refund transfer"
+    );
 
     // 4b) discount only (rest == discount): EarlyDiscountReturned yes, DepositBoxRefunded no
     let id_b2 = f3.create_single(early_dates.clone(), NOW + 10 * DAY, 5_000);
     let q_b2 = f3.escrow.get_invoice(&id_b2).quoted_pay_amount_stroops;
     let b2 = f3.escrow.deposit_box(&id_b2, &f3.payer);
-    f3.xlm_token.transfer(&f3.payer, &MuxedAddress::from(b2), &q_b2);
-    f3.escrow.fund_from_box(&id_b2, &f3.payer, &symbol_short!("XLM"));
-    let ev_b2 = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+    f3.xlm_token
+        .transfer(&f3.payer, MuxedAddress::from(b2), &q_b2);
+    f3.escrow
+        .fund_from_box(&id_b2, &f3.payer, &symbol_short!("XLM"));
+    let ev_b2 = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(ev_b2.contains("early_discount_returned"));
     assert!(!ev_b2.contains("deposit_box_refunded"));
 
@@ -455,9 +528,17 @@ fn funding_slippage_floor_boundaries_and_return_events() {
     let excess: i128 = 77_777;
     let b3 = f3.escrow.deposit_box(&id_b3, &f3.payer);
     f3.xlm_token
-        .transfer(&f3.payer, &MuxedAddress::from(b3), &(q_b3 + excess));
-    f3.escrow.fund_from_box(&id_b3, &f3.payer, &symbol_short!("XLM"));
-    let ev_b3 = std::format!("{:?}", f3.env.events().all().filter_by_contract(&f3.escrow_id).events());
+        .transfer(&f3.payer, MuxedAddress::from(b3), &(q_b3 + excess));
+    f3.escrow
+        .fund_from_box(&id_b3, &f3.payer, &symbol_short!("XLM"));
+    let ev_b3 = std::format!(
+        "{:?}",
+        f3.env
+            .events()
+            .all()
+            .filter_by_contract(&f3.escrow_id)
+            .events()
+    );
     assert!(ev_b3.contains("early_discount_returned"));
     assert!(ev_b3.contains("deposit_box_refunded"));
     assert!(
@@ -477,7 +558,7 @@ fn settle_lapsed_single_milestone_zero_payout_and_multi_held_shares() {
     let q = f.escrow.get_invoice(&id).quoted_pay_amount_stroops;
     f.escrow.deposit_for_invoice(
         &f.payer,
-        &MuxedAddress::new(f.escrow_id.clone(), id),
+        MuxedAddress::new(f.escrow_id.clone(), id),
         &q,
         &symbol_short!("XLM"),
     );
@@ -498,28 +579,47 @@ fn settle_lapsed_single_milestone_zero_payout_and_multi_held_shares() {
     let q_full = f2.escrow.get_invoice(&id_full).quoted_pay_amount_stroops;
     f2.escrow.deposit_for_invoice(
         &f2.payer,
-        &MuxedAddress::new(f2.escrow_id.clone(), id_full),
+        MuxedAddress::new(f2.escrow_id.clone(), id_full),
         &q_full,
         &symbol_short!("XLM"),
     );
     f2.escrow.release_milestone(&id_full, &0, &None);
     // 2 recipients (contractor + tax), 0 to payer => exactly 2 token transfer events
-    let tok_full = f2.env.events().all().filter_by_contract(&f2.xlm).events().len();
-    assert_eq!(tok_full, 2, "100% release must emit 2 split transfers and no 0-amount payer transfer");
+    let tok_full = f2
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f2.xlm)
+        .events()
+        .len();
+    assert_eq!(
+        tok_full, 2,
+        "100% release must emit 2 split transfers and no 0-amount payer transfer"
+    );
 
     let id_zero = f2.create_single(no_dates(), NOW + 10 * DAY, 0);
     let q_zero = f2.escrow.get_invoice(&id_zero).quoted_pay_amount_stroops;
     f2.escrow.deposit_for_invoice(
         &f2.payer,
-        &MuxedAddress::new(f2.escrow_id.clone(), id_zero),
+        MuxedAddress::new(f2.escrow_id.clone(), id_zero),
         &q_zero,
         &symbol_short!("XLM"),
     );
     f2.escrow.offer_split(&id_zero, &0, &f2.payer, &Some(0));
-    f2.escrow.offer_split(&id_zero, &0, &f2.contractor, &Some(0));
+    f2.escrow
+        .offer_split(&id_zero, &0, &f2.contractor, &Some(0));
     // 0% to contractor (2 splits skipped), 100% to payer => exactly 1 token transfer event
-    let tok_zero = f2.env.events().all().filter_by_contract(&f2.xlm).events().len();
-    assert_eq!(tok_zero, 1, "0% split must emit 1 payer transfer and no 0-amount split transfers");
+    let tok_zero = f2
+        .env
+        .events()
+        .all()
+        .filter_by_contract(&f2.xlm)
+        .events()
+        .len();
+    assert_eq!(
+        tok_zero, 1,
+        "0% split must emit 1 payer transfer and no 0-amount split transfers"
+    );
 
     // 3) value_receipts ignores 0-payout receipt (kills settle.rs:362 r.payout_amount > 0)
     let f3 = Fixture::new();
@@ -527,13 +627,17 @@ fn settle_lapsed_single_milestone_zero_payout_and_multi_held_shares() {
     let q_v = f3.escrow.get_invoice(&id_v).quoted_pay_amount_stroops;
     f3.escrow.deposit_for_invoice(
         &f3.payer,
-        &MuxedAddress::new(f3.escrow_id.clone(), id_v),
+        MuxedAddress::new(f3.escrow_id.clone(), id_v),
         &q_v,
         &symbol_short!("XLM"),
     );
     f3.escrow.offer_split(&id_v, &0, &f3.payer, &Some(0));
     f3.escrow.offer_split(&id_v, &0, &f3.contractor, &Some(0));
-    assert_eq!(f3.escrow.value_receipts(&id_v), 0, "0-payout receipt must not be counted as valued");
+    assert_eq!(
+        f3.escrow.value_receipts(&id_v),
+        0,
+        "0-payout receipt must not be counted as valued"
+    );
 
     // 4) get_held_shares returns BOTH distinct recipients when both have held shares
     // (kills settle.rs:387 h.recipient == recipient -> !=)
@@ -542,7 +646,7 @@ fn settle_lapsed_single_milestone_zero_payout_and_multi_held_shares() {
     let q_h = f4.escrow.get_invoice(&id_h).quoted_pay_amount_stroops;
     f4.escrow.deposit_for_invoice(
         &f4.payer,
-        &MuxedAddress::new(f4.escrow_id.clone(), id_h),
+        MuxedAddress::new(f4.escrow_id.clone(), id_h),
         &q_h,
         &symbol_short!("XLM"),
     );
@@ -553,5 +657,9 @@ fn settle_lapsed_single_milestone_zero_payout_and_multi_held_shares() {
     f4.xlm_admin.set_authorized(&f4.tax, &false);
     f4.escrow.release_milestone(&id_h, &0, &None);
     let held = f4.escrow.get_held_shares(&id_h);
-    assert_eq!(held.len(), 2, "both contractor and tax held shares must be returned");
+    assert_eq!(
+        held.len(),
+        2,
+        "both contractor and tax held shares must be returned"
+    );
 }

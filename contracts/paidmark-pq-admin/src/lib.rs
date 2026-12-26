@@ -166,14 +166,12 @@ fn save_state(env: &Env, state: &AdminState) {
     paidmark_types::ttl::bump_instance(env);
 }
 
-fn build_action_message(
-    env: &Env,
-    tag: &[u8],
-    nonce: u64,
-    payload_hash: &BytesN<32>,
-) -> Bytes {
+fn build_action_message(env: &Env, tag: &[u8], nonce: u64, payload_hash: &BytesN<32>) -> Bytes {
     let mut msg = Bytes::from_slice(env, PAIDMARK_PQ_CONTEXT);
-    msg.append(&Bytes::from_array(env, &env.ledger().network_id().to_array()));
+    msg.append(&Bytes::from_array(
+        env,
+        &env.ledger().network_id().to_array(),
+    ));
     msg.append(&env.current_contract_address().to_xdr(env));
     msg.append(&Bytes::from_slice(env, tag));
     msg.append(&Bytes::from_array(env, &nonce.to_be_bytes()));
@@ -268,7 +266,9 @@ impl PaidmarkPqAdmin {
 
         let id = state.next_proposal_id;
         state.next_proposal_id = id.checked_add(1).ok_or(PqAdminError::ArithmeticOverflow)?;
-        state.pq_nonce = nonce.checked_add(1).ok_or(PqAdminError::ArithmeticOverflow)?;
+        state.pq_nonce = nonce
+            .checked_add(1)
+            .ok_or(PqAdminError::ArithmeticOverflow)?;
         let ready_at = env
             .ledger()
             .timestamp()
@@ -335,7 +335,9 @@ impl PaidmarkPqAdmin {
         env.storage().persistent().set(&key, &proposal);
         paidmark_types::ttl::bump_persistent(&env, &key);
 
-        state.pq_nonce = nonce.checked_add(1).ok_or(PqAdminError::ArithmeticOverflow)?;
+        state.pq_nonce = nonce
+            .checked_add(1)
+            .ok_or(PqAdminError::ArithmeticOverflow)?;
         save_state(&env, &state);
 
         ProposalCancelled { proposal_id }.publish(&env);
@@ -373,7 +375,9 @@ impl PaidmarkPqAdmin {
         env.storage()
             .instance()
             .set(&DataKey::PendingRotation, &rotation);
-        state.pq_nonce = nonce.checked_add(1).ok_or(PqAdminError::ArithmeticOverflow)?;
+        state.pq_nonce = nonce
+            .checked_add(1)
+            .ok_or(PqAdminError::ArithmeticOverflow)?;
         save_state(&env, &state);
 
         KeyRotationProposed {
@@ -407,7 +411,9 @@ impl PaidmarkPqAdmin {
         verify_mldsa65(&env, &state.pk_hash, &msg, &pq_sig)?;
 
         env.storage().instance().remove(&DataKey::PendingRotation);
-        state.pq_nonce = nonce.checked_add(1).ok_or(PqAdminError::ArithmeticOverflow)?;
+        state.pq_nonce = nonce
+            .checked_add(1)
+            .ok_or(PqAdminError::ArithmeticOverflow)?;
         save_state(&env, &state);
 
         KeyRotationCancelled {
@@ -444,7 +450,9 @@ impl PaidmarkPqAdmin {
     }
 
     pub fn get_proposal(env: Env, proposal_id: u64) -> Option<Proposal> {
-        env.storage().persistent().get(&DataKey::Proposal(proposal_id))
+        env.storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
     }
 
     pub fn get_pending_rotation(env: Env) -> Option<KeyRotation> {

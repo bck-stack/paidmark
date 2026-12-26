@@ -8,6 +8,10 @@
 #![no_std]
 #![allow(unexpected_cfgs)]
 
+// Only the prover builds the proofs below.
+#[cfg(not(kani))]
+use paidmark_types as _;
+
 #[cfg(kani)]
 mod proofs {
     use paidmark_types::{
@@ -104,7 +108,11 @@ mod proofs {
         let live = live_u8 as i128;
 
         let ok = within_slippage(quoted, live, max_bps as u32).unwrap();
-        let diff = if live >= quoted { live - quoted } else { quoted - live };
+        let diff = if live >= quoted {
+            live - quoted
+        } else {
+            quoted - live
+        };
         assert_eq!(ok, diff * BPS_DENOM <= quoted * (max_bps as i128));
     }
 

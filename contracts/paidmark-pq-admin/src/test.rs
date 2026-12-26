@@ -46,7 +46,10 @@ impl PqSigner {
         payload_hash: &BytesN<32>,
     ) -> PqSignaturePayload {
         let mut msg = Bytes::from_slice(env, PAIDMARK_PQ_CONTEXT);
-        msg.append(&Bytes::from_array(env, &env.ledger().network_id().to_array()));
+        msg.append(&Bytes::from_array(
+            env,
+            &env.ledger().network_id().to_array(),
+        ));
         msg.append(&admin_addr.to_xdr(env));
         msg.append(&Bytes::from_slice(env, tag));
         msg.append(&Bytes::from_array(env, &nonce.to_be_bytes()));
@@ -88,8 +91,8 @@ fn build_proposal_auth(
     proposal_id: u64,
     nonce: i64,
 ) -> SorobanAuthorizationEntry {
-    let contract_addr: ScAddress = target.try_into().unwrap();
-    let admin_sc: ScAddress = admin_addr.try_into().unwrap();
+    let contract_addr: ScAddress = target.into();
+    let admin_sc: ScAddress = admin_addr.into();
     let mut xdr_args = alloc::vec::Vec::new();
     for a in args.iter() {
         xdr_args.push(ScVal::try_from_val(env, &a).unwrap());
@@ -158,7 +161,10 @@ fn setup() -> (
     let fx_client = FxGuardClient::new(&env, &fx_addr);
     let arbiter = Address::generate(&env);
     let box_wasm = BytesN::from_array(&env, &[0x11u8; 32]);
-    let escrow_addr = env.register(Escrow, (admin_addr.clone(), fx_addr.clone(), arbiter, box_wasm));
+    let escrow_addr = env.register(
+        Escrow,
+        (admin_addr.clone(), fx_addr.clone(), arbiter, box_wasm),
+    );
     let escrow_client = EscrowClient::new(&env, &escrow_addr);
     (
         env,
@@ -197,7 +203,8 @@ fn propose_timelock_execute_and_replay_protection_on_escrow_set_arbiter() {
     assert_eq!(proposal_id, 1);
 
     // 1. Before 48 hours: execution must fail with TimelockActive.
-    env.ledger().with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS - 1);
+    env.ledger()
+        .with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS - 1);
     let auth_early = build_proposal_auth(
         &env,
         &admin_addr,
@@ -211,7 +218,8 @@ fn propose_timelock_execute_and_replay_protection_on_escrow_set_arbiter() {
     assert!(escrow.try_set_arbiter(&new_arbiter).is_err());
 
     // 2. After 48 hours, tampering with argument (attacker address) must fail.
-    env.ledger().with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS);
+    env.ledger()
+        .with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS);
     let attacker = Address::generate(&env);
     let bad_args: Vec<Val> = vec![&env, attacker.into_val(&env)];
     let auth_tampered = build_proposal_auth(
@@ -278,7 +286,8 @@ fn cancel_blocks_execution_even_after_timelock_expires() {
     assert!(admin.get_proposal(&proposal_id).unwrap().cancelled);
 
     // Even after 48 hours, the cancelled proposal cannot authorize set_pay_token.
-    env.ledger().with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS + 10);
+    env.ledger()
+        .with_mut(|l| l.timestamp = NOW + MIN_TIMELOCK_SECS + 10);
     let auth = build_proposal_auth(
         &env,
         &admin_addr,
@@ -355,5 +364,8 @@ fn key_rotation_waits_48_hours_and_switches_active_mldsa65_key() {
     );
 
     let new_sig = next_signer.sign_action(&env, &admin_addr, b"propose", 1, &payload_hash);
-    assert_eq!(admin.propose(&escrow_addr, &fn_name, &args_hash, &1, &new_sig), 1);
+    assert_eq!(
+        admin.propose(&escrow_addr, &fn_name, &args_hash, &1, &new_sig),
+        1
+    );
 }

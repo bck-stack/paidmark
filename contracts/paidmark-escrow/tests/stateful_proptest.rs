@@ -11,9 +11,7 @@
 //!    refunds equal `funded_amount` with 0 stroops of dust left behind.
 
 use paidmark_deposit_box::DepositBox;
-use paidmark_escrow::{
-    DateTerms, DisputeTerms, Escrow, EscrowClient, InvoiceStatus,
-};
+use paidmark_escrow::{DateTerms, DisputeTerms, Escrow, EscrowClient, InvoiceStatus};
 use paidmark_fx_guard::{FxConfig, FxGuard};
 use paidmark_types::test_support::{
     price14, price8, MockChainlink, MockChainlinkClient, MockRedStone, MockRedStoneClient,
@@ -121,7 +119,13 @@ fn milestones_for(env: &Env, kind: u8) -> soroban_sdk::Vec<MilestoneSpec> {
     match kind % 4 {
         0 => vec![env, mk(10_000, "full")],
         1 => vec![env, mk(3_333, "m1"), mk(3_333, "m2"), mk(3_334, "m3")],
-        2 => vec![env, mk(2_501, "m1"), mk(2_499, "m2"), mk(1_777, "m3"), mk(3_223, "m4")],
+        2 => vec![
+            env,
+            mk(2_501, "m1"),
+            mk(2_499, "m2"),
+            mk(1_777, "m3"),
+            mk(3_223, "m4"),
+        ],
         _ => vec![env, mk(4_001, "m1"), mk(5_999, "m2")],
     }
 }
@@ -140,18 +144,8 @@ fn splits_for(
     match kind % 4 {
         0 => vec![env, mk(contractor, 10_000)],
         1 => vec![env, mk(contractor, 6_667), mk(tax, 3_333)],
-        2 => vec![
-            env,
-            mk(contractor, 3_333),
-            mk(tax, 3_333),
-            mk(ops, 3_334),
-        ],
-        _ => vec![
-            env,
-            mk(contractor, 5_101),
-            mk(tax, 2_899),
-            mk(ops, 2_000),
-        ],
+        2 => vec![env, mk(contractor, 3_333), mk(tax, 3_333), mk(ops, 3_334)],
+        _ => vec![env, mk(contractor, 5_101), mk(tax, 2_899), mk(ops, 2_000)],
     }
 }
 
@@ -335,9 +329,8 @@ fn stateful_escrow_tracked_balance_and_zero_dust_invariants() {
                             if let Ok(Ok(inv)) = escrow.try_get_invoice(&id) {
                                 let idx = (milestone_pick as u32) % inv.milestones.len();
                                 let hash = BytesN::from_array(&env, &[0xAB; 32]);
-                                let _ = escrow.try_mark_milestone_delivered(
-                                    &id, &idx, &hash, &None,
-                                );
+                                let _ =
+                                    escrow.try_mark_milestone_delivered(&id, &idx, &hash, &None);
                                 touched_id = Some(id);
                             }
                         }

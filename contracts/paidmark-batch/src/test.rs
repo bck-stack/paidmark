@@ -154,6 +154,7 @@ fn to_scval<T: IntoVal<Env, Val>>(env: &Env, v: T) -> ScVal {
     ScVal::try_from_val(env, &v.into_val(env)).unwrap()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sign_batch_with_passkey(
     env: &Env,
     passkey_account: &Address,
@@ -187,7 +188,7 @@ fn sign_batch_with_passkey(
         .unwrap();
         subs.push(SorobanAuthorizedInvocation {
             function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
-                contract_address: ScAddress::try_from(escrow_id).unwrap(),
+                contract_address: ScAddress::from(escrow_id),
                 function_name: StringM::try_from("create_invoice").unwrap().into(),
                 args: escrow_args,
             }),
@@ -205,7 +206,7 @@ fn sign_batch_with_passkey(
 
     let root_invocation = SorobanAuthorizedInvocation {
         function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
-            contract_address: ScAddress::try_from(batch_id).unwrap(),
+            contract_address: ScAddress::from(batch_id),
             function_name: StringM::try_from("create_batch").unwrap().into(),
             args: root_args,
         }),
@@ -227,7 +228,7 @@ fn sign_batch_with_passkey(
 
     SorobanAuthorizationEntry {
         credentials: SorobanCredentials::Address(SorobanAddressCredentials {
-            address: ScAddress::try_from(passkey_account).unwrap(),
+            address: ScAddress::from(passkey_account),
             nonce,
             signature_expiration_ledger: expiration_ledger,
             signature: to_scval(env, sig),
@@ -394,7 +395,15 @@ fn measure_max_rows_budget_for_one_soroban_transaction() {
         assert_eq!(ids.len(), n);
         assert!(cpu < TX_CPU_LIMIT, "rows={} exceeded 100M CPU ({})", n, cpu);
         assert!(mem < TX_MEM_LIMIT, "rows={} exceeded 40MB RAM ({})", n, mem);
-        assert!(write_entries <= TX_WRITE_LIMIT, "rows={} exceeded 40 write entries", n);
-        assert!(auth_xdr_bytes < TX_XDR_LIMIT, "rows={} exceeded 71KB tx XDR", n);
+        assert!(
+            write_entries <= TX_WRITE_LIMIT,
+            "rows={} exceeded 40 write entries",
+            n
+        );
+        assert!(
+            auth_xdr_bytes < TX_XDR_LIMIT,
+            "rows={} exceeded 71KB tx XDR",
+            n
+        );
     }
 }
