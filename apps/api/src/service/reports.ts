@@ -54,6 +54,9 @@ import { Rails } from "./rails.js";
 const STATE_CACHE_MS = 4_000;
 const STATS_CACHE_MS = 15_000;
 /** Every invoice id the escrow has given out so far. */
+/** How often the books are read again before a difference between them counts as one. */
+const BOOK_LOOKS = 4;
+
 const upTo = (nextInvoiceId: string | number): number[] => Array.from({ length: Math.max(0, Number(nextInvoiceId) - 1001) }, (_, i) => 1001 + i);
 /** Heartbeat runs triggered through `POST /api/stats/check`, kept in memory only. */
 const MAX_SESSION_RUNS = 50;
@@ -288,14 +291,10 @@ export abstract class Reports extends Rails {
     return ids.map((id) => this.closed.get(id) ?? fresh.get(id)).filter((x) => x !== undefined);
   }
 
-  private async loadStats(): Promise<StatsInfo> {
+  /** Every invoice, and next to it what the contract itself says it keeps, per settlement token. */
+  private async tally() {
     const escrow = this.escrowId();
-    const [ledger, fx, stats, passkeyAccounts] = await Promise.all([
-      this.chain.latestLedger(),
-      this.chain.read<FxHealthJson>(this.d.contracts.fxGuard.contractId, "health").then((r) => r.value),
-      this.chain.read<EscrowStatsJson>(escrow, "get_stats").then((r) => r.value),
-      this.chain.read<number>(this.d.contracts.accountFactory.contractId, "total_accounts").then((r) => Number(r.value)),
-    ]);
+    const stats = await this.chain.read<EscrowStatsJson>(escrow, "get_stats").then((r) => r.value);
     const stored = await this.invoicesOf(upTo(stats.next_invoice_id));
     const invoices = stored.map((s) => s.invoice);
     const tax = taxSplitSummary(
@@ -329,6 +328,22 @@ export abstract class Reports extends Rails {
       }),
     );
     const stranded = escrowBalance.reduce((a, b) => a + BigInt(b.strandedStroops), tax.strandedStroops);
+    return { stats, invoices, tax, escrowBalance, stranded };
+  }
+
+  private async loadStats(): Promise<StatsInfo> {
+    const escrow = this.escrowId();
+    const [ledger, fx, first, passkeyAccounts] = await Promise.all([
+      this.chain.latestLedger(),
+      this.chain.read<FxHealthJson>(this.d.contracts.fxGuard.contractId, "health").then((r) => r.value),
+      this.tally(),
+      this.chain.read<number>(this.d.contracts.accountFactory.contractId, "total_accounts").then((r) => Number(r.value)),
+    ]);
+    let tally = first;
+    // Invoices and balances are two reads. A payment between them looks like money that belongs to
+    // nobody, and is gone in the next look. Money that is missing stays, and is shown.
+    for (let looks = 1; looks < BOOK_LOOKS && tally.stranded !== 0n; looks++) tally = await this.tally();
+    const { stats, invoices, tax, escrowBalance, stranded } = tally;
 
     const byStatus: Record<string, number> = { Draft: 0, Funded: 0, PartiallyReleased: 0, Completed: 0, Refunded: 0 };
     for (const i of invoices) byStatus[i.status] = (byStatus[i.status] ?? 0) + 1;

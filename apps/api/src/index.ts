@@ -223,6 +223,10 @@ async function main(): Promise<void> {
     const actual = (server.address() as AddressInfo).port;
     console.log(`[api] Paidmark API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
   });
+  // Node closes an idle connection after 5 seconds. A proxy in front of it that sends the next request
+  // at that moment gets no answer and tells the visitor 502, so the proxy has to be the one that closes.
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
 }
 
 main().catch((e: unknown) => {
