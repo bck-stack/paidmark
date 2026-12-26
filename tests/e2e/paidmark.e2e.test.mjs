@@ -28,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
-import { checkMobileViewports } from "./viewport-check.mjs";
+import { checkMobileViewports, findChromeBinary } from "./viewport-check.mjs";
 import {
   BOOKKEEPING_COLUMNS,
   DEMO_INCOME_SECRET,
@@ -571,7 +571,7 @@ describe("verified receipts, live stats and heartbeat", () => {
     }
   });
 
-  it("every view fits within 360, 390 and 768 px viewports without horizontal overflow", { timeout: 120_000 }, async () => {
+  it("every view fits within 360, 390 and 768 px viewports without horizontal overflow", { timeout: 120_000, skip: !findChromeBinary() && "this machine has no Chrome (CHROME_PATH names one)" }, async () => {
     const routes = [
       "/",
       "/?tab=passkey",
