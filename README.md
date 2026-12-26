@@ -5,7 +5,7 @@
 **Your client pays. The file opens.** Send the finished work before you are paid. Your client can look at it, but it stays locked. One press, confirmed with Face ID or a fingerprint, opens the file, and the contract pays you once the file has turned out to be the one you promised. If it has not, the money goes back.
 
 <p align="center">
-  <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, presses a finger, and the finished file opens as the studio is paid."></a>
+  <a href="https://paidmark.onrender.com/?view=work"><img src="docs/images/pay-and-open.gif" width="360" alt="A real run on a phone screen: a client looks at a blurred logo, opens a few squares of it, approves with a passkey, and the finished file opens as the studio is paid."></a>
 </p>
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: <a href="https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7">approval</a>.</em></p>
@@ -84,9 +84,9 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 | The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. | [early payment discount](https://stellar.expert/explorer/testnet/tx/02107899a1789cb0cc1947b28bd1c2859d1d86a93e4df7bb5805534bc20963af) |
 | A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. | [the kept share, claimed later](https://stellar.expert/explorer/testnet/tx/2e5d4b3b3136711f86583352c97de675dec581dd28b722c41e1825926d1a81c4) |
 | The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. | [recovered with the owner's own key](https://stellar.expert/explorer/testnet/tx/e9edf4c2a1a45a9bfd1fdaaf5d567c1ecc1905b565e37c6dbb330ef37a051592) |
-| You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. | [income proof](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6) |
+| You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. | [income proof](https://stellar.expert/explorer/testnet/tx/d0326c0502fa86cc204db9272dd031cefccf998b6e835945e4a249e66918e57a) |
 | The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. | the switch for the demo studio's server, next to a paid invoice in the app |
-| Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. | |
+| Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. | [contract tests](contracts/paidmark-escrow/src/test.rs) |
 
 ### Stellar parts it needs
 
