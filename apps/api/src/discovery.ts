@@ -169,7 +169,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
   return {
     name: "Paidmark",
     description:
-      "Your client pays. The file opens. Invoices in euros or dollars with milestone escrow on Stellar: the finished file is delivered locked, the approval sets the money aside and puts the key on the ledger, and one broken piece proven to the contract brings the money back. Clients sign with a passkey, pay EURC one to one or another token at a locked Reflector rate, send to a W... address without a memo, and pay no network fee.",
+      "Your client pays. The file opens. Invoices in euros or dollars with milestone escrow on Stellar: the finished file is delivered locked, the approval sets the money aside and puts the key on the ledger, and one broken piece proven to the contract brings the money back. The payee can later prove an income without naming a client. Clients sign with a passkey, pay EURC one to one or another token at a locked Reflector rate, send to a W... address without a memo, and pay no network fee.",
     version: "paidmark-discovery-v1",
     origin,
     network: { name: "stellar-testnet", protocolVersion: health.protocolVersion, passphrase: "Test SDF Network ; September 2015" },

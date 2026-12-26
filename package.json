@@ -2,7 +2,7 @@
   "name": "paidmark",
   "version": "0.1.0",
   "private": true,
-  "description": "Seed-free, gasless, memo-less cross-currency stablecoin invoicing and milestone escrow on Stellar Protocol 30.",
+  "description": "Your client pays. The file opens. Invoices on Stellar whose payment unlocks the finished work, or comes back when the file is broken.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.28.0",

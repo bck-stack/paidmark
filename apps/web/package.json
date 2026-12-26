@@ -2,7 +2,7 @@
   "name": "@paidmark/web",
   "version": "0.1.0",
   "private": true,
-  "description": "Paidmark web app: passkey wallet, invoice checkout, milestone escrow and on-chain proofs.",
+  "description": "Paidmark web app: see the locked work, pay with a finger, open the file, prove an income.",
   "license": "MIT",
   "type": "module",
   "scripts": {

@@ -2,7 +2,7 @@
   "name": "@paidmark/sdk",
   "version": "0.1.0",
   "private": true,
-  "description": "Paidmark TypeScript SDK: WebAuthn P-256 passkeys, CAP-84 muxed invoice addresses, FX helpers and Stellar client.",
+  "description": "Paidmark TypeScript SDK: locked files, passkey accounts, invoice addresses and income proofs on Stellar.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

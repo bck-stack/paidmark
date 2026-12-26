@@ -2,7 +2,7 @@
   "name": "@paidmark/api",
   "version": "0.1.0",
   "private": true,
-  "description": "Paidmark API: live Testnet reads, gasless fee-bump sponsor relayer and static web host.",
+  "description": "Paidmark API: invoices, locked delivery, sponsored fees and signed webhooks on Stellar Testnet.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

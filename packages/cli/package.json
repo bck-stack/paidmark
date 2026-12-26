@@ -2,7 +2,7 @@
   "name": "@paidmark/cli",
   "version": "0.1.0",
   "private": true,
-  "description": "Paidmark command line: live Protocol 30 status, Reflector quotes, CAP-84 addresses, invoices and passkey verification.",
+  "description": "Paidmark command line: check every recorded transaction, the deployed code and the books of the contract.",
   "license": "MIT",
   "type": "module",
   "bin": { "paidmark": "./dist/index.js" },

@@ -31,41 +31,9 @@ You finish the work. Then somebody has to go first. Send the file, and the clien
 
 An escrow answers half of it: the money is there. But the file and the money still change hands in two steps, and three things keep clients away from stablecoins at all: a wallet with a seed phrase, a memo that must not be forgotten, and an invoice in euros that is paid in something else.
 
-## How it works
+## How it compares
 
-1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
-2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
-3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger. A PNG, a text, an archive or a WAV recording is later put together from those very parts, so what they looked at is what they get.
-4. **The approval sets the money aside.** From here on no refund and no dispute can take it from the studio. Only now is the key published, so a payment that fails gives nothing away.
-5. **The client's device checks, then the contract pays.** If every piece opens as promised, the device hands over a secret and the contract splits the money between contractor, tax account and studio. If one piece does not, that piece is the proof: `prove_bad_piece` opens it inside the contract and returns the money. Nobody decides, the ledger computes it.
-
-If something else happens:
-
-| | What the contract does |
-| --- | --- |
-| The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. |
-| The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. |
-| The key never comes | After 3 days anyone may send the money back to the client. |
-| The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. |
-| They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. |
-| Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. |
-| The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. |
-| A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. |
-| The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. |
-| You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. |
-| The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. |
-| Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. |
-
-### Stellar parts it needs
-
-| Need | Building block | Contract |
-| --- | --- | --- |
-| No seed phrase, no fees | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) in `__check_auth`, recovery signers (CAP-71), sponsored fee bumps | `paidmark-passkey-account`, `paidmark-account-factory` |
-| No memo | One contract, an address per invoice: CAP-84 `W... = (escrow, invoice id)`. For wallets that only send plain transfers, an address per invoice and payer | `paidmark-escrow`, `paidmark-deposit-box` |
-| Euros on the invoice | EURC one to one, or USDC and XLM at the Reflector rate, compared with Chainlink and RedStone | `paidmark-fx-guard` |
-| An income without the clients behind it | Groth16 proof checked with the BN254 pairing functions, Poseidon hash tree kept by the contract | `paidmark-income` |
-
-### How it compares
+Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. Paidmark adds the locked delivery, the sealed offers and an address that sorts out wrong payments by itself.
 
 | | Paidmark | [Trustless Work](https://docs.trustlesswork.com/) (escrow API on Stellar) | [SEPA Instant](https://www.ecb.europa.eu/paym/integration/retail/instant_payments/html/index.en.html) | [Wise](https://wise.com/) |
 | --- | --- | --- | --- | --- |
@@ -80,7 +48,47 @@ If something else happens:
 
 The Trustless Work column follows its public docs as read on 23 December 2026. If you and your client both have euro accounts and trust each other, SEPA Instant is the better choice, and the calculator in the app says so. Paidmark is for the case where you do not know each other yet.
 
-Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. Paidmark adds the locked delivery, the sealed offers and an address that sorts out wrong payments by itself.
+## What is different here
+
+**The part you open is the file you get.** A preview shows what the seller wants to show. Here the client opens parts of the delivery itself, picks them, and each one is compared with the ledger. When the rest opens, the device checks every piece before the studio is paid: [one such payment](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8).
+
+**A broken file brings the money back.** One piece of 4 KB that does not open as promised is enough. The contract opens it itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
+
+**You can show what you earned without showing who paid you.** Whoever rents a flat is asked for bank statements, and those list every client. Here the landlord gets one sentence, and a contract has checked it: [at least $7.00 from at least 3 payers](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6).
+
+## How it works
+
+1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
+2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
+3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger. A PNG, a text, an archive or a WAV recording is later put together from those very parts, so what they looked at is what they get.
+4. **The approval sets the money aside.** From here on no refund and no dispute can take it from the studio. Only now is the key published, so a payment that fails gives nothing away.
+5. **The client's device checks, then the contract pays.** If every piece opens as promised, the device hands over a secret and the contract splits the money between contractor, tax account and studio. If one piece does not, that piece is the proof: `prove_bad_piece` opens it inside the contract and returns the money. Nobody decides, the ledger computes it.
+
+### If something else happens
+
+| | What the contract does | On Testnet |
+| --- | --- | --- |
+| The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. | |
+| The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. | [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba) |
+| The key never comes | After 3 days anyone may send the money back to the client. | |
+| The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. | [sealed offers, paid in the middle](https://stellar.expert/explorer/testnet/tx/1fb706e18a3e71bbf54b82e63a6ea3921595ee4cfe30ccf3ee428b05b71cfc68), [both signed the same split](https://stellar.expert/explorer/testnet/tx/9a2c9a3d010d42742d61420d89f357ca0df038ae9fb00c9ff6ce2ee1f10a3fe4) |
+| They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. | [decided by the named arbiter](https://stellar.expert/explorer/testnet/tx/dd64c14f989c38213fed601811034e0d0505a1823533b0f1a7f2185877c23571), [ended by the deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c) |
+| Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. | [0.50 too much, returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [too late, returned](https://stellar.expert/explorer/testnet/tx/a125b966f01b30f88c128752de3a59f39761b60c6b54cd7848f0c643e167c275) |
+| The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. | [early payment discount](https://stellar.expert/explorer/testnet/tx/02107899a1789cb0cc1947b28bd1c2859d1d86a93e4df7bb5805534bc20963af) |
+| A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. | [the kept share, claimed later](https://stellar.expert/explorer/testnet/tx/2e5d4b3b3136711f86583352c97de675dec581dd28b722c41e1825926d1a81c4) |
+| The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. | [recovered with the owner's own key](https://stellar.expert/explorer/testnet/tx/e9edf4c2a1a45a9bfd1fdaaf5d567c1ecc1905b565e37c6dbb330ef37a051592) |
+| You need to show an income | A proof says "paid at least this much since that day, by at least this many accounts". The contract has added up the paid invoices itself; the clients, the invoices and the exact sum stay out of it. | [income proof](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6) |
+| The studio's server is down | The approval still opens the file and pays. The server hears about it when it is back. | |
+| Paidmark disappears | Every refund and claim is a contract call anyone may send. [One offline page](https://paidmark.onrender.com/recovery) prints the refund commands. | |
+
+### Stellar parts it needs
+
+| Need | Building block | Contract |
+| --- | --- | --- |
+| No seed phrase, no fees | WebAuthn P-256 verified by `secp256r1_verify` (CAP-51) in `__check_auth`, recovery signers (CAP-71), sponsored fee bumps | `paidmark-passkey-account`, `paidmark-account-factory` |
+| No memo | One contract, an address per invoice: CAP-84 `W... = (escrow, invoice id)`. For wallets that only send plain transfers, an address per invoice and payer | `paidmark-escrow`, `paidmark-deposit-box` |
+| Euros on the invoice | EURC one to one, or USDC and XLM at the Reflector rate, compared with Chainlink and RedStone | `paidmark-fx-guard` |
+| An income without the clients behind it | Groth16 proof checked with the BN254 pairing functions, Poseidon hash tree kept by the contract | `paidmark-income` |
 
 ## What is live and what is a demo convenience
 
@@ -101,7 +109,7 @@ Every contract call, quote, passkey check and payment runs on **Stellar Testnet 
 | Exchange-rate guard | [`CBL772732XCM6H7CMCLSEIYKJUKYCQROPOJWQU4KIAWC3WRHQDTTRHHW`](https://stellar.expert/explorer/testnet/contract/CBL772732XCM6H7CMCLSEIYKJUKYCQROPOJWQU4KIAWC3WRHQDTTRHHW) |
 | Income proofs | [`CD32KXPPLNP5EVUYWN5N556JER76UGIHNKBGLD2VLQTNI26IO5PG5DT2`](https://stellar.expert/explorer/testnet/contract/CD32KXPPLNP5EVUYWN5N556JER76UGIHNKBGLD2VLQTNI26IO5PG5DT2) |
 
-Selected transactions: [studio paid after the client's device had opened every piece](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8), [money returned because of one broken piece](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba), [payment 0.50 too high, rest returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [sealed offers opened and paid in the middle](https://stellar.expert/explorer/testnet/tx/1fb706e18a3e71bbf54b82e63a6ea3921595ee4cfe30ccf3ee428b05b71cfc68), [dispute ended by its deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c), [invoice in euros paid in USDC at one address](https://stellar.expert/explorer/testnet/tx/add46e892b868ae3bca26e9e7c4b48cab8dade11ac5ed88086da8e491bca63d9), [early payment discount](https://stellar.expert/explorer/testnet/tx/02107899a1789cb0cc1947b28bd1c2859d1d86a93e4df7bb5805534bc20963af), [paid from a bank](https://stellar.expert/explorer/testnet/tx/0e264670c3507b1f2d2243bc7f7d67908a1e15c970bc5ff52274fc883d1a31af), [lost phone, own recovery key](https://stellar.expert/explorer/testnet/tx/e9edf4c2a1a45a9bfd1fdaaf5d567c1ecc1905b565e37c6dbb330ef37a051592), [income proof](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6). All 35 proofs: [evidence](docs/TECHNICAL.md#proof-transactions).
+More transactions: [invoice in euros paid in USDC at one address](https://stellar.expert/explorer/testnet/tx/add46e892b868ae3bca26e9e7c4b48cab8dade11ac5ed88086da8e491bca63d9), [the same kind paid with exactly 2 EURC](https://stellar.expert/explorer/testnet/tx/7b7b96359b1ff074df32fea49d68d7b6b2ad4f8aac9fbc365f80933e463cabb7), [paid from a bank](https://stellar.expert/explorer/testnet/tx/0e264670c3507b1f2d2243bc7f7d67908a1e15c970bc5ff52274fc883d1a31af), [a plain wallet transfer, matched to its invoice by its address](https://stellar.expert/explorer/testnet/tx/fe2ff8e7ea03c813666a489ee65b8a2bb5d60bf358a1f79b449e78ece06b26c8). All 35 proofs: [evidence](docs/TECHNICAL.md#proof-transactions).
 
 ## How to run
 
@@ -125,7 +133,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (931 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (29 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (931 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (29 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 
@@ -162,6 +170,12 @@ Both are short files without dependencies, and the test suite runs them against 
 | Passkeys | Need `localhost` or an https domain. Elsewhere the app offers a key kept in the browser. |
 
 More detail and the threat model: [`SECURITY.md`](SECURITY.md).
+
+## What comes next
+
+1. **A standard for locked files.** The seal, the pieces and the proof of a bad piece need nothing from Paidmark. I want to write them down as a proposal for a Stellar standard, so that a file locked in one shop opens in any wallet.
+2. **"Send locked" where the work already is.** I want a button in design tools and file storage, so that a studio delivers without leaving the tool it works in.
+3. **Payers with a name.** An income proof counts accounts, and one person can have two. Companies can already show on Stellar that a domain is theirs ([SEP-1](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0001.md)). I want the proof to count those payers separately, still without naming them.
 
 ## Documentation
 
