@@ -153,7 +153,7 @@ describe("the client's review", () => {
     fireEvent.click(screen.getByTestId("checkout-dispute"));
     const arbiter = await screen.findByTestId("arbiter-client");
     expect(screen.getByTestId("review-state").textContent).toBe("Disputed, 14 days to settle");
-    expect(screen.getByTestId("review-note").textContent).toContain("50% goes to the studio and 50% back to you");
+    await waitFor(() => expect(screen.getByTestId("review-note").textContent).toContain("50% goes to the studio and 50% back to you"));
     expect(screen.queryByTestId("checkout-release")).toBeNull();
     // The answer is given: the box below must not say any more that silence pays the studio.
     expect(screen.getByTestId("keep-me-posted").textContent).toContain("stays locked until this is settled");

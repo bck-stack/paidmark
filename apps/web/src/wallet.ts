@@ -122,8 +122,11 @@ export async function createInstantPasskey(): Promise<NewPasskey> {
   return { kind: "software", credentialId: randomBytes(16), publicKey, rpId: location.hostname, privateKey: pair.privateKey };
 }
 
+/** The name a person finds in their password manager later. */
+export const passkeyName = (at = new Date()): string => `Paidmark test account, ${at.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`;
+
 export async function createBiometricPasskey(): Promise<NewPasskey> {
-  const p = await createBrowserPasskey({ rpName: "Paidmark", rpId: location.hostname, userName: `paidmark-${Date.now()}` });
+  const p = await createBrowserPasskey({ rpName: "Paidmark", rpId: location.hostname, userName: passkeyName() });
   return { kind: "browser", credentialId: p.credentialId, publicKey: p.publicKey, rpId: p.rpId, userVerified: p.userVerified };
 }
 

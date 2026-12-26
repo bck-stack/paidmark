@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { accountNames, sellerIdentity } from "./accounts";
 import { api, freshDemoInvoice, payOptions, getCancelCode, normalizeCancelCode, saveCancelCode } from "./api";
 import { isAutomatedRun, orderInvoices } from "./tabs/EscrowTab";
+import { passkeyName } from "./wallet";
 import { API_CREATOR, CONTRACTOR, MY_PASSKEY, TAX_VAULT, USDC_STUDIO_OPS, USDC_TAX_VAULT, makeInvoice, makeState } from "./test/fixtures";
 
 describe("a server that restarts", () => {
@@ -15,6 +16,10 @@ describe("a server that restarts", () => {
 });
 
 describe("names and choices", () => {
+  it("gives a new passkey a name a person can read later", () => {
+    expect(passkeyName(new Date(2026, 11, 26, 9, 5))).toBe("Paidmark test account, 26 Dec, 09:05");
+  });
+
   it("offers EURC for euro invoices only", () => {
     expect(payOptions("EUR").map((o) => o.value)).toEqual(["USDC", "EURC", "XLM"]);
     expect(payOptions("USD").map((o) => o.value)).toEqual(["USDC", "XLM"]);
