@@ -57,9 +57,9 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 ## What is different here
 
-**The part you open is the file you get.** A preview shows what the seller wants to show. Here the client opens parts of the delivery itself, picks them, and each one is compared with the ledger. When the rest opens, the device checks every piece before the studio is paid: [one such payment](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8).
+**Your client needs no wallet.** Face ID or a fingerprint on their own phone approves the work, and the network fee is sponsored: [one such approval](https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7). There is no window to wait for. The device checks every piece, and the studio is paid in the same press: [one such payment](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8).
 
-**A broken file brings the money back.** One piece of 4 KB that does not open as promised is enough. The contract opens it itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
+**The file is checked to the byte, and not only a picture.** PDFs, recordings, slides, code and archives can be locked too. Before paying, the client opens parts of their own choice, and each one is compared with the ledger. Later, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
 
 **You can show what you earned without showing who paid you.** Whoever rents a flat is asked for bank statements, and those list every client. Here the landlord gets one sentence, and a contract has checked it: [at least $5,600 from at least 22 accounts](https://stellar.expert/explorer/testnet/tx/d0326c0502fa86cc204db9272dd031cefccf998b6e835945e4a249e66918e57a), in test money.
 
