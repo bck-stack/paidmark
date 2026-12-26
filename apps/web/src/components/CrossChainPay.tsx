@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CCTP_SOURCE_DOMAINS, cctpBurnAmounts, encodeBurnToStellar, encodeUsdcApprove, CCTP_EVM_TOKEN_MESSENGER, fromE7, type CctpSourceChain } from "@paidmark/sdk/browser";
 import { api, type CctpConfig } from "../api";
 import { Button, ErrorNote, TxLink, inputClass } from "./ui";
+import { plainDecimal } from "../format";
 
 /** EIP-1193 provider of an EVM browser wallet (MetaMask, Rabby, Coinbase Wallet, ...). */
 export interface Eip1193 {
@@ -131,7 +132,8 @@ export function CrossChainPay({
 
   const chain = CCTP_SOURCE_DOMAINS.find((d) => d.domain === domain)!;
   const feeBps = config?.sourceDomains.find((d) => d.domain === domain)?.fastFeeBps ?? null;
-  const wanted = dueStroops ? BigInt(dueStroops) : /^\d{1,6}(\.\d{1,6})?$/.test(amount) ? BigInt(Math.round(Number(amount) * 1e7)) : 0n;
+  const typed = plainDecimal(amount);
+  const wanted = dueStroops ? BigInt(dueStroops) : /^\d{1,6}(\.\d{1,6})?$/.test(typed) ? BigInt(Math.round(Number(typed) * 1e7)) : 0n;
   const plan = wanted > 0n && feeBps !== null ? cctpBurnAmounts(wanted, feeBps) : null;
 
   /** Everything after the burn; also resumes one from an earlier visit. */

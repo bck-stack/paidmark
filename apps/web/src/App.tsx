@@ -92,8 +92,24 @@ function Page() {
     return () => clearTimeout(t);
   }, []);
 
-  const showTab = (id: TabId) => {
+  const selectTab = useCallback((id: TabId) => {
     setTab(id);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") !== id) {
+      params.set("tab", id);
+      const next = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
+      window.history.pushState(null, "", next);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setTab(initialTab(window.location.search));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const showTab = (id: TabId) => {
+    selectTab(id);
     document.querySelector('[data-testid="tab-bar"]')?.scrollIntoView({ behavior: "smooth" });
   };
   const openInvoice = (id: number) => {
@@ -157,7 +173,7 @@ function Page() {
               type="button"
               data-testid={`tab-${id}`}
               aria-current={tab === id ? "page" : undefined}
-              onClick={() => setTab(id)}
+              onClick={() => selectTab(id)}
               className={`min-w-0 rounded-lg border px-3 py-2.5 text-left text-[13px] leading-snug font-semibold transition md:shrink-0 md:rounded-none md:border-0 md:border-b-2 md:bg-transparent md:px-4 md:py-3 md:text-[14px] md:whitespace-nowrap ${
                 tab === id
                   ? "border-ink bg-white text-ink"
@@ -176,7 +192,7 @@ function Page() {
           {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={(id) => {
                 if (id !== undefined) setSelectedInvoice(id);
                 refresh();
-              }} openInvoice={openInvoice} openPasskeyTab={() => setTab("passkey")} />}
+              }} openInvoice={openInvoice} openPasskeyTab={() => selectTab("passkey")} />}
           {tab === "escrow" && (
             <EscrowTab state={state} wallet={wallet} selected={selectedInvoice} onSelect={setSelectedInvoice} onChanged={refresh} />
           )}

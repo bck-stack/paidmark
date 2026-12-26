@@ -140,4 +140,15 @@ describe("PayrollBatch", () => {
     expect(addBtn.disabled).toBe(true);
     expect(screen.getByTestId("payroll-batch").textContent).toContain("Up to 25 contractors at a time");
   });
+
+  it("accepts comma decimal amounts such as 10,5 without turning 1,000 into 1", () => {
+    render(<PayrollBatch state={fakeState} onCreated={() => {}} />);
+    fireEvent.click(screen.getByTestId("load-payroll-preset"));
+    const input = screen.getByDisplayValue("10");
+    fireEvent.change(input, { target: { value: "1,000" } });
+    expect((screen.getByTestId("create-batch") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "10,5" } });
+    expect(screen.getByTestId("payroll-batch").textContent).not.toContain("positive amount required");
+    expect((screen.getByTestId("create-batch") as HTMLButtonElement).disabled).toBe(false);
+  });
 });

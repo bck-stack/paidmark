@@ -844,6 +844,52 @@ describe("static hosting and rate limiting", () => {
     s.close();
     expect(codes).toEqual([200, 200, 429]);
   });
+
+  it("limits outbound network lookups per IP", async () => {
+    const app = createApp(
+      {
+        ...stub,
+        anchorTransaction: rec("anchorTransaction", { id: "00000000-0000-4000-8000-000000000001", status: "completed" } as never),
+        cctpAttestation: rec("cctpAttestation", { sourceDomain: 6, txHash: "ab".repeat(32), status: 200, messages: [] } as never),
+      },
+      { writeLimitPerMinute: 2 },
+    );
+    const s = app.listen(0, "127.0.0.1");
+    await new Promise((r) => s.once("listening", r));
+    const b = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    try {
+      const sellerCodes = [];
+      for (let i = 0; i < 3; i++) {
+        sellerCodes.push((await fetch(`${b}/api/seller-check?account=${G}&domain=example.com&fresh=1`)).status);
+      }
+      expect(sellerCodes).toEqual([200, 200, 429]);
+
+      const anchorCodes = [];
+      for (let i = 0; i < 3; i++) {
+        anchorCodes.push(
+          (
+            await fetch(`${b}/api/anchor/sep24/transaction`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                token: "aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbb.cccccccccccccccc",
+                id: "00000000-0000-4000-8000-000000000001",
+              }),
+            })
+          ).status,
+        );
+      }
+      expect(anchorCodes).toEqual([200, 200, 429]);
+
+      const cctpCodes = [];
+      for (let i = 0; i < 3; i++) {
+        cctpCodes.push((await fetch(`${b}/api/cctp/attestation/6/0x${"ab".repeat(32)}`)).status);
+      }
+      expect(cctpCodes).toEqual([200, 200, 429]);
+    } finally {
+      s.close();
+    }
+  });
 });
 
 describe("env loader", () => {

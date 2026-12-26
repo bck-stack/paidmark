@@ -4,6 +4,7 @@ import { api } from "../api";
 import { signChallenge, type WalletRecord } from "../wallet";
 import { evmReceipt, sourceKey, useChain, walletError, type Eip1193 } from "./CrossChainPay";
 import { Button, ErrorNote, TxLink, inputClass } from "./ui";
+import { plainDecimal } from "../format";
 
 /** USDC that has left Stellar and waits to be received on the other chain. Kept in this browser until then. */
 interface Leaving {
@@ -58,8 +59,9 @@ export function CctpReturn({ account, wallet }: { account: string; wallet: Walle
 
   const chain = CCTP_SOURCE_DOMAINS.find((d) => d.domain === (leaving?.domain ?? domain))!;
   const to = address.trim();
+  const cleanAmount = plainDecimal(amount);
   const addressOk = isEvmAddress(to) && !/^0x0{40}$/.test(to);
-  const amountOk = /^\d{1,6}(\.\d{1,6})?$/.test(amount.trim()) && Number(amount) > 0;
+  const amountOk = /^\d{1,6}(\.\d{1,6})?$/.test(cleanAmount) && Number(cleanAmount) > 0;
 
   // Circle confirms a transfer from Stellar within a minute or two.
   useEffect(() => {
@@ -94,11 +96,11 @@ export function CctpReturn({ account, wallet }: { account: string; wallet: Walle
       evmAddressToBytes32Hex(to);
       for (const text of ["Signature 1 of 2: Circle may collect this amount", "Signature 2 of 2: send it"]) {
         setDoing(text);
-        const prep = await api.cctpReturnPrepare({ account, destinationDomain: domain, evmRecipient: to, amountStroops: toE7(amount.trim()).toString() });
+        const prep = await api.cctpReturnPrepare({ account, destinationDomain: domain, evmRecipient: to, amountStroops: toE7(cleanAmount).toString() });
         const { txHash } = await api.cctpReturnSubmit({ requestId: prep.requestId, ...sigDataToJson(await signChallenge(wallet, hexToBytes(prep.challengeHex32))) });
         // An earlier try may have left the permission in place.
         if (prep.step === "allow") continue;
-        const gone = { txHash, domain, amount: amount.trim() };
+        const gone = { txHash, domain, amount: cleanAmount };
         keep(leavingKey(account), gone);
         setLeaving(gone);
         return;

@@ -1199,6 +1199,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   // POST because the anchor token is a credential and must stay out of URLs; it changes nothing.
   app.post(
     "/api/anchor/sep24/transaction",
+    rateLimit(opts.writeLimitPerMinute ?? 120, 60_000),
     wrap(async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const { token, id } = schemas.anchorTransaction.parse(req.body ?? {});
@@ -1223,6 +1224,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   app.get("/api/cctp/config", wrap(() => service.cctpConfig()));
   app.get(
     "/api/cctp/attestation/:domain/:txHash",
+    rateLimit(opts.writeLimitPerMinute ?? 120, 60_000),
     wrap(async (req) => service.cctpAttestation(schemas.cctpDomain.parse(req.params.domain), schemas.cctpTxHash.parse(req.params.txHash))),
   );
   app.post(
@@ -1379,6 +1381,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
   });
   app.get(
     "/api/seller-check",
+    rateLimit(opts.writeLimitPerMinute ?? 60, 60_000),
     wrap(async (req): Promise<SellerCheck> => {
       const q = schemas.sellerCheck.parse(req.query);
       const own = normalizeDomain(new URL(requestOrigin(req)).hostname);

@@ -12,7 +12,7 @@ import { useMode } from "../mode";
 import { rememberIssued } from "../ownInvoices";
 import { payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
-import { cpu, usd } from "../format";
+import { cpu, plainDecimal, usd } from "../format";
 import { SellerSiteSetup } from "../components/SellerSite";
 import { ensureLinkSecret } from "../clientLink";
 import { payLink } from "../receipts";
@@ -141,15 +141,17 @@ function SingleInvoice({
     if (!wallet && payerMode === "wallet") setPayerMode("demo");
   }, [wallet, payerMode]);
 
+  const cleanAmount = plainDecimal(amount);
+
   useEffect(() => {
-    if (!/^\d{1,9}(\.\d{1,7})?$/.test(amount) || Number(amount) <= 0) {
+    if (!/^\d{1,9}(\.\d{1,7})?$/.test(cleanAmount) || Number(cleanAmount) <= 0) {
       setQuote(null);
       setQuoteError("Enter a positive amount");
       return;
     }
     const t = setTimeout(() => {
       api
-        .quote(currency, amount, pay)
+        .quote(currency, cleanAmount, pay)
         .then((q) => {
           setQuote(q);
           setQuoteError(null);
@@ -157,7 +159,7 @@ function SingleInvoice({
         .catch((e: unknown) => setQuoteError(e instanceof Error ? e.message : String(e)));
     }, 350);
     return () => clearTimeout(t);
-  }, [currency, amount, pay]);
+  }, [currency, cleanAmount, pay]);
 
   const attach = (d: EInvoice | null) => {
     setDoc(d);
@@ -184,7 +186,7 @@ function SingleInvoice({
     setPayerMode("demo");
   };
   /** The demo payer only funds invoices up to 50 EUR / 55 USD (API: 400 DemoAmountLimitExceeded). */
-  const amountE7 = /^\d{1,9}(\.\d{1,7})?$/.test(amount) ? toE7(amount).toString() : "0";
+  const amountE7 = /^\d{1,9}(\.\d{1,7})?$/.test(cleanAmount) ? toE7(cleanAmount).toString() : "0";
   const overDemoCap = payerMode === "demo" && !withinDemoFundingCap(currency === "EUR" ? "EUR" : "USDC", amountE7);
   /** The live demo buys at most 25 Testnet USDC per funding. */
   const overUsdcCap = pay === "USDC" && payerMode === "demo" && !!quote && BigInt(quote.pay_amount_stroops) > 250_000_000n;
@@ -208,7 +210,7 @@ function SingleInvoice({
   const invoiceBody = () => ({
     reference,
     currency,
-    amount,
+    amount: cleanAmount,
     pay,
     slippageBps: slippage,
     expiryDays: doc ? expiryDaysFor(doc) : 30,
@@ -234,7 +236,7 @@ function SingleInvoice({
     try {
       const r = await api.createInvoice({ ...invoiceBody(), webhookUrl: webhookUrl.trim() || DEMO_STUDIO });
       ensureLinkSecret(r.invoiceId);
-      setCreated({ ...r, pay, currency, amount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
+      setCreated({ ...r, pay, currency, amount: cleanAmount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
       if (escrowId) rememberIssued(escrowId, r.invoiceId);
       onCreated(r.invoiceId);
     } catch (e) {
@@ -258,7 +260,7 @@ function SingleInvoice({
       const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
       const r = await api.submitCreate({ prepareId: prep.prepareId, webhookUrl: webhookUrl.trim() || DEMO_STUDIO, ...sigDataToJson(sig) });
       ensureLinkSecret(r.invoiceId);
-      setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
+      setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount: cleanAmount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
       if (escrowId) rememberIssued(escrowId, r.invoiceId);
       onCreated(r.invoiceId);
     } catch (e) {
@@ -553,7 +555,7 @@ function SingleInvoice({
                   {fromE7(quote.pay_amount_stroops, 4)} <span className="text-[16px] text-ink-soft">{pay}</span>
                 </p>
                 <p className="num text-[13px] text-ink-faint">
-                  for {fromE7(toE7(amount), 2)} {currency} ({usd(quote.invoice_usd_e7, 2)})
+                  for {fromE7(amountE7, 2)} {currency} ({usd(quote.invoice_usd_e7, 2)})
                 </p>
                 <div className="mt-3 divide-y divide-line">
                   <KV k={`Rate (${pay} per ${currency})`} v={fromE7(quote.fx_rate_e7, 7)} />

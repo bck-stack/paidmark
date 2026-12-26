@@ -225,4 +225,16 @@ describe("InvoiceTab Be the Client and demo cap", () => {
     fireEvent.change(screen.getByDisplayValue("10"), { target: { value: "60" } });
     expect((await screen.findByTestId("demo-cap-note")).textContent).toContain("up to 50 EUR (55 USD)");
   });
+
+  it("accepts comma decimal amounts such as 10,5 without turning 1,000 into 1", async () => {
+    const { calls } = renderTab(false);
+    const input = screen.getByDisplayValue("10");
+    fireEvent.change(input, { target: { value: "1,000" } });
+    expect((screen.getByTestId("create-invoice") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "10,5" } });
+    const button = screen.getByTestId("create-invoice") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/invoices/create")?.body).toMatchObject({ amount: "10.5" }));
+  });
 });

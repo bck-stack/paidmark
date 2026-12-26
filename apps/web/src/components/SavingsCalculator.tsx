@@ -3,6 +3,7 @@ import { RAIL_BENCHMARKS, THIRD_PARTY_RAMP_FEE, calculateRailSavings, fromE7, ty
 import type { AppState } from "../api";
 import { useMode } from "../mode";
 import { Badge, Card, CardHeader, Segmented, inputBase } from "./ui";
+import { plainDecimal } from "../format";
 
 const PRESETS = ["500", "2500", "10000"] as const;
 
@@ -23,7 +24,7 @@ export function SavingsCalculator({ state }: { state: AppState | null }) {
     () =>
       calculateRailSavings({
         currency,
-        amount,
+        amount: plainDecimal(amount),
         eurUsdE7: state?.fx.eur_usd_e7 ?? "0",
         usdcUsdE7: state?.fx.usdc_usd_e7,
         xlmUsdE7: state?.fx.xlm_usd_e7,

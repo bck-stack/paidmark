@@ -112,6 +112,8 @@ it("a broken proof link explains itself", async () => {
 it("amounts, dates and links are read and written the same way", () => {
   expect([dollars(12_345_678_900n), dollars(1_050_000n), dollars(0n)]).toEqual(["$1,234.56", "$0.10", "$0"]);
   expect([parseDollars("$1,500"), parseDollars("0"), parseDollars("1.234"), parseDollars("x")]).toEqual([15_000_000_000n, null, null, null]);
+  // A comma before one or two digits is a decimal point, never a hundredfold sum.
+  expect([parseDollars("10,50"), parseDollars("1,5"), parseDollars("1,234.56"), parseDollars("1,2345")]).toEqual([105_000_000n, 15_000_000n, 12_345_600_000n, null]);
   expect([87n, 1234n, 9n, 0n].map((n) => roundBelow(n * 10_000_000n) / 10_000_000n)).toEqual([80n, 1200n, 9n, 0n]);
   // Three months before 31 May there is no 31 February.
   expect(new Date(monthsAgo(3, new Date("2026-05-31T10:00:00Z")) * 1000).toISOString()).toBe("2026-02-28T00:00:00.000Z");

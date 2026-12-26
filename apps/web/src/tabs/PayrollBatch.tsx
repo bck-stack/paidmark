@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { PAIDMARK_BATCH_MAX_ROWS, batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { api, payOptions, type AppState, type PayAsset } from "../api";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
-import { usd } from "../format";
+import { plainDecimal, usd } from "../format";
 import { download, payLink } from "../receipts";
 import { rememberIssued } from "../ownInvoices";
 
@@ -21,8 +21,9 @@ const AMOUNT_RE = /^\d{1,9}(\.\d{1,7})?$/;
 const ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 
 function rowError(r: PayrollRow, taxVault: string): string | null {
+  const amt = plainDecimal(r.amount);
   if (!r.name.trim()) return "name required";
-  if (!AMOUNT_RE.test(r.amount) || Number(r.amount) <= 0) return "positive amount required";
+  if (!AMOUNT_RE.test(amt) || Number(amt) <= 0) return "positive amount required";
   if (!ADDRESS_RE.test(r.recipient)) return "payout address must be a G... or C... address";
   if (r.recipient === taxVault) return "payout address must differ from the tax reserve";
   return null;
@@ -66,7 +67,11 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
   const errors = rows.map((r) => rowError(r, taxVault));
   const valid = rows.length > 0 && errors.every((e) => e === null);
   const totalE7 = useMemo(
-    () => rows.reduce((a, r) => (AMOUNT_RE.test(r.amount) ? a + toE7(r.amount) : a), 0n),
+    () =>
+      rows.reduce((a, r) => {
+        const amt = plainDecimal(r.amount);
+        return AMOUNT_RE.test(amt) ? a + toE7(amt) : a;
+      }, 0n),
     [rows],
   );
 
@@ -101,7 +106,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
         const c = await api.createInvoice({
           reference: `Payroll: ${r.name}`.slice(0, 64),
           currency,
-          amount: r.amount,
+          amount: plainDecimal(r.amount),
           pay,
           slippageBps: 150,
           expiryDays: 30,

@@ -1,3 +1,5 @@
+import { plainDecimal } from "../format";
+
 /** Dollars in plain digits: whole amounts without cents. */
 export function dollars(usdE7: bigint | string): string {
   const cents = BigInt(usdE7) / 100_000n;
@@ -8,7 +10,7 @@ export function dollars(usdE7: bigint | string): string {
 
 /** "$1,500", "1500.5" or "1 500" as 7-decimal dollars; null for anything else. */
 export function parseDollars(text: string): bigint | null {
-  const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(text.replace(/[$,\s]/g, ""));
+  const m = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(plainDecimal(text.replace(/[$\s]/g, "")).replace(/,(?=\d{3}(?:\D|$))/g, ""));
   if (!m) return null;
   const value = BigInt(m[1]!) * 10_000_000n + BigInt((m[2] ?? "").padEnd(2, "0")) * 100_000n;
   return value > 0n ? value : null;
