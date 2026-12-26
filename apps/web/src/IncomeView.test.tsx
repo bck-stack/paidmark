@@ -124,3 +124,22 @@ it("a saved secret opens only the account it belongs to", () => {
   expect(() => parseSecretFile(text, "CY")).toThrow("another account");
   for (const bad of ["{", "null", '{"kind":"paidmark-income","account":"CX","secret":"-1"}']) expect(() => parseSecretFile(bad, "CX")).toThrow("not a Paidmark income file");
 });
+
+it("shows the active proving step on screen while making the proof", async () => {
+  const sample = String(incomeOwner(DEMO_INCOME_SECRET));
+  let finishProof!: (p: { a: string; b: string; c: string }) => void;
+  prover.proveIncome.mockImplementationOnce(() => new Promise((r) => (finishProof = r)));
+  mockFetch({
+    [`GET /api/income/openings/${sample}`]: () => openingOf(1234, 2),
+    "POST /api/income/statements": (body) => ({ ...statement(body), txHash: TX }),
+    "GET /api/income": () => ({ earners: 3 }),
+  });
+  show(<IncomeView wallet={null} />);
+  await screen.findByText("Only you see this: $1,234 in this time.");
+  fireEvent.change(screen.getByTestId("income-purpose"), { target: { value: "Flat 12" } });
+  fireEvent.click(screen.getByTestId("income-make"));
+  await waitFor(() => expect(screen.getByTestId("income-make").textContent).toBe("Making the proof in this browser"));
+  expect(screen.getByTestId("income-steps").querySelector('[aria-current="step"]')?.textContent).toContain("Make the proof in this browser");
+  finishProof({ a: "aa", b: "bb", c: "cc" });
+  await screen.findByTestId("income-open");
+});

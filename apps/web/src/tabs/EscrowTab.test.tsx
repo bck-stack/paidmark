@@ -141,6 +141,25 @@ describe("EscrowTab milestone review and showcase", () => {
     expect(screen.queryByTestId("split-talk")).toBeNull();
   });
 
+  it("lets the client answer or offer a split directly from Tab 3 when holding the payer key", async () => {
+    const inv = makeInvoice({ id: "1039", payer: MY_PASSKEY, arbiter: null });
+    const detail = makeDetail(inv);
+    detail.milestoneReview![0] = {
+      ...detail.milestoneReview![0]!,
+      delivered_at: String(now - 7200),
+      review_ends_at: String(now + 4 * 86_400),
+      disputed: true,
+      disputed_at: String(now - 3600),
+      dispute_timeout_at: String(now + 86_400),
+      payer_offer: null,
+      contractor_offer: 7000,
+    };
+    const calls = renderTab(inv, { detail });
+    fireEvent.click(await screen.findByTestId("split-accept"));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/milestones/submit"))).toBe(true));
+    expect(calls.find((c) => c.path.endsWith("/offer/prepare"))!.body).toEqual({ side: "client", studioBps: 7000 });
+  });
+
   it("features both funded showcase invoices: #1003 (XLM) and the USDC showcase", async () => {
     const inv = makeInvoice({ id: "1008" });
     renderTab(inv, { others: [makeInvoice({ id: "1003", pay_symbol: "XLM", reference: "Website Rebuild Phase 2" })] });

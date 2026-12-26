@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { PARCEL_FREE_SAMPLES, base64UrlDecode, openSample, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
+import { PARCEL_FREE_SAMPLES, base64UrlDecode, isWav, openSample, partProblem, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
 import { api, type OpenSamples } from "../api";
 import { piecesOf } from "../lockedFile";
+import { downloadBytes } from "../receipts";
+import { isTelegramMiniApp } from "../telegramWebApp";
 import { ErrorNote } from "./ui";
 
 /** How often the page looks for the answer of a studio that keeps its key. */
@@ -12,6 +14,32 @@ interface Shown {
   n: number;
   url: string | null;
   text: string | null;
+  mediaKind: "image" | "audio" | "binary" | null;
+  rawBytes?: Uint8Array;
+}
+
+function inspectRawSample(bytes: Uint8Array): { text: string | null; blobType: string | null; mediaKind: Shown["mediaKind"] } {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { text: null, blobType: "image/png", mediaKind: "image" };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { text: null, blobType: "image/jpeg", mediaKind: "image" };
+  }
+  if (isWav(bytes)) {
+    return { text: null, blobType: "audio/wav", mediaKind: "audio" };
+  }
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (!decoded.includes("\u0000")) {
+      const shown = decoded.length > 12_000 ? `${decoded.slice(0, 12_000)}\n[showing first 12,000 characters of ${bytes.length} bytes]` : decoded;
+      return { text: shown, blobType: null, mediaKind: null };
+    }
+  } catch {
+    // binary inner file
+  }
+  const hex = Array.from(bytes.subarray(0, 256), (b) => b.toString(16).padStart(2, "0"));
+  const rows = Array.from({ length: Math.ceil(hex.length / 16) }, (_, i) => hex.slice(i * 16, i * 16 + 16).join(" "));
+  return { text: `${bytes.length} bytes (binary file). First bytes:\n${rows.join("\n")}`, blobType: null, mediaKind: "binary" };
 }
 
 export type SampleState = "open" | "waiting" | "busy" | "free" | "shut";
@@ -51,10 +79,19 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
           const bytes = openSample(slip, leaves, n, base64UrlDecode(sealed), keys);
           if (!live) return;
           if (!bytes) return onWrong(`${sampleName(samples, n)} is not the one the studio fixed before you chose`);
-          const text = samples.type === "text/plain" ? new TextDecoder().decode(bytes) : null;
-          const url = text === null ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: samples.type })) : null;
-          if (url) urls.current.push(url);
-          next.push({ n, url, text });
+          const odd = partProblem(slip, n, bytes);
+          if (odd) return onWrong(odd);
+          if (samples.type === "application/octet-stream") {
+            const inspected = inspectRawSample(bytes);
+            const url = inspected.blobType ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: inspected.blobType })) : null;
+            if (url) urls.current.push(url);
+            next.push({ n, url, text: inspected.text, mediaKind: inspected.mediaKind, rawBytes: bytes });
+          } else {
+            const text = samples.type === "text/plain" ? new TextDecoder().decode(bytes) : null;
+            const url = text === null ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: samples.type })) : null;
+            if (url) urls.current.push(url);
+            next.push({ n, url, text, mediaKind: samples.type.startsWith("audio/") ? "audio" : text === null ? "image" : null });
+          }
         }
         setShown((s) => [...s, ...next]);
         setBig(next.at(-1)!.n);
@@ -168,13 +205,22 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
         <figure className={`mt-3 ${samples.grid ? "flex items-start gap-3" : ""}`} data-testid={`sample-big-${index}`}>
           {look.text !== null ? (
             <pre className="mono max-h-[300px] w-full overflow-auto rounded-lg border border-line bg-white p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-anywhere">{look.text}</pre>
-          ) : samples.type.startsWith("audio/") ? (
+          ) : look.mediaKind === "audio" ? (
             <audio controls src={look.url!} className="w-full" aria-label={sampleName(samples, look.n)} />
           ) : (
             <img src={look.url!} alt={`${sampleName(samples, look.n)} of ${label}, full size`} className={`rounded-lg border border-line ${samples.grid ? "max-w-[55%] shrink-0" : "w-full"}`} style={samples.grid ? { width: squareBox(samples.grid, look.n).w } : undefined} />
           )}
           <figcaption className={`min-w-0 text-[12px] text-ink-soft ${samples.grid ? "" : "mt-1.5"}`}>
             <span className="font-semibold text-forest">Checked on this device.</span> The studio fixed every {thing} on the ledger before you chose this one.
+            {look.rawBytes && !isTelegramMiniApp() && (
+              <button
+                type="button"
+                className="ml-2 underline hover:text-ink"
+                onClick={() => downloadBytes(sampleName(samples, look.n).split("/").pop() || "sample.bin", "application/octet-stream", look.rawBytes!)}
+              >
+                Save opened file
+              </button>
+            )}
           </figcaption>
         </figure>
       )}

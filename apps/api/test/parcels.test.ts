@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bytesEqual, cutFile, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, sampleKeys, squareBox, type Parcel } from "@paidmark/sdk";
+import { bytesEqual, cutFile, cutPngGrid, decodePng, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, sampleKeys, squareBox, type Parcel } from "@paidmark/sdk";
 import sharp from "sharp";
 import { createApp } from "../src/app.js";
 import { FileStore, MemoryStore, scopedStore } from "../src/delivery.js";
@@ -306,16 +306,74 @@ describe("the demo studio's delivery", () => {
     expect(await d.view(1052, undefined)).toEqual([]);
   });
 
-  it("has honest squares in its broken file too, and the break sits in the picture", async () => {
+  it("has valid squares in its v3 broken file, and catches the spoiled piece inside the squares", async () => {
     const work = new DemoWork(Uint8Array.of(1, 2, 3), ESCROW);
     const bad = await work.parcel(1052, 0, "spoiled");
+    expect(bad.slip.v).toBe(3);
     await commit(bad);
     const d = desk({ demo: work });
     const [v] = await d.view(1052, undefined);
-    expect(v).toMatchObject({ compared: null, slip: { keyAt: "studio" } });
+    expect(v).toMatchObject({ compared: null, slip: { keyAt: "studio", v: 3 } });
     const { opened } = await d.openSample(1052, 0, 20, undefined);
     expect(openSample(bad.slip, bad.leaves, 20, new Uint8Array(Buffer.from(opened[0]!.sealed, "base64")), opened[0]!.keys)).not.toBeNull();
+    const totalPieces = bad.slip.samples!.sizes.reduce((n, b) => n + Math.ceil(b / 4096), 0);
     const piece = (await d.badPiece(1052, 0, { ...review, file_key: bad.keyHex }))!.piece;
-    expect(piece).toBeGreaterThan(bad.slip.samples!.sizes.reduce((n, b) => n + Math.ceil(b / 4096), 0));
+    expect(piece).toBeGreaterThanOrEqual(0);
+    expect(piece).toBeLessThan(totalPieces);
+
+    // Legacy v2 demo deliveries remain openable and match the old layout.
+    const legacy = await work.parcel(1052, 0, "spoiled", 2);
+    expect(legacy.slip.v).toBe(2);
+    await commit(legacy);
+    const legacyPiece = (await d.badPiece(1052, 0, { ...review, file_key: legacy.keyHex }))!.piece;
+    expect(legacyPiece).toBeGreaterThan(legacy.slip.samples!.sizes.reduce((n, b) => n + Math.ceil(b / 4096), 0));
+  });
+});
+
+describe("v3 picture deliveries and edge formats", () => {
+  it("refuses v2 picture deliveries when only the studio holds the key", async () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#123456"/></svg>`;
+    const file = new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
+    const grid = { cols: 2, rows: 1, width: 40, height: 30 };
+    const parts = await Promise.all(
+      [0, 1].map(async (n) => {
+        const { x, y, w, h } = squareBox(grid, n);
+        return new Uint8Array(await sharp(file).extract({ left: x, top: y, width: w, height: h }).png().toBuffer());
+      }),
+    );
+    const blindV2 = await makeParcel({
+      escrow: ESCROW, invoice: 1052, milestone: 0, name: "logo.png", type: "image/png", file,
+      samples: { grid, type: "image/png", labels: ["", ""], parts }, keyAt: "studio", v: 2, linkSecret: LINK,
+    });
+    await expect(desk().accept(1052, 0, await commit(blindV2))).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("handles transparent PNG, solid PNG, tiny PNG, CMYK JPEG, and EXIF-rotated JPEG as v3 squares", async () => {
+    const cases: [string, Buffer][] = [
+      ["transparent.png", await sharp({ create: { width: 48, height: 32, channels: 4, background: { r: 10, g: 120, b: 220, alpha: 0.4 } } }).png().toBuffer()],
+      ["solid.png", await sharp({ create: { width: 40, height: 40, channels: 4, background: { r: 240, g: 240, b: 240, alpha: 1 } } }).png().toBuffer()],
+      ["small.png", await sharp({ create: { width: 10, height: 8, channels: 4, background: { r: 80, g: 20, b: 190, alpha: 1 } } }).png().toBuffer()],
+      ["cmyk.jpg", await sharp({ create: { width: 64, height: 48, channels: 3, background: { r: 200, g: 50, b: 30 } } }).toColorspace("cmyk").jpeg({ quality: 90 }).toBuffer()],
+      ["exif-rot.jpg", await sharp({ create: { width: 60, height: 30, channels: 3, background: { r: 30, g: 160, b: 70 } } }).withMetadata({ orientation: 6 }).jpeg({ quality: 90 }).toBuffer()],
+    ];
+    for (const [name, buf] of cases) {
+      const { data, info } = await sharp(buf).rotate().toColorspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const cut = cutPngGrid(info.width, info.height, new Uint8Array(data))!;
+      expect(cut, name).not.toBeNull();
+      if (name === "exif-rot.jpg") expect({ w: info.width, h: info.height }).toEqual({ w: 30, h: 60 });
+      const p = await makeParcel({
+        escrow: ESCROW, invoice: 1052, milestone: 0, name: name.replace(/\.[^.]+$/, ".png"), type: "image/png",
+        file: new Uint8Array(), samples: cut, keyAt: "studio", linkSecret: LINK,
+      });
+      const d = desk();
+      await d.accept(1052, 0, await commit(p));
+      const opened = await openParcel(p.slip, p.leaves, p.sealed, p.keyHex);
+      expect(opened.bad).toBeNull();
+      if (opened.bad === null) {
+        const dec = decodePng(opened.file);
+        expect({ w: dec.width, h: dec.height }).toEqual({ w: info.width, h: info.height });
+        expect(bytesEqual(dec.rgba, new Uint8Array(data))).toBe(true);
+      }
+    }
   });
 });

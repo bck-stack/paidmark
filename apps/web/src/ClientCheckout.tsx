@@ -10,7 +10,7 @@ import {
   splitAmount,
   type FxQuoteJson,
 } from "@paidmark/sdk/browser";
-import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AppState, type InvoiceDetail, type InvoiceView, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
+import { api, freshDemoInvoice, openClientInvoice, openFreshDemoInvoice, withinDemoFundingCap, type AnchorInfo, type AppState, type CctpConfig, type InvoiceDetail, type InvoiceView, type PayAsset, type LockedDeposit, type TxInfo } from "./api";
 import { accountNames, sellerIdentity } from "./accounts";
 import { BeTheClient } from "./components/BeTheClient";
 import { AnchorCard, CctpPanel } from "./components/Rails";
@@ -99,6 +99,8 @@ export function ClientCheckout({
   const [signAgain, setSignAgain] = useState(false);
   const [eurcOut, setEurcOut] = useState(false);
   const [arrived, setArrived] = useState(false);
+  const [anchorInfo, setAnchorInfo] = useState<AnchorInfo | null>(null);
+  const [cctpConfig, setCctpConfig] = useState<CctpConfig | null>(null);
   const onArrived = useCallback(() => setArrived(true), []);
   /** Milestones whose locked file was approved while this page was open. A proof of a broken file clears them on the ledger. */
   const seenAwarded = useRef(new Set<number>());
@@ -121,6 +123,16 @@ export function ClientCheckout({
   const issued = detail?.invoice;
   // Until it is paid, an invoice that accepts several tokens reads as an invoice in the chosen one.
   const inUsdc = useMemo(() => (issued ? paidIn(issued, "USDC") : null), [issued]);
+  const bankReady = issued?.status === "Draft" && (issued.pay_symbol === "USDC" || inUsdc !== null);
+  useEffect(() => {
+    if (!bankReady) return;
+    let live = true;
+    api.anchorInfo().then((v) => live && setAnchorInfo(v), () => undefined);
+    api.cctpConfig().then((v) => live && setCctpConfig(v), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [bankReady]);
   const inv = useMemo(() => {
     if (!issued || issued.status !== "Draft") return issued;
     return (payMode === "bank" ? inUsdc : null) ?? (payWith ? paidIn(issued, payWith) : null) ?? issued;
@@ -627,8 +639,8 @@ export function ClientCheckout({
                   {inv.pay_symbol === "USDC" ? (
                     <>
                       {/* 1% above today's amount, so a small exchange rate move cannot leave the buyer short. */}
-                      <AnchorCard wallet={wallet} pay={{ invoiceId: Number(inv.id), symbol: inv.pay_symbol, dueStroops: withMargin, onPaid: load }} onOpenAccount={onOpenAccount} />
-                      <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} />
+                      <AnchorCard wallet={wallet} pay={{ invoiceId: Number(inv.id), symbol: inv.pay_symbol, dueStroops: withMargin, onPaid: load }} onOpenAccount={onOpenAccount} prefetchedInfo={anchorInfo} />
+                      <CctpPanel account={wallet?.meta.accountAddress ?? null} dueStroops={withMargin} onArrived={onArrived} onOpenAccount={onOpenAccount} prefetchedConfig={cctpConfig} />
                     </>
                   ) : (
                     <div className="rounded-lg border border-line bg-paper p-3 text-[13px] text-ink-soft" data-testid="bank-usdc-only">

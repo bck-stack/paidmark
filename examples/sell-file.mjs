@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bytesToHex, createSoftwarePasskey, cutFile, hexToBytes, makeParcel, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
+import { bytesToHex, createSoftwarePasskey, cutFile, cutPng, hexToBytes, makeParcel, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,7 +50,10 @@ export async function sell(api, seller, { file, name, type = "application/octet-
   while ((await read()).invoice.status === "Draft") await sleep(3_000);
 
   const { contracts } = await call(`${api}/.well-known/paidmark.json`);
-  const parcel = await makeParcel({ escrow: contracts["paidmark-escrow"], invoice: id, milestone: 0, name, type, file, linkSecret, samples: cutFile(file, name) });
+  // An ordinary PNG is cut into squares that are the picture itself. Anything else is cut like a file.
+  const squares = cutPng(file);
+  const samples = squares ?? cutFile(file, name);
+  const parcel = await makeParcel({ escrow: contracts["paidmark-escrow"], invoice: id, milestone: 0, name, type: squares ? "image/png" : type, file, linkSecret, samples });
   // First the hashes on the ledger, signed by the seller. Then the locked file, of which the buyer may
   // open five parts (text, Office files and ZIP archives can be cut here).
   const prep = await call(`${api}/api/invoices/${id}/milestones/0/deliver/prepare`, { fileHash: await parcelHash(parcel.slip), keyHash: parcel.slip.key, piecesRoot: parcel.slip.pieces });

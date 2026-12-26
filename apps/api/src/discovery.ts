@@ -109,6 +109,8 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
   { method: "GET", path: "/api/cctp/config", description: "Circle CCTP V2 on Stellar Testnet (domain 27): contracts, live reachability, forwarder bytes32" },
   { method: "GET", path: "/api/cctp/attestation/:domain/:txHash", description: "Circle sandbox attestation for a source-chain burn, with the raw message decoded (forwardRecipient from hook data)" },
   { method: "POST", path: "/api/cctp/receive", description: "Relay CctpForwarder.mint_and_forward(message, attestation), fee-bumped: USDC lands in the buyer's C... passkey account" },
+  { method: "POST", path: "/api/cctp/return/prepare", description: "Challenge for returning USDC from the buyer's C... passkey account back to a Base or Ethereum address via Circle CCTP V2 deposit_for_burn" },
+  { method: "POST", path: "/api/cctp/return/submit", description: "Submit that buyer-signed CCTP V2 deposit_for_burn return transfer, fee-bumped" },
   { method: "GET", path: "/embed/paidmark-button.js", description: "0-dependency Pay with Paidmark button: <script src=.../embed/paidmark-button.js data-invoice=ID></script>. With data-locked it becomes a card that shows the locked file and follows the sale" },
   { method: "GET", path: "/embed/locked/:id", description: "State of one sale for that card on any website: unpaid, working, locked, open or ended, the amount, and with the secret of the client's link in x-paidmark-link the blurred preview" },
   { method: "GET", path: "/example/shop", description: "A one-page shop that sells a locked file with that card (examples/locked-sale.html)" },

@@ -4,9 +4,11 @@
  * file alone, so whoever has the file can repeat it and compare.
  */
 import { strFromU8, strToU8, unzipSync, type Unzipped } from "fflate";
-import { PARCEL_MAX_SAMPLES_BYTES, type ParcelSamples } from "./parcel.js";
+import { PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, type ParcelSamples } from "./parcel.js";
+import { cutWav, isWav } from "./wav.js";
+import { isSafeZipEntryPath } from "./zip.js";
 
-export type CutSamples = Omit<ParcelSamples, "sizes"> & { parts: Uint8Array[] };
+export type CutSamples = Omit<ParcelSamples, "sizes"> & { parts: Uint8Array[]; whole?: boolean };
 
 const TARGET = 40;
 /** A sample of a text has at least this many lines, or characters where the lines are long. */
@@ -21,10 +23,10 @@ const MAX_UNPACKED = 64 * 1024 * 1024;
 const TEXT_NAME = /\.(txt|md|csv|tsv|json|xml|html?|css|m?[jt]sx?|py|rs|go|java|kt|swift|c|h|cpp|cs|rb|php|sh|sql|ya?ml|toml|ini|svg|tex|srt|vtt|log)$/i;
 const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b && b[2] === 3 && b[3] === 4;
 
-/** Text of the bytes, or null when they are something else. */
+/** Text of the bytes, or null when they are something else. Keeps a leading BOM so parts reassemble byte for byte. */
 function asText(bytes: Uint8Array): string | null {
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     return text.includes("\u0000") ? null : text;
   } catch {
     return null;
@@ -32,7 +34,7 @@ function asText(bytes: Uint8Array): string | null {
 }
 
 /** Blocks of whole lines, about as long as each other, that give the text back when put together. */
-function cutText(text: string, unit: string): CutSamples | null {
+function cutText(text: string, unit: string, whole = false): CutSamples | null {
   const lines = text.split(/(?<=\n)/);
   const size = Math.max(MIN_CHARS, Math.ceil(text.length / TARGET));
   const parts: string[] = [];
@@ -50,11 +52,11 @@ function cutText(text: string, unit: string): CutSamples | null {
     }
   });
   // With one or two blocks a sample would be the work.
-  return parts.length < 3 ? null : fit({ grid: null, type: "text/plain", labels, parts: parts.map((p) => strToU8(p)) });
+  return parts.length < 3 ? null : fit({ grid: null, type: "text/plain", labels, parts: parts.map((p) => strToU8(p)), ...(whole ? { whole: true } : {}) }, whole ? PARCEL_MAX_FILE_BYTES : PARCEL_MAX_SAMPLES_BYTES);
 }
 
-function fit(c: CutSamples): CutSamples | null {
-  return c.parts.reduce((n, p) => n + p.length, 0) <= PARCEL_MAX_SAMPLES_BYTES && c.parts.every((p) => p.length > 0) ? c : null;
+function fit(c: CutSamples, maxBytes = PARCEL_MAX_SAMPLES_BYTES): CutSamples | null {
+  return c.parts.reduce((n, p) => n + p.length, 0) <= maxBytes && c.parts.every((p) => p.length > 0) ? c : null;
 }
 
 const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
@@ -74,10 +76,23 @@ function officeParts(files: Unzipped, folder: RegExp, label: string, text: (xml:
 
 const size = (n: number) => (n < 1024 ? `${n} bytes` : n < 1_048_576 ? `${Math.round(n / 1024)} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
 
-/** An archive: the labels are its table of contents, a sample is the beginning of one file. */
+/**
+ * An archive: when it has 3 to 64 files with safe relative paths totaling up
+ * to 8 MB, each inner file is its own `v: 3` part (`whole: true`) so the
+ * client inspects real files and rebuilds the archive byte-for-byte per inner
+ * file. Larger archives fall back to `v: 2` head snippets.
+ */
 function archiveParts(files: Unzipped): CutSamples | null {
   const names = Object.keys(files).filter((n) => !n.endsWith("/") && files[n]!.length > 0).sort();
   if (names.length < 3) return null;
+  if (names.length <= PARCEL_MAX_SAMPLES && names.every(isSafeZipEntryPath)) {
+    const rawParts = names.map((n) => files[n]!);
+    const selfContained = fit(
+      { grid: null, type: "application/octet-stream", labels: names, parts: rawParts, whole: true },
+      PARCEL_MAX_FILE_BYTES,
+    );
+    if (selfContained) return selfContained;
+  }
   const shown = names.slice(0, MAX_FILES);
   const parts = shown.map((n) => {
     const bytes = files[n]!;
@@ -93,10 +108,12 @@ function archiveParts(files: Unzipped): CutSamples | null {
 }
 
 /**
- * Samples of a text, a program, a Word, PowerPoint or Excel document or a ZIP
- * archive. Null for every other kind, and for a file too short to be cut.
+ * Samples of a PCM WAV, a ZIP archive, a text or program, or a Word,
+ * PowerPoint or Excel document. Null for every other kind, and for a file too
+ * short to be cut.
  */
 export function cutFile(file: Uint8Array, name: string): CutSamples | null {
+  if (isWav(file)) return cutWav(file);
   if (isZip(file)) {
     let files: Unzipped;
     let left = MAX_UNPACKED;
@@ -121,7 +138,7 @@ export function cutFile(file: Uint8Array, name: string): CutSamples | null {
     return archiveParts(files);
   }
   const text = TEXT_NAME.test(name) || file.length < 2_000_000 ? asText(file) : null;
-  return text === null ? null : cutText(text, "Line");
+  return text === null ? null : cutText(text, "Line", true);
 }
 
 /** Whether `samples` are what `cutFile` makes of this file; null when it is a kind it does not cut. */

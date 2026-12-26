@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { base64UrlDecode, sha256HexOf, slipLedgerProblem } from "@paidmark/sdk/browser";
+import { assembleParts, base64UrlDecode, sha256HexOf, slipLedgerProblem, type ParcelSlip } from "@paidmark/sdk/browser";
 import { api, type MilestoneReview, type ParcelView } from "../api";
 import { linkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
@@ -8,6 +8,7 @@ import { sealedFile } from "../lockedFile";
 import { pct } from "../format";
 import { awarded, splitAward, startOpening, useOpening, type Opening } from "../opening";
 import { downloadBytes } from "../receipts";
+import { prepareWork } from "../preview";
 import { fileSize } from "./DeliverPanel";
 import { NONE_YET, SamplePicker } from "./SamplePicker";
 import { isTelegramMiniApp, openInBrowser } from "../telegramWebApp";
@@ -77,7 +78,8 @@ function OpenedFile({ id, view, label, review, symbol, onMoney }: { id: number; 
   }, [o, view.gone, job]);
 
   const file = o?.file ?? null;
-  const picture = slip.type.startsWith("image/");
+  const loose = o?.loose ?? false;
+  const picture = slip.type.startsWith("image/") && !loose;
   useEffect(() => {
     if (!file || !picture) return;
     const made = URL.createObjectURL(new Blob([new Uint8Array(file)], { type: slip.type }));
@@ -97,7 +99,7 @@ function OpenedFile({ id, view, label, review, symbol, onMoney }: { id: number; 
   const broken = o?.step === "broken";
   return (
     <div>
-      {picture && (url || preview) && (
+      {picture && (url || (preview && !view.gone)) && (
         <div className="relative mb-2 w-full overflow-hidden rounded-lg border border-line bg-paper bg-cover" style={{ backgroundImage: preview ? `url(${preview})` : undefined, aspectRatio: grid ? `${grid.width} / ${grid.height}` : undefined }}>
           {url && <img src={url} alt={`${label}, the finished work`} onLoad={() => setClear(true)} className={`w-full transition-opacity duration-1000 ${clear ? "opacity-100" : "opacity-0"}`} data-testid={`parcel-open-${slip.milestone}`} />}
         </div>
@@ -117,12 +119,13 @@ function OpenedFile({ id, view, label, review, symbol, onMoney }: { id: number; 
         )
       )}
       {o?.step === "checking" && o.of > 0 && <progress className="mt-2 h-1.5 w-full accent-cobalt" value={o.done} max={o.of} aria-label="Pieces checked" />}
+      {file && loose && <p className="mt-1 text-[12px] text-ochre" data-testid={`parcel-loose-${slip.milestone}`}>The parts of this delivery do not fit together into one file, so you get all of them in a ZIP archive.</p>}
       {file && (
         <div className="mt-2">
           <Button
             variant="cobalt"
             onClick={() => {
-              downloadBytes(slip.name, slip.type, file);
+              loose ? downloadBytes(`${slip.name}.zip`, "application/zip", file) : downloadBytes(slip.name, slip.type, file);
               setSaved(true);
             }}
             testId={`parcel-save-${slip.milestone}`}
@@ -281,26 +284,44 @@ export function DeliveredWork({
               The studio keeps the key on its own device, so nobody has opened this file before you, this server included. If the key does not come within three days of your approval, the money goes back to you.
             </p>
           )}
-          {slip.samples && view.compared === null && (
+          {slip.v === 3 && slip.samples?.type === "application/octet-stream" && (
+            <p className="mt-1.5 text-[12px] text-ink-soft" data-testid={`parcel-v3-zip-${index}`}>
+              What you open here is what you get. After your approval this device puts all files back into one ZIP archive.
+            </p>
+          )}
+          {slip.v === 3 && slip.samples?.type === "audio/wav" && (
+            <p className="mt-1.5 text-[12px] text-ink-soft" data-testid={`parcel-v3-wav-${index}`}>
+              What you play here is what you get. After your approval this device joins all clips into the whole WAV file.
+            </p>
+          )}
+          {slip.v === 2 && slip.samples && view.compared === null && (
             <p className="mt-1.5 text-[12px] text-ochre" data-testid={`parcel-uncompared-${index}`}>
-              The studio's device cut these samples. This server could not compare them with the whole file.
+              The studio made these samples on its own device, and this server cannot compare them with the whole file. With pictures, text, ZIP archives and WAV sound the parts you open are the file itself.
             </p>
           )}
         </>
       )}
-      {arbiter && <FileCheck fileHash={slip.file} />}
+      {arbiter && <FileCheck slip={slip} />}
     </div>
   );
 }
 
+/** Whether `f` is the delivered file, or the one whose parts are the delivery. */
+async function isDelivered(f: File, slip: ParcelSlip): Promise<boolean> {
+  if ((await sha256Hex(f)) === slip.file) return true;
+  if (slip.v !== 3) return false;
+  const cut = (await prepareWork(f)).samples;
+  return !!cut?.whole && (await sha256HexOf(assembleParts(cut, cut.parts))) === slip.file;
+}
+
 /** The arbiter gets the finished file from the studio by any way they like; this says whether it is the one it signed for. */
-function FileCheck({ fileHash }: { fileHash: string }) {
+function FileCheck({ slip }: { slip: ParcelSlip }) {
   const [same, setSame] = useState<boolean | null>(null);
   return (
     <div className="mt-3 border-t border-line pt-3 text-[13px]" data-testid="arbiter-file-check">
       <label className="block">
         Ask the studio for the finished file, then choose it here to see whether it is the one that is locked. It stays on this device.
-        <input type="file" className="mt-2 block w-full text-[12px]" onChange={(e) => { const f = e.target.files?.[0]; setSame(null); if (f) void sha256Hex(f).then((h) => setSame(h === fileHash)); }} data-testid="arbiter-file" />
+        <input type="file" className="mt-2 block w-full text-[12px]" onChange={(e) => { const f = e.target.files?.[0]; setSame(null); if (f) void isDelivered(f, slip).then(setSame); }} data-testid="arbiter-file" />
       </label>
       {same !== null && (
         <p className={`mt-2 font-semibold ${same ? "text-forest" : "text-brick"}`} data-testid="arbiter-file-result">

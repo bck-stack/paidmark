@@ -4,11 +4,13 @@ import {
   CCTP_STELLAR_TESTNET,
   cctpAmountToStellarStroops,
   cctpAttestationUrl,
+  cctpReturnToEvmParams,
   contractToBytes32Hex,
   isForwardRecipient,
   parseCctpMessage,
   TESTNET_USDC_ISSUER,
   errorMessage,
+  fromE7,
   hexToBytes,
   scv,
   sigDataFromJson,
@@ -18,11 +20,24 @@ import {
   type WithdrawalTransfer,
 } from "@paidmark/sdk";
 import { TestAnchor } from "../anchor.js";
-import { HttpError, type CctpAttestationInfo, type CctpConfigInfo, type CctpReceiveResult, type PrepareInfo, type TxInfo } from "../types.js";
+import {
+  HttpError,
+  type CctpAttestationInfo,
+  type CctpConfigInfo,
+  type CctpReceiveResult,
+  type CctpReturnPrepareInfo,
+  type CctpReturnPrepareInput,
+  type CctpReturnSubmitResult,
+  type PrepareInfo,
+  type TxInfo,
+} from "../types.js";
 import { txInfo, type LiveServiceOptions } from "./core.js";
 import { Milestones } from "./milestones.js";
 
 /** The test bank (SEP-24, SEP-45) and Circle's CCTP. */
+/** How long Circle's contract may collect an allowed return: about ten minutes. */
+const ALLOWED_LEDGERS = 120;
+
 export abstract class Rails extends Milestones {
   private readonly anchor: TestAnchor;
 
@@ -187,5 +202,76 @@ export abstract class Rails extends Milestones {
     const r = await this.relay(c.cctpForwarder, "mint_and_forward", args);
     this.stateCache = null;
     return { forwardRecipient: recipient, amountStroops: cctpAmountToStellarStroops(BigInt(m.body.amount) - BigInt(m.body.feeExecuted)).toString(), txHash: r.hash, tx: txInfo(r) };
+  }
+
+  /**
+   * Returns refunded or excess USDC from the buyer's Stellar passkey account
+   * back to their source EVM testnet chain via Circle CCTP V2
+   * `TokenMessengerMinter.deposit_for_burn`, signed by the buyer's own passkey.
+   *
+   * Circle's contract collects the USDC itself, so the account has to allow it
+   * first: `step` is "allow" until exactly this amount is allowed, then "send".
+   */
+  async cctpReturnPrepare(input: CctpReturnPrepareInput): Promise<CctpReturnPrepareInfo> {
+    if (!(await this.isPasskeyAccount(input.account))) {
+      throw new HttpError(400, `${input.account} is not a deployed paidmark-passkey-account`, "NotPasskeyAccount");
+    }
+    let burn;
+    try {
+      burn = cctpReturnToEvmParams({
+        caller: input.account,
+        destinationDomain: input.destinationDomain,
+        evmRecipient: input.evmRecipient,
+        amountStroops: BigInt(input.amountStroops),
+        maxFeeStroops: input.maxFeeStroops !== undefined ? BigInt(input.maxFeeStroops) : undefined,
+        burnToken: this.d.references.usdcSac,
+      });
+    } catch (e) {
+      throw new HttpError(400, errorMessage(e), "InvalidCctpReturn");
+    }
+    const bal = await this.chain.tokenBalance(this.d.references.usdcSac, input.account);
+    if (bal < burn.amountStroops) {
+      throw new HttpError(409, "this passkey account holds less USDC than requested to return", "InsufficientFunds");
+    }
+    const about = {
+      destinationDomain: burn.destinationDomain,
+      destinationChainName: burn.destinationChain.name,
+      evmRecipient: burn.evmRecipient,
+      amountStroops: burn.amountStroops.toString(),
+      maxFeeStroops: burn.maxFeeStroops.toString(),
+    };
+    const allowed = BigInt((await this.chain.read<string>(burn.burnToken, "allowance", [scv.address(burn.caller), scv.address(burn.tokenMessengerMinter)])).value ?? "0");
+    if (allowed < burn.amountStroops) {
+      const until = (await this.chain.latestLedger()).sequence + ALLOWED_LEDGERS;
+      const p = await this.prepare("cctp-return", 0, input.account, "approve", [scv.address(burn.caller), scv.address(burn.tokenMessengerMinter), scv.i128(burn.amountStroops), scv.u32(until)], {
+        label: `Allow Circle's contract to collect ${fromE7(burn.amountStroops)} USDC`,
+        contractId: burn.burnToken,
+      });
+      return { ...p, ...about, step: "allow" };
+    }
+    const args = [
+      scv.address(burn.caller),
+      scv.i128(burn.amountStroops),
+      scv.u32(burn.destinationDomain),
+      scv.bytes(hexToBytes(burn.mintRecipientBytes32.slice(2))),
+      scv.address(burn.burnToken),
+      scv.bytes(hexToBytes(burn.destinationCallerBytes32.slice(2))),
+      scv.i128(burn.maxFeeStroops),
+      scv.u32(burn.minFinalityThreshold),
+    ];
+    const p = await this.prepare("cctp-return", 0, input.account, "deposit_for_burn", args, {
+      amount: burn.amountStroops,
+      label: `CCTP V2 burn to ${burn.destinationChain.name} (${burn.evmRecipient})`,
+      contractId: burn.tokenMessengerMinter,
+    });
+    return { ...p, ...about, step: "send" };
+  }
+
+  /** Submits the signed permission or the signed burn, whichever was prepared (fee-bumped). */
+  async cctpReturnSubmit(requestId: string, sigJson: WebAuthnSigDataJson): Promise<CctpReturnSubmitResult> {
+    const p = this.takePending(requestId, "cctp-return");
+    const r = await this.complete(p, sigDataFromJson(sigJson));
+    this.stateCache = null;
+    return { txHash: r.hash, tx: txInfo(r) };
   }
 }

@@ -20,4 +20,5 @@ paidmark-types = { workspace = true, features = ["testutils"] }
 paidmark-deposit-box = { path = "../paidmark-deposit-box" }
 paidmark-fx-guard = { path = "../paidmark-fx-guard" }
 paidmark-passkey-account = { path = "../paidmark-passkey-account" }
+proptest = "1.5"
 

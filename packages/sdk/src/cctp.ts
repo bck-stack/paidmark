@@ -263,6 +263,114 @@ export function parseCctpMessage(messageHex: string): CctpMessage {
 
 /** Circle sandbox attestation lookup URL for a source burn transaction. */
 export function cctpAttestationUrl(sourceDomain: number, txHash: string, base: string = CCTP_STELLAR_TESTNET.attestationApi): string {
-  const hash = txHash.startsWith("0x") ? txHash : `0x${txHash}`;
+  // Circle finds a Stellar transaction only by its bare hash, and one of an EVM chain only with 0x.
+  const bare = txHash.replace(/^0x/, "");
+  const hash = sourceDomain === CCTP_STELLAR_TESTNET.domain ? bare : `0x${bare}`;
   return `${base}/v2/messages/${sourceDomain}?transactionHash=${hash}`;
+}
+
+/** `MessageTransmitterV2`, at the same address on every EVM testnet. */
+export const CCTP_EVM_MESSAGE_TRANSMITTER = "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275" as const;
+
+/** Calldata of `receiveMessage(bytes message, bytes attestation)`, which mints a confirmed transfer on an EVM chain. */
+export function encodeReceiveMessage(message: string, attestation: string): `0x${string}` {
+  const bytes = (hex: string) => {
+    if (!/^0x([0-9a-fA-F]{2})+$/.test(hex)) throw new Error("expected 0x hex bytes");
+    const h = hex.slice(2);
+    return word(BigInt(h.length / 2)) + h.padEnd(Math.ceil(h.length / 64) * 64, "0");
+  };
+  const first = bytes(message);
+  return `0x57ecfd28${word(64n)}${word(BigInt(64 + first.length / 2))}${first}${bytes(attestation)}`;
+}
+
+/** 32 zero bytes, used as `destination_caller` when any address may relay the mint on EVM. */
+export const CCTP_ZERO_BYTES32 = `0x${"00".repeat(32)}` as const;
+
+const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
+const EVM_ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+
+/** True for a 20-byte `0x...` EVM address. */
+export function isEvmAddress(addr: string): addr is `0x${string}` {
+  return EVM_ADDR_RE.test(addr);
+}
+
+/**
+ * Encodes an EVM address as a 32-byte CCTP `mint_recipient` (12 zero bytes +
+ * 20 address bytes). Rejects malformed addresses and the zero address.
+ */
+export function evmAddressToBytes32Hex(addr: string): `0x${string}` {
+  if (!isEvmAddress(addr)) throw new Error(`not a 20-byte 0x... EVM address: ${addr}`);
+  if (addr.toLowerCase() === EVM_ZERO_ADDR) throw new Error("refusing to burn to the zero EVM address");
+  return `0x${"00".repeat(12)}${addr.slice(2).toLowerCase()}` as `0x${string}`;
+}
+
+export interface CctpReturnToEvmParams {
+  /** Stellar Testnet TokenMessengerMinter (`CDNG...RTHP`). */
+  tokenMessengerMinter: string;
+  /** Buyer's `C...` passkey account on Stellar (`caller` in `deposit_for_burn`). */
+  caller: string;
+  /** Stellar USDC amount in 7-decimal stroops. */
+  amountStroops: bigint;
+  /** Destination CCTP domain (e.g., 6 = Base Sepolia, 0 = Ethereum Sepolia). */
+  destinationDomain: number;
+  destinationChain: CctpSourceChain;
+  /** Normalized 20-byte EVM recipient address (`0x...`). */
+  evmRecipient: `0x${string}`;
+  /** 32-byte left-padded EVM recipient passed to `deposit_for_burn`. */
+  mintRecipientBytes32: `0x${string}`;
+  /** 32 zero bytes so any relayer or the recipient's wallet may complete the mint on EVM. */
+  destinationCallerBytes32: `0x${string}`;
+  /** Stellar Testnet USDC SAC contract address (`burn_token`). */
+  burnToken: string;
+  /** Maximum CCTP fee in Stellar 7-decimal stroops (strictly below `amountStroops`). */
+  maxFeeStroops: bigint;
+  minFinalityThreshold: number;
+}
+
+/**
+ * Builds and validates the exact 8 arguments for Stellar Testnet CCTP V2
+ * `TokenMessengerMinter.deposit_for_burn` to return refunded or excess USDC
+ * from the buyer's Stellar passkey account back to their EVM source chain.
+ */
+export function cctpReturnToEvmParams(input: {
+  caller: string;
+  destinationDomain: number;
+  evmRecipient: string;
+  amountStroops: bigint;
+  burnToken: string;
+  maxFeeStroops?: bigint;
+  minFinalityThreshold?: number;
+}): CctpReturnToEvmParams {
+  if (!isContractIdLocal(input.caller) && !isAccountIdLocal(input.caller)) {
+    throw new Error(`caller must be a Stellar C... or G... address: ${input.caller}`);
+  }
+  if (!isContractIdLocal(input.burnToken)) {
+    throw new Error(`burnToken must be a C... SAC address: ${input.burnToken}`);
+  }
+  const chain = CCTP_SOURCE_DOMAINS.find((d) => d.domain === input.destinationDomain);
+  if (!chain) {
+    throw new Error(`unsupported CCTP Testnet destination domain: ${input.destinationDomain}`);
+  }
+  if (input.amountStroops <= 0n) {
+    throw new Error("amountStroops must be positive");
+  }
+  const mintRecipientBytes32 = evmAddressToBytes32Hex(input.evmRecipient);
+  // Circle takes no fee for a burn on Stellar: /v2/burn/USDC/fees/27/6 answers 0 for both speeds.
+  const maxFeeStroops = input.maxFeeStroops ?? 0n;
+  if (maxFeeStroops < 0n || maxFeeStroops >= input.amountStroops) {
+    throw new Error("maxFeeStroops must be at least 0 and strictly less than amountStroops");
+  }
+  return {
+    tokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
+    caller: input.caller,
+    amountStroops: input.amountStroops,
+    destinationDomain: chain.domain,
+    destinationChain: chain,
+    evmRecipient: input.evmRecipient as `0x${string}`,
+    mintRecipientBytes32,
+    destinationCallerBytes32: CCTP_ZERO_BYTES32,
+    burnToken: input.burnToken,
+    maxFeeStroops,
+    minFinalityThreshold: input.minFinalityThreshold ?? CCTP_FINALITY.fast,
+  };
 }

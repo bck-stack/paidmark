@@ -3,14 +3,19 @@ import { describe, expect, it } from "vitest";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
   CCTP_STELLAR_TESTNET,
+  CCTP_ZERO_BYTES32,
   buildCctpForwarderHookData,
   cctpAmountToStellarStroops,
   cctpAttestationUrl,
   cctpBurnAmounts,
   cctpBurnToStellarParams,
+  cctpReturnToEvmParams,
+  encodeReceiveMessage,
   contractToBytes32Hex,
   encodeBurnToStellar,
   encodeUsdcApprove,
+  evmAddressToBytes32Hex,
+  isEvmAddress,
   parseCctpForwarderHookData,
   parseCctpMessage,
 } from "../src/index.js";
@@ -45,6 +50,12 @@ describe("Circle CCTP to a Stellar passkey account", () => {
     expect(p.forwardRecipientBytes32).toBe(contractToBytes32Hex(PASSKEY));
     expect(cctpAmountToStellarStroops("123456")).toBe(1_234_560n);
     expect(cctpAttestationUrl(6, "ab".repeat(32))).toBe(`https://iris-api-sandbox.circle.com/v2/messages/6?transactionHash=0x${"ab".repeat(32)}`);
+    // Circle answers "Message not found" for a Stellar hash with 0x.
+    expect(cctpAttestationUrl(27, `0x${"ab".repeat(32)}`)).toBe(`https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=${"ab".repeat(32)}`);
+    const [message, attestation] = [`0x${"11".repeat(40)}`, `0x${"22".repeat(3)}`];
+    const word = (n: number) => n.toString(16).padStart(64, "0");
+    expect(encodeReceiveMessage(message, attestation)).toBe(`0x57ecfd28${word(64)}${word(160)}${word(40)}${"11".repeat(40).padEnd(128, "0")}${word(3)}${"22".repeat(3).padEnd(64, "0")}`);
+    expect(() => encodeReceiveMessage("0x", attestation)).toThrow(/hex bytes/);
   });
 
   it("encodes the wallet calls exactly like ethers does", () => {
@@ -86,5 +97,32 @@ describe("Circle CCTP to a Stellar passkey account", () => {
     expect(m.body).toMatchObject({ amount: "5000000", maxFee: "500", feeExecuted: "100", forwardRecipient: PASSKEY });
     expect(m.body?.mintRecipient).toBe(contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder));
     expect(() => parseCctpMessage("0x00")).toThrow(/148/);
+  });
+
+  it("validates and builds Stellar -> EVM CCTP V2 return burn parameters and rejects bad or zero addresses", () => {
+    const evm = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01";
+    expect(isEvmAddress(evm)).toBe(true);
+    expect(isEvmAddress("0x1234")).toBe(false);
+    expect(evmAddressToBytes32Hex(evm)).toBe(`0x${"00".repeat(12)}${evm.slice(2).toLowerCase()}`);
+    expect(() => evmAddressToBytes32Hex("0x0000000000000000000000000000000000000000")).toThrow(/zero EVM address/);
+    expect(() => evmAddressToBytes32Hex("not-an-address")).toThrow(/20-byte/);
+
+    const usdcSac = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+    const ret = cctpReturnToEvmParams({
+      caller: PASSKEY,
+      destinationDomain: 6,
+      evmRecipient: evm,
+      amountStroops: 15_000_000n,
+      burnToken: usdcSac,
+    });
+    expect(ret.tokenMessengerMinter).toBe(CCTP_STELLAR_TESTNET.tokenMessengerMinter);
+    expect(ret.destinationChain.name).toBe("Base Sepolia");
+    expect(ret.destinationCallerBytes32).toBe(CCTP_ZERO_BYTES32);
+    expect(ret.mintRecipientBytes32).toBe(evmAddressToBytes32Hex(evm));
+    expect(ret.maxFeeStroops).toBe(0n);
+
+    expect(() => cctpReturnToEvmParams({ caller: PASSKEY, destinationDomain: 99, evmRecipient: evm, amountStroops: 10_000_000n, burnToken: usdcSac })).toThrow(/unsupported/);
+    expect(() => cctpReturnToEvmParams({ caller: PASSKEY, destinationDomain: 6, evmRecipient: evm, amountStroops: 0n, burnToken: usdcSac })).toThrow(/positive/);
+    expect(() => cctpReturnToEvmParams({ caller: PASSKEY, destinationDomain: 6, evmRecipient: evm, amountStroops: 10_000n, maxFeeStroops: 10_000n, burnToken: usdcSac })).toThrow(/strictly less/);
   });
 });

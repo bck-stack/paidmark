@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
-import { scValToNative, type BadPiece, type InvokeResult, type xdr } from "@paidmark/sdk";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { scValToNative, type BadPiece, type InvokeResult, type MilestoneReceiptJson, type xdr } from "@paidmark/sdk";
+import { createApp } from "../src/app.js";
 import { MemoryStore } from "../src/delivery.js";
 import { Settlement, type FileDesk } from "../src/settlement.js";
 import { HttpError, type MilestoneReviewJson } from "../src/types.js";
+import { makeService } from "./helpers.js";
 
 const KEY = "5a".repeat(32);
 const HOUR = 3_600;
@@ -58,7 +62,33 @@ describe("after the approval of a locked file", () => {
     const { receipt } = await s.settle(1, 0, "5c".repeat(32));
     expect(receipt).toMatchObject({ milestone_index: 0 });
     expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
-    await expect(s.settle(1, 0, "5c".repeat(32))).rejects.toMatchObject({ code: "MilestoneAlreadyReleased" });
+    // Calling settle again for the same paid delivery returns the same result instead of a 409.
+    const again = await s.settle(1, 0, "5c".repeat(32));
+    expect(again.receipt).toMatchObject({ milestone_index: 0 });
+    expect(again.result.hash).toBe("settle_delivery tx");
+    expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
+    expect(l.warned).toEqual([]);
+  });
+
+  it("handles two concurrent settle requests with one chain call, two successes, and no warning", async () => {
+    const l = ledger();
+    const s = l.make();
+    l.award();
+    await s.follow(1, 0);
+    const [a, b] = await Promise.all([s.settle(1, 0, "5c".repeat(32)), s.settle(1, 0, "5c".repeat(32))]);
+    expect(a.result.hash).toBe("settle_delivery tx");
+    expect(b.result.hash).toBe("settle_delivery tx");
+    expect(a.receipt).toEqual(b.receipt);
+    expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
+    expect(l.warned).toEqual([]);
+  });
+
+  it("still refuses settle for a milestone that was refunded or closed without a delivery payout", async () => {
+    const l = ledger();
+    const s = l.make();
+    // Refunded or closed without file_key / payout receipt.
+    l.review.released = true;
+    await expect(s.settle(1, 0, "5c".repeat(32))).rejects.toMatchObject({ status: 409, code: "MilestoneAlreadyReleased" });
   });
 
   it("pays without the client an hour later, also after a restart", async () => {
@@ -132,5 +162,53 @@ describe("after the approval of a locked file", () => {
     l.award();
     await Promise.all([s.follow(1, 0), s.follow(1, 0), s.settle(1, 0, "5c".repeat(32))]);
     expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
+  });
+
+  it("returns 200 for two concurrent HTTP settle requests with one chain call and no warning, and recovers after restart via receiptOf", async () => {
+    let server: Server | undefined;
+    try {
+      const l = ledger();
+      const s = l.make();
+      l.award();
+      await s.follow(1, 0);
+      const receiptObj = { milestone_index: 0, released_ledger: "123", payout_amount: "100", payouts: [] } as unknown as MilestoneReceiptJson;
+      const service = makeService({
+        settleDelivery: async (id, idx, secret) => {
+          const { result, receipt, alreadySettled } = await s.settle(id, idx, secret);
+          return { txHash: result.hash, tx: { txHash: result.hash, ledger: 123, cpuInstructions: 0, feeStroops: "0" }, receipt, ...(alreadySettled ? { alreadySettled: true } : {}) };
+        },
+      });
+      server = createApp(service).listen(0, "127.0.0.1");
+      await new Promise((ready) => server!.once("listening", ready));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/invoices/1/milestones/0/settle`;
+      const call = () => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret: "5c".repeat(32) }) });
+      const [r1, r2] = await Promise.all([call(), call()]);
+      expect([r1.status, r2.status]).toEqual([200, 200]);
+      const [b1, b2] = await Promise.all([r1.json(), r2.json()]);
+      expect(b1.txHash).toBe("settle_delivery tx");
+      expect(b2.txHash).toBe("settle_delivery tx");
+      expect(l.names()).toEqual(["open_delivery", "settle_delivery"]);
+      expect(l.warned).toEqual([]);
+
+      // Fresh Settlement instance (simulating server restart) uses receiptOf for an opened and released milestone.
+      const restarted = new Settlement({
+        call: async () => {
+          throw new Error("should not call chain again");
+        },
+        reviewOf: async () => [{ ...l.review }],
+        receiptOf: async () => ({ txHash: "settle_delivery tx", receipt: receiptObj }),
+        note: vi.fn(),
+        onSwept: () => undefined,
+        onChange: () => undefined,
+        log: () => undefined,
+        warn: (m) => void l.warned.push(m),
+      });
+      const afterRestart = await restarted.settle(1, 0, "5c".repeat(32));
+      expect(afterRestart.alreadySettled).toBe(true);
+      expect(afterRestart.result.hash).toBe("settle_delivery tx");
+      expect(afterRestart.receipt).toEqual(receiptObj);
+    } finally {
+      server?.close();
+    }
   });
 });

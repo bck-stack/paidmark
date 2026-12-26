@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
+import { PAIDMARK_BATCH_MAX_ROWS, batchCsv, fromE7, plainE7, toE7, type BatchInvoiceRow, type FxQuoteJson } from "@paidmark/sdk/browser";
 import { api, payOptions, type AppState, type PayAsset } from "../api";
 import { AddressLink, Badge, Button, Card, CardHeader, ErrorNote, KV, PayLinkButtons, Segmented, TxLink, inputBase } from "../components/ui";
 import { usd } from "../format";
@@ -10,11 +10,13 @@ interface PayrollRow {
   name: string;
   recipient: string;
   amount: string;
+  created?: BatchInvoiceRow;
+  failed?: string;
 }
 
 const CONTRACTOR_BPS = 8000;
 const TAX_RESERVE_BPS = 2000;
-const MAX_ROWS = 10;
+const MAX_ROWS = PAIDMARK_BATCH_MAX_ROWS;
 const AMOUNT_RE = /^\d{1,9}(\.\d{1,7})?$/;
 const ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 
@@ -34,28 +36,29 @@ function rowError(r: PayrollRow, taxVault: string): string | null {
 export function PayrollBatch({ state, onCreated }: { state: AppState | null; onCreated: () => void }) {
   const [rows, setRows] = useState<PayrollRow[]>([]);
   const [currency, setCurrency] = useState<"EUR" | "USD">("EUR");
-  const [pay, setPay] = useState<PayAsset>("XLM");
+  const [pay, setPay] = useState<PayAsset>("USDC");
   const [quote, setQuote] = useState<(FxQuoteJson & { cpuInstructions: number }) | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [results, setResults] = useState<BatchInvoiceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const accounts = state?.deployment.accounts;
   const taxVault = state?.demoStudio.taxVault ?? "";
+  const results = useMemo(() => rows.flatMap((r) => (r.created ? [r.created] : [])), [rows]);
+  const remainingCount = rows.filter((r) => !r.created).length;
+  const started = results.length > 0 || rows.some((r) => Boolean(r.failed));
 
   const loadPreset = () => {
     if (!state || !accounts) return;
     // Testnet preset: payout addresses are existing demo accounts so releases
     // succeed; replace them with each contractor's own address.
     setCurrency("EUR");
-    setPay("XLM");
+    setPay("USDC");
     setRows([
       { name: "Elena K. - Berlin", recipient: state.demoStudio.contractor, amount: "10" },
       { name: "Kenji T. - Tokyo", recipient: accounts.externalPayer, amount: "8" },
       { name: "Maya R. - Toronto", recipient: state.demoStudio.studioOps, amount: "6" },
     ]);
-    setResults([]);
     setProgress(null);
     setError(null);
   };
@@ -81,17 +84,20 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
     return () => clearTimeout(t);
   }, [totalE7, currency, pay]);
 
-  const update = (i: number, patch: Partial<PayrollRow>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const update = (i: number, patch: Partial<PayrollRow>) =>
+    setRows((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch, failed: undefined } : r)));
 
   const createBatch = async () => {
-    if (!valid) return;
+    if (!valid || remainingCount === 0) return;
     setBusy(true);
     setError(null);
-    setResults([]);
-    setProgress({ done: 0, total: rows.length });
-    const created: BatchInvoiceRow[] = [];
-    try {
-      for (const [i, r] of rows.entries()) {
+    const working = rows.map((r) => (r.created ? r : { ...r, failed: undefined }));
+    setRows(working);
+    let done = working.filter((r) => Boolean(r.created)).length;
+    setProgress({ done, total: working.length });
+    for (const [i, r] of working.entries()) {
+      if (r.created) continue;
+      try {
         const c = await api.createInvoice({
           reference: `Payroll: ${r.name}`.slice(0, 64),
           currency,
@@ -106,7 +112,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
           ],
           payer: null,
         });
-        created.push({
+        const item: BatchInvoiceRow = {
           invoiceId: c.invoiceId,
           contractor: r.name,
           reference: `Payroll: ${r.name}`.slice(0, 64),
@@ -119,17 +125,23 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
           muxedAddress: c.muxedAddress,
           payLink: payLink(c.invoiceId),
           txHash: c.txHash,
-        });
+        };
         if (state) rememberIssued(state.deployment.contracts.escrow.contractId, c.invoiceId);
-        setResults([...created]);
-        setProgress({ done: i + 1, total: rows.length });
+        working[i] = { ...r, created: item, failed: undefined };
+        done += 1;
+        setRows([...working]);
+        setProgress({ done, total: working.length });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        working[i] = { ...r, failed: msg };
+        setRows([...working]);
+        setError(`stopped after ${done}/${working.length}: ${msg}`);
+        setBusy(false);
+        return;
       }
-      onCreated();
-    } catch (e) {
-      setError(`stopped after ${created.length}/${rows.length}: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setBusy(false);
     }
+    onCreated();
+    setBusy(false);
   };
 
   return (
@@ -144,8 +156,16 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
             <Button variant="secondary" onClick={loadPreset} disabled={!accounts || busy} testId="load-payroll-preset">
               Load 3-Contractor Payroll Preset
             </Button>
-            <Segmented value={currency} onChange={setCurrency} options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]} />
-            <Segmented value={pay} onChange={setPay} options={payOptions(currency)} />
+            <Segmented
+              value={currency}
+              onChange={(c) => {
+                setCurrency(c);
+                if (c === "USD" && pay === "EURC") setPay("USDC");
+              }}
+              testIdPrefix="payroll-currency"
+              options={[{ value: "EUR", label: "EUR" }, { value: "USD", label: "USD" }]}
+            />
+            <Segmented value={pay} onChange={setPay} testIdPrefix="payroll-pay" options={payOptions(currency)} />
           </div>
 
           {rows.length === 0 ? (
@@ -160,53 +180,76 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
                 <span className="text-right">{currency}</span>
                 <span />
               </div>
-              {rows.map((r, i) => (
+              {rows.map((r, i) => {
+                const locked = Boolean(r.created) || busy;
+                return (
                 <div key={i}>
                   <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_96px_28px] gap-2">
-                    <input className={`${inputBase} min-w-0`} value={r.name} maxLength={48} onChange={(e) => update(i, { name: e.target.value })} />
+                    <input className={`${inputBase} min-w-0`} value={r.name} maxLength={48} disabled={locked} onChange={(e) => update(i, { name: e.target.value })} />
                     <input
                       className={`${inputBase} mono min-w-0 text-[12px]`}
                       value={r.recipient}
                       spellCheck={false}
+                      disabled={locked}
                       onChange={(e) => update(i, { recipient: e.target.value.trim() })}
                     />
                     <input
                       className={`${inputBase} min-w-0 text-right`}
                       value={r.amount}
                       inputMode="decimal"
+                      disabled={locked}
                       onChange={(e) => update(i, { amount: e.target.value.trim() })}
                     />
                     <button
                       type="button"
                       aria-label={`Remove ${r.name}`}
-                      className="rounded-md text-[16px] text-ink-faint hover:text-brick"
+                      disabled={locked}
+                      className="rounded-md text-[16px] text-ink-faint hover:text-brick disabled:opacity-40"
                       onClick={() => setRows(rows.filter((_, j) => j !== i))}
                     >
                       x
                     </button>
                   </div>
+                  {started && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]" data-testid={`payroll-row-status-${i}`}>
+                      {r.created ? (
+                        <Badge tone="forest">Created #{r.created.invoiceId}</Badge>
+                      ) : r.failed ? (
+                        <>
+                          <Badge tone="brick">Failed</Badge>
+                          <span className="text-brick">{r.failed}</span>
+                        </>
+                      ) : (
+                        <Badge tone="muted">Pending</Badge>
+                      )}
+                    </div>
+                  )}
                   {errors[i] && <p className="mt-0.5 text-[11px] text-brick">{errors[i]}</p>}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button
-              variant="ghost"
+              variant="secondary"
+              testId="add-contractor"
               disabled={rows.length >= MAX_ROWS || busy}
               onClick={() => setRows([...rows, { name: `Contractor ${rows.length + 1}`, recipient: accounts?.contractorPasskeyAccount ?? "", amount: "5" }])}
             >
               Add contractor
             </Button>
             <span className="text-[12px] text-ink-faint">
-              Tax reserve (20%): {taxVault ? <AddressLink address={taxVault} /> : "loading"}
+              Tax reserve (20%): {taxVault ? <AddressLink address={taxVault} /> : "loading"} Up to {MAX_ROWS} contractors at a time.
             </span>
           </div>
 
           <ErrorNote error={error} />
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={createBatch} busy={busy} disabled={!valid || busy} testId="create-batch">
-              Create Batch Invoices on Testnet
+            <Button onClick={createBatch} busy={busy} disabled={!valid || busy || remainingCount === 0} testId="create-batch">
+              {results.length > 0 && remainingCount > 0
+                ? `Retry ${remainingCount} Remaining Row${remainingCount === 1 ? "" : "s"}`
+                : "Create Batch Invoices on Testnet"}
             </Button>
             {progress && (
               <span data-testid="batch-progress">
@@ -221,7 +264,7 @@ export function PayrollBatch({ state, onCreated }: { state: AppState | null; onC
 
       <div className="space-y-6">
         <Card>
-          <CardHeader title="Total Payroll Summary" subtitle="Live Reflector obligation across all rows" />
+          <CardHeader title="Total Payroll Summary" subtitle="Live obligation across all rows" />
           <div className="p-5" data-testid="payroll-summary">
             <p className="num text-[28px] font-bold tracking-tight">
               {fromE7(totalE7, 2)} <span className="text-[16px] text-ink-soft">{currency}</span>

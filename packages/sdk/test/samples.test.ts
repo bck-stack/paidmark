@@ -22,13 +22,22 @@ describe("samples of files that are no picture", () => {
     expect(cutFile(Uint8Array.of(0x50, 0x4b, 3, 4, 9, 9), "broken.zip")).toBeNull();
   });
 
-  it("an archive shows its table of contents", () => {
+  it("a small archive uses v3 self-contained raw inner files and falls back to v2 when over 64 files", () => {
     const zip = zipSync({ "src/app.ts": strToU8("export const a = 1;"), "logo.png": Uint8Array.of(137, 80, 78, 71, 0), "README.md": strToU8("x".repeat(7000)), "empty/": new Uint8Array() });
     const c = cutFile(zip, "work.zip")!;
-    expect(c.labels).toEqual(["README.md (7 KB)", "logo.png (5 bytes)", "src/app.ts (19 bytes)"]);
-    expect(text(c.parts[0]!)).toMatch(/^x{6000}\n\[the rest opens with the payment\]$/);
-    expect(text(c.parts[1]!)).toContain("89 50 4e 47 00");
+    expect(c.whole).toBe(true);
+    expect(c.type).toBe("application/octet-stream");
+    expect(c.labels).toEqual(["README.md", "logo.png", "src/app.ts"]);
+    expect(text(c.parts[0]!)).toBe("x".repeat(7000));
+    expect([...c.parts[1]!]).toEqual([137, 80, 78, 71, 0]);
     expect(text(c.parts[2]!)).toBe("export const a = 1;");
+
+    // Archives with more than 64 files fall back to v2 head snippets (not whole).
+    const bigEntries: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 66; i++) bigEntries[`f${String(i).padStart(2, "0")}.txt`] = strToU8(`file ${i}`);
+    const big = cutFile(zipSync(bigEntries), "big.zip")!;
+    expect(big.whole).toBeUndefined();
+    expect(big.type).toBe("text/plain");
   });
 
   it("Word, PowerPoint and Excel files show their text", () => {

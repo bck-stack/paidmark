@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
-  PARCEL_FREE_SAMPLES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES_BYTES, checkParcel, errorMessage, fromE7, openParcel, openSample, parcelHash, sameSamples, sampleKeys, samplePieces, unpackParcel,
+  PARCEL_FREE_SAMPLES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES_BYTES, checkParcel, errorMessage, fromE7, openPieces, openSample, parcelHash, sameSamples, sampleKeys, samplePieces, unpackParcel,
   type BadPiece, type LockedSale, type OnLedger, type ParcelSlip,
 } from "@paidmark/sdk";
 import { Box } from "./box.js";
@@ -182,7 +182,12 @@ export class ParcelDesk {
   /** Bytes of the files that are still here. */
   private used(but: string, by?: string): number {
     let n = 0;
-    for (const [k, p] of this.kept) if (k !== but && !p.gone && (by === undefined || p.by === by)) n += p.slip.size + (p.slip.samples?.sizes ?? []).reduce((a, b) => a + b, 0);
+    for (const [k, p] of this.kept) {
+      if (k !== but && !p.gone && (by === undefined || p.by === by)) {
+        const samples = (p.slip.samples?.sizes ?? []).reduce((a, b) => a + b, 0);
+        n += p.slip.v === 3 ? samples : p.slip.size + samples;
+      }
+    }
     return n;
   }
 
@@ -196,14 +201,19 @@ export class ParcelDesk {
     }
     const { slip } = parcel;
     if (slip?.escrow !== this.o.escrow || slip.invoice !== id || slip.milestone !== idx) throw new HttpError(400, "this delivery belongs to another milestone", "BadParcel");
+    if (slip.v === 2 && slip.keyAt === "studio" && slip.samples?.grid) {
+      throw new HttpError(422, "picture deliveries with a studio key must deliver the squares as the file (v3)", "BadParcel");
+    }
     const checked = await checkParcel(parcel, ledgerOf(await this.onLedger(id, idx)));
     if (checked.problem !== null) throw new HttpError(422, checked.problem, "BadParcel");
     let compared: boolean | null = null;
-    if (checked.opened && slip.samples) {
+    if (slip.v === 3) {
+      compared = checked.opened ? true : null;
+    } else if (checked.opened && slip.samples) {
       const { file, samples } = checked.opened;
-      const problem = slip.samples.grid ? await squaresProblem(file, slip.samples.grid, samples) : null;
+      const problem = slip.samples.grid ? await squaresProblem(file!, slip.samples.grid, samples) : null;
       if (problem) throw new HttpError(422, problem, "BadParcel");
-      compared = slip.samples.grid ? true : sameSamples(file, slip.name, slip.samples.labels, samples);
+      compared = slip.samples.grid ? true : sameSamples(file!, slip.name, slip.samples.labels, samples);
       if (compared === false) throw new HttpError(422, "the samples were not made from the locked file", "BadParcel");
     }
     const key = at(id, idx);
@@ -282,29 +292,26 @@ export class ParcelDesk {
     const r = review ?? (await this.onLedger(id, idx));
     if (!r.key_hash || r.key_hash !== (await this.o.demo.keyHash(id, idx))) return null;
     // The ledger says which of its files the demo studio delivered. None fits when it had other ones at the time.
-    for (const kind of this.o.demo.kinds(idx)) {
-      const parcel = await this.o.demo.parcel(id, idx, kind);
-      if ((await parcelHash(parcel.slip)) !== r.file_hash) continue;
-      let picked = this.demoPicked.get(key);
-      if (!picked) {
-        this.demoPicked.set(key, (picked = []));
-        if (this.demoPicked.size > 2_000) this.demoPicked.delete(this.demoPicked.keys().next().value!);
-      }
-      return {
-        slip: parcel.slip,
-        at: new Date(Number(r.delivered_at) * 1000).toISOString(),
-        compared: parcel.slip.keyAt === "server" ? true : null,
-        gone: false,
-        picked,
-        given: {},
-        preview: async () => parcel.preview,
-        leaves: async () => parcel.leaves,
-        sealed: async () => parcel.sealed,
-        keyHex: () => parcel.keyHex,
-        save: async () => undefined,
-      };
+    const parcel = await this.o.demo.match(id, idx, r.file_hash ?? "");
+    if (!parcel) return null;
+    let picked = this.demoPicked.get(key);
+    if (!picked) {
+      this.demoPicked.set(key, (picked = []));
+      if (this.demoPicked.size > 2_000) this.demoPicked.delete(this.demoPicked.keys().next().value!);
     }
-    return null;
+    return {
+      slip: parcel.slip,
+      at: new Date(Number(r.delivered_at) * 1000).toISOString(),
+      compared: parcel.slip.keyAt === "server" ? true : null,
+      gone: false,
+      picked,
+      given: {},
+      preview: async () => parcel.preview,
+      leaves: async () => parcel.leaves,
+      sealed: async () => parcel.sealed,
+      keyHex: () => parcel.keyHex,
+      save: async () => undefined,
+    };
   }
 
   private async openSamples(d: Delivery): Promise<OpenSamples | null> {
@@ -428,7 +435,7 @@ export class ParcelDesk {
     const d = await this.find(id, idx, review);
     if (!d || d.gone) return null;
     const [leaves, sealed] = await Promise.all([d.leaves(), d.sealed()]);
-    return (await openParcel(d.slip, leaves, sealed, review.file_key)).bad;
+    return (await openPieces(d.slip, leaves, sealed, review.file_key)).bad;
   }
 
   /** Deletes sealed files of milestones that were settled two weeks ago, or never moved for months. */

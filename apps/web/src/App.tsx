@@ -171,7 +171,7 @@ function Page() {
 
         {/* The tab keeps its height while its code arrives, so the page does not jump. */}
         <div className="min-h-[60vh] pt-6">
-          <Suspense>
+          <Suspense fallback={<TabSkeleton />}>
           {tab === "passkey" && <PasskeyTab wallet={wallet} onWallet={setWallet} onDone={refresh} />}
           {tab === "invoice" && <InvoiceTab state={state} wallet={wallet} onCreated={(id) => {
                 if (id !== undefined) setSelectedInvoice(id);
@@ -187,6 +187,20 @@ function Page() {
 
       <Telemetry state={state} error={stateError} />
       <Footer />
+    </div>
+  );
+}
+
+function TabSkeleton() {
+  return (
+    <div className="min-h-[60vh] space-y-4 rounded-xl border border-line bg-white p-6" data-testid="tab-loading" role="status" aria-live="polite">
+      <div className="h-5 w-48 animate-pulse rounded bg-paper" />
+      <div className="h-4 w-80 max-w-full animate-pulse rounded bg-paper" />
+      <div className="grid gap-4 pt-2 lg:grid-cols-2">
+        <div className="h-40 animate-pulse rounded-lg border border-line bg-paper/70" />
+        <div className="h-40 animate-pulse rounded-lg border border-line bg-paper/70" />
+      </div>
+      <p className="text-[12px] text-ink-faint">Loading section...</p>
     </div>
   );
 }

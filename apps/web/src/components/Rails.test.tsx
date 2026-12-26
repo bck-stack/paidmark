@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { CCTP_STELLAR_TESTNET, contractToBytes32Hex } from "@paidmark/sdk/browser";
+import { CCTP_EVM_MESSAGE_TRANSMITTER, CCTP_STELLAR_TESTNET, encodeReceiveMessage, contractToBytes32Hex } from "@paidmark/sdk/browser";
 import { ModeProvider } from "../mode";
 import { mockFetch } from "../test/fetchMock";
 import { MY_PASSKEY, fakeSig, makeInvoice, makeState, makeWallet } from "../test/fixtures";
@@ -193,4 +193,87 @@ describe("SDF Test Anchor card", () => {
     expect(calls.find((c) => c.path === "/api/anchor/cashout/prepare")!.body).toEqual({ token: "x.e30.y", id: "7", account: MY_PASSKEY });
     expect(calls.find((c) => c.path === "/api/anchor/cashout/submit")!.body).toMatchObject({ requestId: "r1" });
   }, 10_000);
+
+  it("shows loading states while anchor and CCTP info are in flight and avoids refetching when prefetched", async () => {
+    let resolveAnchor!: (v: unknown) => void;
+    let resolveCctp!: (v: unknown) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = new URL(String(input), window.location.origin).pathname;
+        if (path === "/api/anchor/info") return new Promise((r) => (resolveAnchor = r));
+        if (path === "/api/cctp/config") return new Promise((r) => (resolveCctp = r));
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }),
+    );
+    wrap(
+      <>
+        <AnchorCard wallet={makeWallet()} pay={{ invoiceId: 1008, symbol: "USDC", dueStroops: "20000000", onPaid: () => {} }} />
+        <CctpPanel account={MY_PASSKEY} />
+      </>,
+    );
+    expect(screen.getByTestId("anchor-loading").textContent).toContain("Connecting");
+    expect(screen.getByTestId("cctp-loading").textContent).toContain("Checking");
+    resolveAnchor(new Response(JSON.stringify({ domain: "testanchor.stellar.org", toml: {}, sep24: { assetCode: "USDC", deposit: { enabled: true, min_amount: 1, max_amount: 10 }, withdraw: null }, sep24Error: null }), { status: 200 }));
+    resolveCctp(new Response(JSON.stringify({ domain: 27, tokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter, messageTransmitter: CCTP_STELLAR_TESTNET.messageTransmitter, cctpForwarder: CCTP_STELLAR_TESTNET.cctpForwarder, cctpForwarderBytes32: contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder), sourceDomains: [{ domain: 6, name: "Base Sepolia", fastFeeBps: 1 }], live: { localDomain: 27, messengerPaused: false, reachable: true, error: null }, note: "" }), { status: 200 }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("anchor-loading")).toBeNull();
+      expect(screen.queryByTestId("cctp-loading")).toBeNull();
+    });
+    vi.unstubAllGlobals();
+  });
+
+  it("sends USDC back to another chain: permission, burn, Circle's word, and the buyer's own wallet receives it", async () => {
+    const [allowTx, burnTx, evmTx] = ["ab", "ef", "cd"].map((x) => x.repeat(32)) as [string, string, string];
+    let asked = 0;
+    const calls = mockFetch({
+      "GET /api/cctp/config": () => ({
+        domain: 27,
+        tokenMessengerMinter: CCTP_STELLAR_TESTNET.tokenMessengerMinter,
+        messageTransmitter: CCTP_STELLAR_TESTNET.messageTransmitter,
+        cctpForwarder: CCTP_STELLAR_TESTNET.cctpForwarder,
+        cctpForwarderBytes32: contractToBytes32Hex(CCTP_STELLAR_TESTNET.cctpForwarder),
+        sourceDomains: [{ domain: 6, name: "Base Sepolia" }],
+        live: { localDomain: 27, messengerPaused: false, reachable: true, error: null },
+        note: "",
+      }),
+      "POST /api/cctp/return/prepare": () => ({ requestId: `ret-${++asked}`, challengeHex32: "33".repeat(32), step: asked === 1 ? "allow" : "send" }),
+      "POST /api/cctp/return/submit": () => ({ txHash: asked === 1 ? allowTx : burnTx, tx: {} }),
+      [`GET /api/cctp/attestation/27/${burnTx}`]: () => ({ messages: [{ status: "complete", message: "0x0102", attestation: "0x0304", readyToReceive: false }] }),
+    });
+    const sent: { to: string; data: string }[] = [];
+    vi.stubGlobal("ethereum", {
+      request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+        if (method === "eth_requestAccounts") return ["0x1111111111111111111111111111111111111111"];
+        if (method === "eth_sendTransaction") return sent.push(params![0] as (typeof sent)[0]), `0x${evmTx}`;
+        return method === "eth_getTransactionReceipt" ? { status: "0x1" } : null;
+      },
+    });
+    wrap(<CctpPanel account={MY_PASSKEY} wallet={makeWallet()} />);
+    const send = screen.getByTestId("cctp-return-send") as HTMLButtonElement;
+    const mine = screen.getByTestId("cctp-return-mine") as HTMLInputElement;
+    const address = (value: string) => fireEvent.change(screen.getByTestId("cctp-return-address"), { target: { value } });
+
+    address("0x0000000000000000000000000000000000000000");
+    expect(screen.getByTestId("cctp-return-address-error").textContent).toContain("not an address on Base Sepolia");
+    expect(mine.disabled).toBe(true);
+    address("0x1111111111111111111111111111111111111111");
+    fireEvent.change(screen.getByTestId("cctp-return-amount"), { target: { value: "2.5" } });
+    expect(send.disabled).toBe(true);
+    fireEvent.click(mine);
+    // Another chain needs the word for its own address again.
+    fireEvent.change(screen.getByTestId("cctp-return-domain"), { target: { value: "0" } });
+    expect(send.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("cctp-return-domain"), { target: { value: "6" } });
+    fireEvent.click(mine);
+    fireEvent.click(send);
+
+    fireEvent.click(await screen.findByTestId("cctp-return-receive"));
+    expect((await screen.findByTestId("cctp-return-done")).textContent).toContain("Base Sepolia");
+    const prepared = calls.filter((c) => c.path === "/api/cctp/return/prepare");
+    expect(prepared).toHaveLength(2);
+    expect(prepared[1]!.body).toEqual({ account: MY_PASSKEY, destinationDomain: 6, evmRecipient: "0x1111111111111111111111111111111111111111", amountStroops: "25000000" });
+    expect(sent).toEqual([{ from: "0x1111111111111111111111111111111111111111", to: CCTP_EVM_MESSAGE_TRANSMITTER, data: encodeReceiveMessage("0x0102", "0x0304") }]);
+    vi.unstubAllGlobals();
+  });
 });

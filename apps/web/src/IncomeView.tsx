@@ -44,6 +44,8 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
   const [purpose, setPurpose] = useState("");
   const [at, setAt] = useState(-1);
   const [part, setPart] = useState(0);
+  const [sinceStep, setSinceStep] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
   const [earners, setEarners] = useState<number | null>(null);
   const [step, setStep] = useState<string | null>(null);
   const [made, setMade] = useState<Made | null>(null);
@@ -104,21 +106,36 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
     }
   };
 
+  useEffect(() => {
+    if (sinceStep === null) {
+      setElapsed(0);
+      return;
+    }
+    setElapsed(0);
+    const t = setInterval(() => setElapsed(Math.max(0, Math.round((Date.now() - sinceStep) / 1000))), 250);
+    return () => clearInterval(t);
+  }, [sinceStep]);
+
   const make = async () => {
     if (!opening || min === null) return;
     setError(null);
     setMade(null);
     try {
-      setStep("Working on it");
+      setStep("Loading the prover");
       setAt(0);
+      setSinceStep(Date.now());
       await loadProver(setPart);
+      setStep("Making the proof in this browser");
       setAt(1);
+      setSinceStep(Date.now());
       const hash = await purposeHash(purpose);
       const key = own ? secret! : DEMO_INCOME_SECRET;
       const claim = { minUsdE7: min, since: BigInt(since), minPayers, purpose: hash };
       const inputs = incomeInputs(key, opening, claim);
       const proof = await proveIncome(inputs);
+      setStep("Checking the proof on Stellar");
       setAt(2);
+      setSinceStep(Date.now());
       const root = String(opening.root);
       const nullifier = String(incomeNullifier(key, claim));
       const s = await api.incomeProve({ minUsdE7: String(min), since, minPayers, purposeHex: bytesToHex(hash), nullifier, root, proof });
@@ -130,6 +147,7 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
     } finally {
       setStep(null);
       setAt(-1);
+      setSinceStep(null);
     }
   };
 
@@ -220,9 +238,10 @@ export function IncomeView({ wallet }: { wallet: WalletRecord | null }) {
                 {at >= 0 && (
                   <ol className="space-y-1.5 text-[13px]" aria-live="polite" data-testid="income-steps">
                     {STEPS.map((s, i) => (
-                      <li key={s} className={i < at ? "text-forest" : i === at ? "font-semibold" : "text-ink-faint"}>
+                      <li key={s} className={i < at ? "text-forest" : i === at ? "font-semibold" : "text-ink-faint"} aria-current={i === at ? "step" : undefined}>
                         {i < at ? "✓" : `${i + 1}.`} {s}
                         {i === 0 && at === 0 && part > 0 ? `, ${Math.floor(part * 100)}%` : ""}
+                        {i === at && i > 0 && elapsed > 0 ? `, ${elapsed} s` : ""}
                       </li>
                     ))}
                   </ol>

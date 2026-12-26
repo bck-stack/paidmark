@@ -30,6 +30,8 @@ const ORDER: Step[] = ["connect", "approve", "burn", "attest", "mint", "done"];
 const POLL_MS = 3_000;
 const RECEIPT_TIMEOUT_MS = 180_000;
 const ATTEST_TIMEOUT_MS = 30 * 60_000;
+/** Where the last payment came from, so the way back is filled in already. */
+export const sourceKey = (account: string) => `paidmark.cctp.source.${account}`;
 const pendingKey = (account: string) => `paidmark.cctp.${account}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -42,14 +44,14 @@ export function readPendingBurn(account: string): PendingBurn | null {
   }
 }
 
-function walletError(e: unknown): string {
+export function walletError(e: unknown): string {
   const code = (e as { code?: number } | null)?.code;
   if (code === 4001) return "You declined the request in your wallet. Nothing was sent.";
   const message = (e as { message?: string } | null)?.message;
   return message ? message.slice(0, 240) : String(e).slice(0, 240);
 }
 
-async function useChain(eth: Eip1193, chain: CctpSourceChain): Promise<void> {
+export async function useChain(eth: Eip1193, chain: CctpSourceChain): Promise<void> {
   const chainId = `0x${chain.chainId.toString(16)}`;
   try {
     await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId }] });
@@ -70,7 +72,7 @@ async function useChain(eth: Eip1193, chain: CctpSourceChain): Promise<void> {
   }
 }
 
-async function receipt(eth: Eip1193, hash: string): Promise<void> {
+export async function evmReceipt(eth: Eip1193, hash: string): Promise<void> {
   const until = Date.now() + RECEIPT_TIMEOUT_MS;
   while (Date.now() < until) {
     const r = (await eth.request({ method: "eth_getTransactionReceipt", params: [hash] })) as { status?: string } | null;
@@ -185,14 +187,19 @@ export function CrossChainPay({
       const allowance = uint(await call(`0xdd62ed3e${arg(from)}${arg(CCTP_EVM_TOKEN_MESSENGER)}`));
       if (allowance < plan.amount6) {
         setStep("approve");
-        await receipt(eth, await send(chain.usdc, encodeUsdcApprove(plan.amount6)));
+        await evmReceipt(eth, await send(chain.usdc, encodeUsdcApprove(plan.amount6)));
       }
       setStep("burn");
       const hash = await send(CCTP_EVM_TOKEN_MESSENGER, encodeBurnToStellar({ ...plan, usdc: chain.usdc, forwardRecipient: account }));
       const b = { domain: chain.domain, hash, startedAt: Date.now() };
       localStorage.setItem(pendingKey(account), JSON.stringify(b));
+      try {
+        localStorage.setItem(sourceKey(account), JSON.stringify({ domain: chain.domain, address: from }));
+      } catch {
+        // Only a convenience for the way back.
+      }
       setBurn(b);
-      await receipt(eth, hash);
+      await evmReceipt(eth, hash);
       await deliver(b);
     });
 

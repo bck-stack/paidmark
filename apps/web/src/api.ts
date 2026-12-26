@@ -791,6 +791,10 @@ export const api = {
   cctpAttestation: (domain: number, txHash: string) => call<CctpAttestation>("GET", `/api/cctp/attestation/${domain}/${encodeURIComponent(txHash)}`),
   cctpReceive: (message: string, attestation: string) =>
     call<{ forwardRecipient: string; amountStroops: string; txHash: string; tx: TxInfo }>("POST", "/api/cctp/receive", { message, attestation }),
+  cctpReturnPrepare: (body: { account: string; destinationDomain: number; evmRecipient: string; amountStroops: string }) =>
+    call<{ requestId: string; challengeHex32: string; step: "allow" | "send" }>("POST", "/api/cctp/return/prepare", body),
+  cctpReturnSubmit: (body: { requestId: string } & WebAuthnSigDataJson) =>
+    call<{ txHash: string; tx: TxInfo }>("POST", "/api/cctp/return/submit", body),
   webhookEvents: () => call<WebhookEventsInfo>("GET", "/api/webhooks/events"),
   webhookTest: () => call<{ event: WebhookEvent; header: string; keyFingerprint: string }>("POST", "/api/webhooks/test", {}),
   webhookVerify: (payloadJson: string, signatureHeader: string) =>

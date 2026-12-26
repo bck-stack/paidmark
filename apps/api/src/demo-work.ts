@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PARCEL_PIECE_BYTES, hexToBytes, makeParcel, sha256HexOf, type CutSamples, type Parcel, type PictureGrid } from "@paidmark/sdk";
+import { PARCEL_PIECE_BYTES, cutPng, hexToBytes, makeParcel, parcelHash, sha256HexOf, type CutSamples, type Parcel, type PictureGrid } from "@paidmark/sdk";
 import { REPO_ROOT } from "./env.js";
 
 /**
@@ -26,10 +26,10 @@ export const SPOILED_REFERENCE = "Brand sheet from a dishonest studio";
 /** A piece in the middle of the picture itself. */
 const SPOILED_AT = 0.7;
 
-type Work = { file: Uint8Array; preview: Uint8Array; samples: CutSamples };
+type Work = { file: Uint8Array; preview: Uint8Array; samples: CutSamples; legacySamples: CutSamples };
+const WORK_CACHE = new Map<number, Promise<Work>>();
 
 export class DemoWork {
-  private readonly art = new Map<number, Promise<Work>>();
   private readonly parcels = new Map<string, Promise<Parcel>>();
 
   constructor(
@@ -46,15 +46,23 @@ export class DemoWork {
   }
 
   private work(n: 0 | 1): Promise<Work> {
-    let w = this.art.get(n);
+    let w = WORK_CACHE.get(n);
     if (!w) {
       w = (async () => {
         const [file, text] = await Promise.all([readFile(join(DIR, `work-${n}.png`)), readFile(join(DIR, `work-${n}.json`), "utf8")]);
         const { squares, preview, type, ...grid } = JSON.parse(text) as PictureGrid & { type: string; preview: string; squares: string[] };
         const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
-        return { file: new Uint8Array(file), preview: bytes(preview), samples: { grid, type, labels: squares.map(() => ""), parts: squares.map(bytes) } };
+        const png = new Uint8Array(file);
+        const samples = cutPng(png);
+        if (!samples) throw new Error(`demo work-${n}.png could not be cut into PNG squares`);
+        return {
+          file: png,
+          preview: bytes(preview),
+          samples,
+          legacySamples: { grid, type, labels: squares.map(() => ""), parts: squares.map(bytes) },
+        };
       })();
-      this.art.set(n, w);
+      WORK_CACHE.set(n, w);
     }
     return w;
   }
@@ -64,12 +72,19 @@ export class DemoWork {
     return idx === 0 ? ["first", "final", "spoiled"] : ["final"];
   }
 
-  parcel(id: number, idx: number, kind: DemoKind): Promise<Parcel> {
-    const at = `${id}/${idx}/${kind}`;
+  parcel(id: number, idx: number, kind: DemoKind, version: 2 | 3 = 3): Promise<Parcel> {
+    const at = `${id}/${idx}/${kind}/v${version}`;
     let p = this.parcels.get(at);
     if (!p) {
-      p = this.work(kind === "first" ? 0 : 1).then(({ file, preview, samples }) => {
-        const pieces = samples.parts.reduce((n, s) => n + Math.ceil(s.length / PARCEL_PIECE_BYTES), 0);
+      p = this.work(kind === "first" ? 0 : 1).then(({ file, preview, samples, legacySamples }) => {
+        const chosen = version === 3 ? samples : legacySamples;
+        const pieces = chosen.parts.reduce((n, s) => n + Math.ceil(s.length / PARCEL_PIECE_BYTES), 0);
+        const spoil =
+          kind !== "spoiled"
+            ? undefined
+            : version === 3
+              ? Math.floor(pieces * SPOILED_AT)
+              : pieces + Math.floor((file.length / PARCEL_PIECE_BYTES) * SPOILED_AT);
         return makeParcel({
           escrow: this.escrow,
           invoice: id,
@@ -78,15 +93,28 @@ export class DemoWork {
           type: "image/png",
           file,
           preview: { bytes: preview, type: "image/webp" },
-          samples,
+          samples: chosen,
+          v: version,
           linkSecret: DEMO_LINK_SECRET,
           keyHex: this.keyHex(id, idx),
-          ...(kind === "spoiled" ? { keyAt: "studio" as const, spoil: pieces + Math.floor((file.length / PARCEL_PIECE_BYTES) * SPOILED_AT) } : {}),
+          ...(kind === "spoiled" ? { keyAt: "studio" as const, spoil } : {}),
         });
       });
       this.parcels.set(at, p);
       if (this.parcels.size > KEEP) this.parcels.delete(this.parcels.keys().next().value!);
     }
     return p;
+  }
+
+  /** Finds the demo delivery matching a ledger file hash, checking v3 first and legacy v2 for older Testnet invoices. */
+  async match(id: number, idx: number, fileHash: string): Promise<Parcel | null> {
+    if (!fileHash) return null;
+    for (const version of [3, 2] as const) {
+      for (const kind of this.kinds(idx)) {
+        const parcel = await this.parcel(id, idx, kind, version);
+        if ((await parcelHash(parcel.slip)) === fileHash) return parcel;
+      }
+    }
+    return null;
   }
 }

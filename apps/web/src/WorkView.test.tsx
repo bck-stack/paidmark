@@ -54,7 +54,7 @@ it("a broken file: the money is called back only when the ledger has returned it
     </ModeProvider>
   );
   const title = () => screen.getByRole("heading", { level: 1 }).textContent;
-  found.now = { step: "broken", done: 82, of: 82, file: null, badPiece: 81, money: "sending", txHash: null, returnedStroops: null, error: null };
+  found.now = { step: "broken", done: 82, of: 82, file: null, loose: false, badPiece: 81, money: "sending", txHash: null, returnedStroops: null, error: null };
   const { rerender } = render(page());
   await screen.findByText("Invoice #1008");
   expect(title()).toBe("The file is broken. The proof is on its way.");
@@ -88,4 +88,25 @@ it("the locked picture stays in its place until the delivery has been read, also
   await screen.findByTestId("parcel-none-0");
   expect(reads).toBeGreaterThan(1);
   expect(screen.queryByTestId("work-waiting")).toBeNull();
+});
+
+it("does not say the file is open until the device has opened it", async () => {
+  const detail = makeDetail(makeInvoice({ status: "Completed", released: [true] }));
+  mockFetch({
+    "POST /api/ready": () => ({ ready: { invoiceId: 1008, account: "C", ticket: "t" } }),
+    "GET /api/invoices/1008": () => ({ ...detail, milestoneReview: detail.milestoneReview?.map((r) => ({ ...r, released: true, file_hash: "ab".repeat(32) })) }),
+    "GET /api/invoices/1008/parcels": () => ({ parcels: [] }),
+  });
+  found.now = { step: "checking", done: 10, of: 40, file: null, loose: false, badPiece: null, money: "nothing", txHash: null, returnedStroops: null, error: null };
+  const page = () => (
+    <ModeProvider>
+      <WorkView onWallet={() => undefined} />
+    </ModeProvider>
+  );
+  const { rerender } = render(page());
+  await screen.findByText("Invoice #1008");
+  expect(screen.getByRole("heading", { level: 1 }).textContent).not.toBe("The file is open.");
+  found.now = { ...found.now, step: "open", done: 40, file: Uint8Array.of(1, 2, 3) };
+  rerender(page());
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("The file is open.");
 });

@@ -32,6 +32,8 @@ export interface SettlementDeps {
   /** Simulates one of the escrow's calls and then sends it; a refusal is an `HttpError` with the contract's error name as its code. */
   call(method: string, args: xdr.ScVal[]): Promise<InvokeResult>;
   reviewOf(id: number): Promise<MilestoneReviewJson[] | null>;
+  /** Existing payout receipt for a milestone already released on the ledger (used to make repeated `settle` calls idempotent across restarts). */
+  receiptOf?(id: number, idx: number): Promise<{ txHash: string | null; receipt: MilestoneReceiptJson } | null>;
   /** Told about every payout. */
   note(id: number, idx: number, result: InvokeResult): void;
   /** Told about what the sweep did, since no request waits for it. */
@@ -50,6 +52,7 @@ export class Settlement {
   private store: DeliveryStore | null = null;
   private readonly watched = new Map<string, { id: number; idx: number; sound: boolean }>();
   private readonly running = new Map<string, Promise<unknown>>();
+  private readonly settled = new Map<string, { result: InvokeResult; receipt: MilestoneReceiptJson }>();
 
   constructor(private readonly d: SettlementDeps) {}
 
@@ -121,17 +124,38 @@ export class Settlement {
   }
 
   /** Pays for an opened file: with the secret of the client's device at once, without it after the check time. */
-  settle(id: number, idx: number, secretHex: string | null): Promise<{ result: InvokeResult; receipt: MilestoneReceiptJson }> {
+  settle(id: number, idx: number, secretHex: string | null): Promise<{ result: InvokeResult; receipt: MilestoneReceiptJson; alreadySettled?: boolean }> {
     return this.inTurn(id, idx, async () => {
+      const key = `${id}/${idx}`;
       const r = await this.review(id, idx);
-      if (r.released) throw new HttpError(409, "this milestone is paid already", "MilestoneAlreadyReleased");
+      if (r.released) {
+        const cached = this.settled.get(key);
+        if (cached) return { ...cached, alreadySettled: true };
+        if (r.file_key && this.d.receiptOf) {
+          const existing = await this.d.receiptOf(id, idx);
+          if (existing) {
+            const result = {
+              hash: existing.txHash ?? "",
+              ledger: Number(existing.receipt.released_ledger),
+              cpuInstructions: 0,
+              feeStroops: "0",
+              returnValue: existing.receipt,
+            } as unknown as InvokeResult;
+            return { result, receipt: existing.receipt, alreadySettled: true };
+          }
+        }
+        throw new HttpError(409, "this milestone is paid already", "MilestoneAlreadyReleased");
+      }
       if (isAwarded(r) && r.opened_at === "0" && !(await this.openIfHere(id, idx, r))) throw new HttpError(409, "the key of this file is not on the ledger yet", "FileKeyNeeded");
       const result = await this.d.call("settle_delivery", [...pair(id, idx), scv.option(secretHex ? scv.bytes(hexToBytes(secretHex)) : null)]);
+      const receipt = result.returnValue as MilestoneReceiptJson;
+      this.settled.set(key, { result, receipt });
+      if (this.settled.size > 500) this.settled.delete(this.settled.keys().next().value!);
       this.d.log(`invoice #${id}: milestone ${idx + 1} is checked and paid (${result.hash})`);
       this.d.note(id, idx, result);
       this.d.onChange();
-      await this.unwatch(`${id}/${idx}`);
-      return { result, receipt: result.returnValue as MilestoneReceiptJson };
+      await this.unwatch(key);
+      return { result, receipt };
     });
   }
 

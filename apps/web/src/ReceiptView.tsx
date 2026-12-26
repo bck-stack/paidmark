@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { fromE7 } from "@paidmark/sdk/browser";
+import { fromE7, type InvoiceReceipt } from "@paidmark/sdk/browser";
 import { api, explorerContract, type AppState, type ReceiptInfo } from "./api";
 import { accountNames } from "./accounts";
 import { PageShell } from "./components/Header";
+import { PrintableReceipt } from "./components/PrintableReceipt";
 import { AddressLink, Badge, Button, CopyButton, ErrorNote, KV, TxLink } from "./components/ui";
 import { currencyLabel, fundingLabel, pct, usd } from "./format";
 import { useAmount, useMode } from "./mode";
 import { verifyReceiptIntegrity, type ReceiptVerdict } from "./receiptVerify";
-import { STATUS_LABEL, download, receiptLink } from "./receipts";
+import { STATUS_LABEL, bookkeepingCsvFor, download, receiptLink } from "./receipts";
 
 type Verdict = ReceiptVerdict;
 
@@ -22,6 +23,7 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
   const [info, setInfo] = useState<ReceiptInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [csvBusy, setCsvBusy] = useState(false);
   const [verdict, setVerdict] = useState<Verdict | null>(null);
 
   const load = useCallback(async () => {
@@ -53,6 +55,19 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
     }
   };
 
+  const downloadCsv = async () => {
+    if (!info) return;
+    setCsvBusy(true);
+    try {
+      const detail = await api.invoice(invoiceId);
+      download(`paidmark-invoice-${info.receipt.invoiceId}-bookkeeping.csv`, "text/csv", bookkeepingCsvFor([detail]));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCsvBusy(false);
+    }
+  };
+
   if (!info) {
     return (
       <PageShell>
@@ -66,9 +81,42 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
   const r = info.receipt;
   const currency = currencyLabel(r.invoiceCurrency);
   const names = accountNames(state);
+  const printable: InvoiceReceipt = {
+    invoiceId: r.invoiceId,
+    reference: r.reference,
+    escrowContractId: r.escrowContractId,
+    muxedAddress: r.muxedAddress,
+    network: "Stellar Testnet (Protocol 30)",
+    invoiceCurrency: r.invoiceCurrency,
+    invoiceAmountE7: r.invoiceAmountE7,
+    paySymbol: r.paySymbol,
+    fundedAmount: r.fundedStroops,
+    lockedFxRateE7: r.lockedFxRateE7,
+    lockedPayUsdE7: r.lockedPayUsdE7,
+    fundedLedger: r.fundedLedger,
+    status: r.status,
+    fundingTxHash: info.txs.funding ?? undefined,
+    milestones: r.milestones.flatMap((m) =>
+      m.receipt
+        ? [
+            {
+              milestoneIndex: m.index,
+              label: m.label,
+              payoutAmount: m.receipt.payoutStroops,
+              payoutUsdE7: m.receipt.payoutUsdE7,
+              releasedAt: Number(m.receipt.releasedAt),
+              releasedLedger: m.receipt.releasedLedger,
+              txHash: info.txs.releases[String(m.index)],
+              payouts: m.receipt.payouts,
+            },
+          ]
+        : [],
+    ),
+  };
 
   return (
     <PageShell>
+      <PrintableReceipt receipt={printable} names={names} />
       <article className="overflow-hidden rounded-xl border border-line bg-white shadow-sm" data-testid="receipt-view">
         <div className="border-b border-line px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -103,6 +151,12 @@ export function ReceiptView({ invoiceId, state }: { invoiceId: number; state: Ap
               Verify SHA-256 in Browser
             </Button>
             <CopyButton text={receiptLink(r.invoiceId)} label="Copy Receipt Link" testId="copy-receipt-link" />
+            <Button variant="secondary" onClick={() => window.print()} testId="print-receipt-button">
+              Print Receipt
+            </Button>
+            <Button variant="secondary" onClick={() => void downloadCsv()} busy={csvBusy} testId="download-receipt-csv">
+              Download Bookkeeping CSV
+            </Button>
             <Button variant="secondary" onClick={() => download(`paidmark-receipt-${r.invoiceId}.json`, "application/json", info.canonicalJson)}>
               Download Canonical JSON
             </Button>

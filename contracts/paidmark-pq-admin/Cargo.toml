@@ -1,0 +1,20 @@
+[package]
+name = "paidmark-pq-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+paidmark-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+paidmark-escrow = { path = "../paidmark-escrow" }
+paidmark-fx-guard = { path = "../paidmark-fx-guard" }
+paidmark-deposit-box = { path = "../paidmark-deposit-box" }
+ml-dsa = { workspace = true }

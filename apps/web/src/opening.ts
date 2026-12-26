@@ -79,6 +79,8 @@ export interface Opening {
   done: number;
   of: number;
   file: Uint8Array | null;
+  /** The parts did not fit together, so `file` is a ZIP with all of them. */
+  loose: boolean;
   /** Number of the piece that is not as promised. */
   badPiece: number | null;
   /** What this device has sent about the money. */
@@ -88,7 +90,7 @@ export interface Opening {
   error: string | null;
 }
 
-const START: Opening = { step: "key", done: 0, of: 0, file: null, badPiece: null, money: "nothing", txHash: null, returnedStroops: null, error: null };
+const START: Opening = { step: "key", done: 0, of: 0, file: null, loose: false, badPiece: null, money: "nothing", txHash: null, returnedStroops: null, error: null };
 const openings = new Map<string, Opening>();
 const listeners = new Set<() => void>();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -137,8 +139,9 @@ async function run(key: string, job: OpenJob): Promise<void> {
     if (!before?.file) {
       const keyHex = await theKey(key, job);
       set(key, { step: "checking" });
-      const { file, bad } = await openFile(id, slip, keyHex, (done, of) => set(key, { done, of }));
-      if (bad) {
+      const opened = await openFile(id, slip, keyHex, (done, of) => set(key, { done, of }));
+      if (opened.bad) {
+        const { bad } = opened;
         set(key, { step: "broken", badPiece: bad.piece, money: job.undecided ? "sending" : "nothing" });
         if (!job.undecided) return;
         const r = await api.badPiece(id, idx, { piece: bad.piece, sealed: base64Encode(bad.sealed), plainHash: bytesToHex(bad.plainHash), path: bad.path.map(bytesToHex) });
@@ -146,7 +149,7 @@ async function run(key: string, job: OpenJob): Promise<void> {
         keepSecret(key, null);
         return;
       }
-      set(key, { step: "open", file });
+      set(key, { step: "open", file: opened.file, loose: opened.loose });
     }
     const secret = job.undecided ? await secretFor(id, idx, job.confirm) : null;
     if (!secret) return;

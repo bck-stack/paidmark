@@ -322,7 +322,7 @@ describe("what the client sees", () => {
     show();
     await screen.findByTestId("sample-0-1");
     expect(text("samples-left-0")).toContain("Open any 2 parts");
-    expect(text("parcel-uncompared-0")).toContain("could not compare them");
+    expect(text("parcel-uncompared-0")).toContain("cannot compare them");
     expect(text("parcel-blind-0")).toContain("nobody has opened this file before you");
     fireEvent.click(screen.getByTestId("sample-0-1"));
     expect((await screen.findByTestId("samples-waiting-0")).textContent).toContain("as soon as it is online");
@@ -376,5 +376,15 @@ describe("what the client sees", () => {
     parcels.mockResolvedValue({ parcels: [{ milestone: 0, locked: true }] });
     show();
     expect((await screen.findByTestId("parcel-locked-0")).textContent).toContain("Open the link that the studio sent");
+  });
+
+  it("does not show a blurred preview after the sealed copy was deleted", async () => {
+    await make({ name: "logo.png", type: "image/png" });
+    answer(view({ gone: true }));
+    show({ released: true, file_key: parcel.keyHex } as Partial<MilestoneReview>);
+    await screen.findByTestId("parcel-gone-0");
+    expect(screen.queryByTestId("parcel-preview-box-0")).toBeNull();
+    const card = screen.getByTestId("parcel-view-0");
+    expect(card.innerHTML).not.toContain("background-image");
   });
 });

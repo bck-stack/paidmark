@@ -64,6 +64,9 @@ export async function squaresProblem(file: Uint8Array, grid: PictureGrid, square
   }
   for (let n = 0; n < squares.length; n++) {
     const { x, y, w, h } = squareBox(grid, n);
+    // This check reads the first picture of an animation, a browser shows all of them.
+    const raw = Buffer.from(squares[n]!);
+    if (raw.includes("acTL") || raw.includes("ANMF")) return `square ${n + 1} is an animation`;
     const part = await pixels(sharp(squares[n]!, { limitInputPixels: MAX_PIXELS })).catch(() => null);
     if (!part) return `square ${n + 1} is not a picture`;
     if (part.info.width !== w || part.info.height !== h) return `square ${n + 1} has another size than its place in the picture`;

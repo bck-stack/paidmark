@@ -348,7 +348,7 @@ export function PasskeyTab({
         <summary className="cursor-pointer rounded-xl border border-line bg-white px-5 py-4 text-[15px] font-semibold">Add or cash out money: from a bank, or from another chain</summary>
         <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <AnchorCard wallet={wallet} />
-          <CctpPanel account={wallet?.meta.accountAddress ?? null} />
+          <CctpPanel account={wallet?.meta.accountAddress ?? null} wallet={wallet} />
         </div>
       </details>
     </div>

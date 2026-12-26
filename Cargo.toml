@@ -8,6 +8,9 @@ members = [
     "contracts/paidmark-deposit-box",
     "contracts/paidmark-escrow",
     "contracts/paidmark-income",
+    "contracts/paidmark-batch",
+    "contracts/paidmark-pq-admin",
+    "contracts/paidmark-kani-proofs",
 ]
 
 [workspace.package]
@@ -22,6 +25,7 @@ paidmark-types = { path = "contracts/paidmark-types" }
 p256 = { version = "0.13", features = ["ecdsa"] }
 sha2 = "0.10"
 soroban-poseidon = "30.0.0"
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
 
 [profile.release]
 opt-level = "z"

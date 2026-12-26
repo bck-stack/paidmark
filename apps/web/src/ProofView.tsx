@@ -12,16 +12,23 @@ export function ProofView({ id }: { id: number | null }) {
   const [statement, setStatement] = useState<IncomeStatement | null>(null);
   const [made, setMade] = useState<"for-this" | "for-other" | "not-said" | null>(null);
   const [error, setError] = useState<string | null>(id === null ? "This link is not complete. Ask for a new one." : null);
-  const purpose = purposeOf(window.location.hash);
+  const [hash, setHash] = useState(() => window.location.hash);
+  const purpose = purposeOf(hash);
+
+  useEffect(() => {
+    const sync = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
 
   useEffect(() => {
     document.title = "Income proof | Paidmark";
     if (id === null) return;
     let live = true;
     void Promise.all([api.incomeStatement(id), purpose ? sha256HexOf(new TextEncoder().encode(purpose.trim())) : null]).then(
-      ([s, hash]) => {
+      ([s, digest]) => {
         if (!live) return;
-        setMade(hash === null ? "not-said" : hash === s.purposeHex ? "for-this" : "for-other");
+        setMade(digest === null ? "not-said" : digest === s.purposeHex ? "for-this" : "for-other");
         setStatement(s);
       },
       (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),

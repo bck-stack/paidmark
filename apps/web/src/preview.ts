@@ -1,5 +1,5 @@
 /** Small marked previews of a finished file, made on this device. */
-import { PARCEL_MAX_PREVIEW_BYTES, PARCEL_MAX_SAMPLES_BYTES, cutFile, squareBox, type CutSamples, type PictureGrid } from "@paidmark/sdk/browser";
+import { PARCEL_MAX_PREVIEW_BYTES, PARCEL_MAX_SAMPLES_BYTES, cutFile, cutPng, squareBox, type CutSamples, type PictureGrid } from "@paidmark/sdk/browser";
 
 const MAX_SIDE = 900;
 const TEXT_LINES = 24;
@@ -126,15 +126,21 @@ export async function cutCanvas(whole: HTMLCanvasElement, cols: number, rows: nu
 
 /**
  * A picture for the client to try before paying: one blurred view of the
- * whole, and squares of the real thing in its own pixels. A very large picture
- * is made smaller, just enough for its squares to fit. Null for a file that is
- * no such picture.
+ * whole, and squares of the real thing. A PNG of which nothing gets lost is
+ * delivered in these squares. Every other picture (a photo, a colour profile,
+ * a print size) is delivered as it is, with squares in its own pixels beside
+ * it, made smaller just enough to fit. Null for a file that is no such picture.
  */
 async function cutPicture(file: File): Promise<Work | null> {
   if (!CUT_TYPES.has(file.type)) return null;
   const img = await decoded(file).catch(() => null);
   if (!img?.naturalWidth) return null;
-  let scale = Math.min(1, MAX_SQUARE_SIDE / Math.max(img.naturalWidth, img.naturalHeight), Math.sqrt(MAX_PIXELS / (img.naturalWidth * img.naturalHeight)));
+  const pixels = img.naturalWidth * img.naturalHeight;
+  if (file.type === "image/png" && pixels <= MAX_PIXELS) {
+    const cut = cutPng(new Uint8Array(await file.arrayBuffer()), SQUARES);
+    if (cut) return { preview: await blurred(drawn(img, img.naturalWidth, img.naturalHeight)), samples: cut };
+  }
+  let scale = Math.min(1, MAX_SQUARE_SIDE / Math.max(img.naturalWidth, img.naturalHeight), Math.sqrt(MAX_PIXELS / pixels));
   for (let tries = 6; tries > 0; tries--, scale *= 0.75) {
     const whole = drawn(img, img.naturalWidth * scale, img.naturalHeight * scale);
     const { width, height } = whole;
@@ -161,10 +167,11 @@ export interface Work {
 export async function prepareWork(file: File): Promise<Work> {
   const picture = await cutPicture(file);
   if (picture) return picture;
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const samples = cutFile(raw, file.name);
+  if (samples) return { preview: null, samples };
   const cutMedia = await import("./mediaSamples").then((m) => m.cutMedia(file)).catch(() => null);
   if (cutMedia) return cutMedia;
-  const samples = cutFile(new Uint8Array(await file.arrayBuffer()), file.name);
-  if (samples) return { preview: null, samples };
   return { preview: await autoPreview(file), samples: null };
 }
 

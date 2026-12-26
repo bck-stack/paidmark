@@ -28,6 +28,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createContext, runInContext } from "node:vm";
+import { checkMobileViewports } from "./viewport-check.mjs";
 import {
   BOOKKEEPING_COLUMNS,
   DEMO_INCOME_SECRET,
@@ -568,5 +569,26 @@ describe("verified receipts, live stats and heartbeat", () => {
       const said = await res.json();
       assert.deepEqual([res.status, said.accepted], [200, false], JSON.stringify(said));
     }
+  });
+
+  it("every view fits within 360, 390 and 768 px viewports without horizontal overflow", { timeout: 120_000 }, async () => {
+    const routes = [
+      "/",
+      "/?tab=passkey",
+      "/?tab=invoice",
+      "/?tab=escrow",
+      "/?tab=escrow&mode=technical",
+      "/?tab=proofs",
+      "/?view=work",
+      "/?view=stats",
+      "/?view=check",
+      "/?view=recover",
+      "/?view=income",
+      "/?view=proof&id=1",
+      `/?receipt=${COMPLETED_INVOICE}`,
+      `/?invoice=${OPEN_INVOICE}`,
+    ];
+    const out = await checkMobileViewports(base, routes, [360, 390, 768]);
+    assert.equal(out.checked, routes.length * 3);
   });
 });

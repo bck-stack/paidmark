@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, TESTNET_SECOND_RPC_URL, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, priceTagHash, priceTagProblem, sellerToml, tagLinkSecret, type LockedSale, type SellerCheck } from "@paidmark/sdk";
+import { EMBED_LOCKED_PATH, EMBED_SCRIPT_PATH, FIELD, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, PARCEL_PIECE_BYTES, PAY_SYMBOLS, STELLAR_TESTNET, StrKey, TESTNET_SECOND_RPC_URL, PaidmarkContractError, TESTNET, errorMessage, hexToBytes, normalizeDomain, recoveryCspFromHtml, paidmarkButtonScript, priceTagHash, priceTagProblem, sellerToml, tagLinkSecret, type LockedSale, type SellerCheck } from "@paidmark/sdk";
 import { z } from "zod";
 import type { Autopay } from "./autopay.js";
 import type { SellerDomains } from "./seller.js";
@@ -170,7 +170,7 @@ export const schemas = {
   payWith: z.object({ pay: z.enum(PAY_SYMBOLS).optional() }),
   linkSecret: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/).optional(),
   sample: z.object({ sample: z.number().int().min(0).max(PARCEL_MAX_SAMPLES - 1) }),
-  sampleKeys: z.object({ sample: z.number().int().min(0).max(PARCEL_MAX_SAMPLES - 1), keys: z.array(hex(32)).min(1).max(PARCEL_MAX_SAMPLES_BYTES / PARCEL_PIECE_BYTES) }),
+  sampleKeys: z.object({ sample: z.number().int().min(0).max(PARCEL_MAX_SAMPLES - 1), keys: z.array(hex(32)).min(1).max(PARCEL_MAX_FILE_BYTES / PARCEL_PIECE_BYTES) }),
   fileKey: z.object({ keyHex: hex(32) }),
   settle: z.object({ secret: hex(32).optional() }),
   badPiece: z.object({
@@ -255,6 +255,13 @@ export const schemas = {
   cctpReceive: z.object({
     message: z.string().regex(/^(0x)?[0-9a-fA-F]+$/).min(300).max(8192),
     attestation: z.string().regex(/^(0x)?[0-9a-fA-F]+$/).min(130).max(8192),
+  }),
+  cctpReturnPrepare: z.object({
+    account: z.string().refine((s) => StrKey.isValidContract(s), "must be a C... passkey account"),
+    destinationDomain: z.number().int().min(0).max(100),
+    evmRecipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte 0x... EVM address"),
+    amountStroops: z.string().regex(/^[1-9]\d{0,17}$/, "must be positive stroops"),
+    maxFeeStroops: z.string().regex(/^\d{1,18}$/).optional(),
   }),
 };
 
@@ -951,7 +958,7 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
       const { secret } = schemas.settle.parse(req.body ?? {});
       return mutate(
         () => service.settleDelivery(id, idx, secret ?? null),
-        (r) => afterRelease(id, idx, r.txHash),
+        (r) => (!r.alreadySettled && r.txHash ? afterRelease(id, idx, r.txHash) : undefined),
       );
     }),
   );
@@ -1224,6 +1231,19 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     wrap(async (req) => {
       const input = schemas.cctpReceive.parse(req.body ?? {});
       return mutate(() => service.cctpReceive(input));
+    }),
+  );
+  app.post(
+    "/api/cctp/return/prepare",
+    writes,
+    wrap(async (req) => service.cctpReturnPrepare(schemas.cctpReturnPrepare.parse(req.body ?? {}))),
+  );
+  app.post(
+    "/api/cctp/return/submit",
+    writes,
+    wrap(async (req) => {
+      const b = schemas.submit.parse(req.body);
+      return mutate(() => service.cctpReturnSubmit(b.requestId, b));
     }),
   );
 

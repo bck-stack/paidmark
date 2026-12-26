@@ -330,7 +330,22 @@ describe("telegram commands", () => {
     expect(r).toContain("EUR $1.0702, XLM $0.1113");
     expect(r).toContain("Invoice value: $26.75");
     expect(r).toContain("Paidmark adds nothing to the rate, and the network fee is paid for you.");
-    expect(r).toMatch(/Price from Reflector, \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC, ledger 6385203/);
+    expect(r).toMatch(/Prices from Reflector, checked against Chainlink and RedStone, \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC, ledger 6385203/);
+  });
+
+  it("/quote names the exact oracle sources used by paidmark-fx-guard for each pair", async () => {
+    const eurXlm = await reply("/quote 25 EUR XLM");
+    expect(eurXlm).toContain("Reflector");
+    expect(eurXlm).toContain("Chainlink");
+    expect(eurXlm).toContain("RedStone");
+    const eurEurc = await reply("/quote 25 EUR EURC");
+    expect(eurEurc).toContain("Reflector");
+    expect(eurEurc).toContain("Chainlink");
+    expect(eurEurc).not.toContain("RedStone");
+    const usdXlm = await reply("/quote 25 USD XLM");
+    expect(usdXlm).toContain("Reflector");
+    expect(usdXlm).toContain("RedStone");
+    expect(usdXlm).not.toContain("Chainlink");
   });
 
   it("/quote accepts USDC, lower case, thousands separators and swapped order", async () => {
@@ -427,7 +442,7 @@ describe("telegram commands", () => {
     expect(r).toContain("Settled so far: <b>$123.45</b>");
     expect(r).toContain("Every cent in the contract belongs to an invoice");
     expect(r).toContain("Contracts stay on the ledger until about 1 Feb 2027, 00:00 UTC (OK)");
-    expect(r).toContain("EUR $1.0702, USDC $0.9998, XLM $0.1113, fresh; USDC holds its dollar, RedStone agrees");
+    expect(r).toContain("Prices from Reflector, checked against RedStone and Chainlink: EUR $1.0702, USDC $0.9998, XLM $0.1113, fresh; USDC holds its dollar, RedStone and Chainlink agree");
     expect(r).toContain("Recorded checks: 15 of 15 passed");
     expect(r).toContain(`Fingerprint of these numbers (<code>SHA-256</code>):\n<code>${"f0".repeat(32)}</code>`);
   });

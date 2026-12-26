@@ -35,7 +35,7 @@ An escrow answers half of it: the money is there. But the file and the money sti
 
 1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
 2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
-3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger.
+3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger. A PNG, a text, an archive or a WAV recording is later put together from those very parts, so what they looked at is what they get.
 4. **The approval sets the money aside.** From here on no refund and no dispute can take it from the studio. Only now is the key published, so a payment that fails gives nothing away.
 5. **The client's device checks, then the contract pays.** If every piece opens as promised, the device hands over a secret and the contract splits the money between contractor, tax account and studio. If one piece does not, that piece is the proof: `prove_bad_piece` opens it inside the contract and returns the money. Nobody decides, the ledger computes it.
 
@@ -48,7 +48,7 @@ If something else happens:
 | The key never comes | After 3 days anyone may send the money back to the client. |
 | The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. |
 | They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. |
-| Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. |
+| Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. |
 | The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. |
 | A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. |
 | The phone is lost | A recovery file proposes a new key, with Paidmark switched off. It takes over after 2 days, and until then the old key can stop it, so a stolen recovery file does not take the account. |
@@ -125,7 +125,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (891 TypeScript), `cargo test --workspace` (231 Rust), `pnpm test:e2e` (28 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (925 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (29 checks against live Testnet). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 

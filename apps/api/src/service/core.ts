@@ -54,7 +54,7 @@ export interface InvoiceTxs {
 export type Log = (msg: string) => void;
 
 export interface Pending {
-  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote" | "cashout" | "income" | "cancel-recovery";
+  action: "fund" | "release" | MilestoneAction | "create" | "cancel" | "requote" | "cashout" | "income" | "cancel-recovery" | "cctp-return";
   invoiceId: number;
   /** Address whose passkey must sign the payload. */
   signer: string;
@@ -387,7 +387,7 @@ export abstract class ServiceCore {
    * Takes a pending seller action out of the map. A request id prepared for
    * another action or invoice is refused (409) and stays usable.
    */
-  protected takePending(prepareId: string, action: "create" | "cancel" | "requote" | "cashout", invoiceId?: number): Pending {
+  protected takePending(prepareId: string, action: "create" | "cancel" | "requote" | "cashout" | "cctp-return", invoiceId?: number): Pending {
     this.purgePending();
     const p = this.pending.get(prepareId);
     if (!p) throw new HttpError(404, "unknown or expired prepare id", "RequestExpired");

@@ -15,12 +15,12 @@ cargo install --locked stellar-cli   # stellar 30.x, only for contract builds an
 | Goal | Command | Expected result |
 | --- | --- | --- |
 | Rust format and lint | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` | no diff, 0 warnings |
-| Rust tests | `cargo test --workspace` | 231 passed |
+| Rust tests | `cargo test --workspace` | 244 passed |
 | Wasm | `node scripts/build-contracts.mjs` (Docker) | 6 files whose hashes match `deployments/testnet.json` |
 | Types | `pnpm typecheck` | 0 errors |
-| TypeScript tests | `pnpm test` | 891 passed (sdk 272, cli 18, api 388, web 202, income circuit 11) |
+| TypeScript tests | `pnpm test` | 925 passed (sdk 289, cli 18, api 394, web 213, income circuit 11) |
 | Build | `pnpm build` | SDK, CLI, API, web app, then the offline refund page |
-| End to end | `pnpm test:e2e` | 28 passed; built API against live Testnet, read-only |
+| End to end | `pnpm test:e2e` | 29 passed; built API against live Testnet, read-only |
 | Run | `pnpm start` | `http://127.0.0.1:8788` |
 | Live smoke test | `pnpm smoke` | 42 checks; one is skipped without the deployer's `.env` |
 | Hygiene | `pnpm hygiene` | `hygiene: OK` |

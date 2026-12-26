@@ -45,11 +45,11 @@ export const sealedFile = once(async (id, slip): Promise<Sealed> => {
  * Opens the file on this device and checks every piece of it. `bad` is one
  * that is not what the studio promised, in the form the contract takes as proof.
  */
-export async function openFile(id: number, slip: ParcelSlip, keyHex: string, progress?: (done: number, of: number) => void): Promise<{ file: Uint8Array; bad: null } | { file: null; bad: BadPiece }> {
+export async function openFile(id: number, slip: ParcelSlip, keyHex: string, progress?: (done: number, of: number) => void): Promise<{ file: Uint8Array; loose: boolean; bad: null } | { file: null; bad: BadPiece }> {
   const { bytes, leaves } = await sealedFile(id, slip);
   const o = await openParcel(slip, leaves, bytes, keyHex, progress);
   if (o.bad) return { file: null, bad: o.bad };
-  // The pieces decide about the money. This last look only guards what the page shows.
-  if ((await sha256HexOf(o.file)) !== slip.file) throw new Error("every piece is as promised, but the slip names another file");
-  return { file: o.file, bad: null };
+  // The pieces decide about the money. Parts that make the file themselves need no second look at the whole.
+  if (slip.v === 2 && (await sha256HexOf(o.file)) !== slip.file) throw new Error("every piece is as promised, but the slip names another file");
+  return { file: o.file, loose: o.loose, bad: null };
 }

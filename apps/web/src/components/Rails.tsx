@@ -10,12 +10,14 @@ import {
   sigDataToJson,
   paidmarkEmbedSnippet,
   SEP24_FINAL_STATUSES,
+  toE7,
   type Sep24Transaction,
 } from "@paidmark/sdk/browser";
 import { api, demoPaysEurc, openClientInvoice, type AnchorInfo, type AppState, type AutopayState, type CctpAttestation, type CctpConfig, type InvoiceView, type PayAsset } from "../api";
 import { linkSecret } from "../clientLink";
 import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
+import { CctpReturn } from "./CctpReturn";
 import { CrossChainPay } from "./CrossChainPay";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, TxLink, inputClass } from "./ui";
 
@@ -131,9 +133,19 @@ export interface BankPayment {
  * SEP-24 interactive USDC deposit or withdrawal. For an invoice the client
  * also signs its payment in advance, so it pays itself when the money arrives.
  */
-export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecord | null; pay?: BankPayment; onOpenAccount?: () => void }) {
+export function AnchorCard({
+  wallet,
+  pay,
+  onOpenAccount,
+  prefetchedInfo,
+}: {
+  wallet: WalletRecord | null;
+  pay?: BankPayment;
+  onOpenAccount?: () => void;
+  prefetchedInfo?: AnchorInfo | null;
+}) {
   const { mode } = useMode();
-  const [info, setInfo] = useState<AnchorInfo | null>(null);
+  const [info, setInfo] = useState<AnchorInfo | null>(prefetchedInfo ?? null);
   const [token, setToken] = useState<string | null>(null);
   const [signed, setSigned] = useState<AutopayState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -141,8 +153,19 @@ export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecor
   const [link, setLink] = useState<{ kind: "deposit" | "withdraw"; url: string; id: string } | null>(null);
 
   useEffect(() => {
-    api.anchorInfo().then(setInfo, (e) => setError(errText(e)));
-  }, []);
+    if (prefetchedInfo) {
+      setInfo(prefetchedInfo);
+      return;
+    }
+    let live = true;
+    api.anchorInfo().then(
+      (v) => live && setInfo(v),
+      (e) => live && setError(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [prefetchedInfo]);
 
   const account = wallet?.meta.accountAddress ?? null;
   const invoiceId = pay?.invoiceId;
@@ -227,6 +250,11 @@ export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecor
             </p>
           )
         )}
+        {!info && !error && (
+          <p className="text-[12px] text-ink-faint" data-testid="anchor-loading" aria-live="polite">
+            Connecting to the test bank...
+          </p>
+        )}
         {!wallet || !account ? (
           onOpenAccount ? (
             <Button variant="secondary" onClick={onOpenAccount} testId="anchor-open-account">
@@ -241,8 +269,8 @@ export function AnchorCard({ wallet, pay, onOpenAccount }: { wallet: WalletRecor
           ) : (
             !link &&
             signed?.status !== "paid" && (
-              <Button variant="forest" onClick={() => void payFromBank(wallet, pay)} busy={busy === "bank"} disabled={!info} testId="bank-pay-button">
-                {signed?.status === "waiting" ? "Continue to the bank transfer" : "Pay by bank transfer"}
+              <Button variant="forest" onClick={() => void payFromBank(wallet, pay)} busy={busy === "bank" || (!info && !error)} disabled={!info} testId="bank-pay-button">
+                {!info && !error ? "Connecting to the test bank..." : signed?.status === "waiting" ? "Continue to the bank transfer" : "Pay by bank transfer"}
               </Button>
             )
           )
@@ -400,9 +428,23 @@ function AnchorTransfer({ id, kind, token, wallet }: { id: string; kind: "deposi
  * testnet, then Circle's attestation lets the CctpForwarder mint it on
  * Stellar to the `C...` account; one passkey tap then pays the invoice.
  */
-export function CctpPanel({ account, dueStroops, onArrived, onOpenAccount }: { account: string | null; dueStroops?: string; onArrived?: () => void; onOpenAccount?: () => void }) {
+export function CctpPanel({
+  account,
+  wallet,
+  dueStroops,
+  onArrived,
+  onOpenAccount,
+  prefetchedConfig,
+}: {
+  account: string | null;
+  wallet?: WalletRecord | null;
+  dueStroops?: string;
+  onArrived?: () => void;
+  onOpenAccount?: () => void;
+  prefetchedConfig?: CctpConfig | null;
+}) {
   const { mode } = useMode();
-  const [cfg, setCfg] = useState<CctpConfig | null>(null);
+  const [cfg, setCfg] = useState<CctpConfig | null>(prefetchedConfig ?? null);
   const [domain, setDomain] = useState(6);
   const [hash, setHash] = useState("");
   const [att, setAtt] = useState<CctpAttestation | null>(null);
@@ -411,8 +453,19 @@ export function CctpPanel({ account, dueStroops, onArrived, onOpenAccount }: { a
   const [minted, setMinted] = useState<{ txHash: string; amountStroops: string } | null>(null);
 
   useEffect(() => {
-    api.cctpConfig().then(setCfg, (e) => setError(errText(e)));
-  }, []);
+    if (prefetchedConfig) {
+      setCfg(prefetchedConfig);
+      return;
+    }
+    let live = true;
+    api.cctpConfig().then(
+      (v) => live && setCfg(v),
+      (e) => live && setError(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [prefetchedConfig]);
 
   const params = account ? cctpBurnToStellarParams(account, cfg?.cctpForwarder ?? CCTP_STELLAR_TESTNET.cctpForwarder) : null;
   const lookup = async () => {
@@ -453,7 +506,13 @@ export function CctpPanel({ account, dueStroops, onArrived, onOpenAccount }: { a
         right={<Badge tone={cfg?.live.reachable ? "forest" : "muted"}>{cfg ? (cfg.live.reachable ? "Domain 27 live" : "Checking") : "Connecting"}</Badge>}
       />
       <div className="space-y-3 p-5 text-[13px]" data-testid="cctp-panel">
+        {!cfg && !error && (
+          <p className="text-[12px] text-ink-faint" data-testid="cctp-loading" aria-live="polite">
+            Checking Circle transfer routes...
+          </p>
+        )}
         {account && <CrossChainPay account={account} dueStroops={dueStroops} config={cfg} onArrived={onArrived} />}
+        {account && wallet && <CctpReturn account={account} wallet={wallet} />}
         {!account && onOpenAccount && (
           <Button variant="secondary" onClick={onOpenAccount} testId="cctp-open-account">
             First open my account on this device

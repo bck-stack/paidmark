@@ -245,8 +245,10 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
     ? ["The file was broken. Your money is back.", "One piece was not what the studio had put on the ledger. Your device sent that piece to the contract, the contract opened it itself and paid you back. You did not have to convince anybody."]
     : broken
       ? ["The file is broken. The proof is on its way.", "One piece is not what the studio had put on the ledger. Your device sends that piece to the contract, which opens it itself and pays you back."]
-      : opening?.step === "open" || review?.released
+      : opening?.step === "open"
       ? ["The file is open.", "Your device checked every piece and told the contract, which pays the studio. Had one piece been wrong, the money would have come back to you."]
+      : review?.released
+        ? ["Opening your file.", "The payment went through. Your device is opening and checking the locked pieces now."]
       : approved
         ? ["Approved. The file opens now.", "The money is set aside and the key is on its way. Your device checks every piece of the file before the studio is paid."]
         : none

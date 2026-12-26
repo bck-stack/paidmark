@@ -52,6 +52,12 @@ export abstract class Milestones extends Payments {
   readonly settlement = new Settlement({
     call: (method, args) => this.callEscrow(method, args),
     reviewOf: (id) => this.readReview(id),
+    receiptOf: async (id, idx) => {
+      const receipts = (await this.chain.read<MilestoneReceiptJson[]>(this.escrowId(), "get_receipts", [scv.u64(id)])).value ?? [];
+      const receipt = receipts.find((x) => x.milestone_index === idx);
+      if (!receipt) return null;
+      return { txHash: this.txLog.get(id)?.releases[String(idx)] ?? null, receipt };
+    },
     note: (id, idx, r) => this.noteTx(id, "release", r.hash, idx),
     onSwept: (kind, id, idx, txHash) => this.onSwept(kind, id, idx, txHash),
     onChange: () => (this.stateCache = null),
@@ -96,8 +102,8 @@ export abstract class Milestones extends Payments {
   }
 
   async settleDelivery(id: number, milestoneIndex: number, secretHex: string | null) {
-    const { result, receipt } = await this.settlement.settle(id, milestoneIndex, secretHex);
-    return { txHash: result.hash, tx: txInfo(result), receipt };
+    const { result, receipt, alreadySettled } = await this.settlement.settle(id, milestoneIndex, secretHex);
+    return { txHash: result.hash, tx: txInfo(result), receipt, ...(alreadySettled ? { alreadySettled: true } : {}) };
   }
 
   async proveBadPiece(id: number, milestoneIndex: number, bad: BadPiece) {

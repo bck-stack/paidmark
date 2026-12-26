@@ -69,7 +69,7 @@ The key never travels in the call that decides about the money, because the argu
 
 1. `/?view=income` lists the paid invoices of the visitor's account. One passkey signature sends `paidmark-income.add(account, owner, invoices)`. `owner` is the Poseidon hash of a secret that the browser made and keeps.
 2. The contract reads each invoice and its receipts from the escrow itself, takes the account's share of every payout in dollars, and appends it to that owner's hash chain. A receipt counts once. An account keeps the owner it first chose, and an invoice that the account paid itself is refused.
-3. The freelancer chooses an amount, a number of clients, a period and who the proof is for. A worker in the browser makes a Groth16 proof with snarkjs (about one second on a laptop; the prover is a 6 MB download, fetched when it is needed).
+3. The freelancer chooses an amount, a number of clients, a period and who the proof is for. A worker in the browser makes a Groth16 proof with snarkjs (the prover is a 6 MB download, fetched when it is needed). The proof alone takes a median of 2.5 s in Chrome on a laptop, 11.5 s with the processor slowed down 4 times and 18.8 s at 6 times, about what older phones need. From the click to the finished link it is about 9 s.
 4. `prove(claim, proof)` checks it with the BN254 pairing functions of the ledger and stores the statement: at least this much, since that day, from at least this many different paying accounts. The same statement again gives the same number (a nullifier in the proof), so it cannot be written down twice. The API sends the transaction, so the freelancer's account is not in it.
 5. The link `/?view=proof&id=<n>#for=<words>` shows the statement. The words stay behind the `#`; the reader's browser hashes them and compares the hash with the ledger, so a link with changed words says that it was made for somebody else.
 
@@ -129,9 +129,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # sdk 272, cli 18, api 388, web 202, income circuit 11 (891 tests; web runs in jsdom, no browser)
-pnpm test:e2e                      # 28 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests (231); 1,122 tests in total
+pnpm test                          # sdk 289, cli 18, api 394, web 213, income circuit 11 (925 tests; web runs in jsdom, no browser)
+pnpm test:e2e                      # 29 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
+cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,169 tests in total
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json

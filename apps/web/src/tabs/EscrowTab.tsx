@@ -197,15 +197,16 @@ export function EscrowTab({
       setBusy(null);
     }
   };
-  /** The studio's side of a disagreement: which split it would take, or the invoice's own split after the deadline. */
-  const endDispute = async (idx: number, studioBps: number | null | "deadline") => {
+  /** Either side of a disagreement: which split it would accept, or the invoice's own split after the deadline. */
+  const endDispute = async (idx: number, studioBps: number | null | "deadline", side: "studio" | "client" = "studio") => {
     if (!inv) return;
-    const accepting = typeof studioBps === "number" && studioBps === (detail?.milestoneReview?.[idx]?.payer_offer ?? null);
+    const otherOffer = side === "studio" ? detail?.milestoneReview?.[idx]?.payer_offer : detail?.milestoneReview?.[idx]?.contractor_offer;
+    const accepting = typeof studioBps === "number" && studioBps === (otherOffer ?? null);
     setBusy(studioBps === "deadline" ? "settle" : studioBps === null ? "drop-split" : accepting ? "accept-split" : "offer-split");
     setError(null);
     try {
       const id = Number(inv.id);
-      const tx = studioBps === "deadline" ? (await api.settleDispute(id)).tx : (await api.milestoneSubmit(id, await signPrepared(await api.offerPrepare(id, idx, "studio", studioBps), wallet))).tx;
+      const tx = studioBps === "deadline" ? (await api.settleDispute(id)).tx : (await api.milestoneSubmit(id, await signPrepared(await api.offerPrepare(id, idx, side, studioBps), wallet))).tx;
       if (accepting || studioBps === "deadline") setTxByMilestone((m) => ({ ...m, [inv.id]: { ...(m[inv.id] ?? {}), [idx]: tx.txHash } }));
       setLastTx({ ...tx, what: accepting || studioBps === "deadline" ? `Milestone ${idx + 1} settled` : studioBps === null ? "Offer taken back" : `Offer for milestone ${idx + 1} is on the ledger` });
       await load(id);
@@ -216,14 +217,14 @@ export function EscrowTab({
       setBusy(null);
     }
   };
-  const seal = async (idx: number, studioBps: number | null) => {
+  const seal = async (idx: number, studioBps: number | null, side: "studio" | "client" = "studio") => {
     if (!inv) return;
     setBusy(studioBps === null ? "drop-seal" : "seal-split");
     setError(null);
     try {
       const id = Number(inv.id);
-      const made = studioBps === null ? null : await makeSeal(id, idx, "studio", studioBps);
-      const { tx } = await api.milestoneSubmit(id, await signPrepared(await api.sealPrepare(id, idx, "studio", made?.seal ?? null), wallet));
+      const made = studioBps === null ? null : await makeSeal(id, idx, side, studioBps);
+      const { tx } = await api.milestoneSubmit(id, await signPrepared(await api.sealPrepare(id, idx, side, made?.seal ?? null), wallet));
       setLastTx({ ...tx, what: made ? `Sealed offer for milestone ${idx + 1} is on the ledger` : "Sealed offer taken back" });
       await load(id);
     } catch (e) {
@@ -530,9 +531,15 @@ export function EscrowTab({
                   const claimable = delivered && !disputed && !isAwarded && nowSecs >= Number(review.review_ends_at);
                   const canDeliver = canRelease && !delivered && !anotherInReview && isLeadContractor && nowSecs <= Number(inv.expiry_ts);
                   const canDispute = reviewOpen && (signerKind === "wallet" || signerKind === "stellar");
+                  const disputeSide: "studio" | "client" | null = isLeadContractor
+                    ? "studio"
+                    : signerKind === "wallet" || signerKind === "stellar"
+                      ? "client"
+                      : null;
                   return (
-                    <li key={idx} className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-4 py-3">
-                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${released ? "bg-forest text-white" : "bg-paper text-ink-faint"}`}>
+                    <li key={idx} className="flex flex-wrap items-start gap-3 rounded-lg border border-line px-4 py-3">
+                      <div className="flex min-w-0 flex-1 basis-[240px] items-start gap-3">
+                      <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${released ? "bg-forest text-white" : "bg-paper text-ink-faint"}`}>
                         {idx + 1}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -572,6 +579,8 @@ export function EscrowTab({
                           </span>
                         )}
                       </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                       {!released && delivered && (
                         <Badge tone={disputed ? "brick" : claimable ? "forest" : isAwarded ? "cobalt" : "ochre"}>{disputed ? "Disputed" : isAwarded ? (settledOn ? "Settled" : "Approved") : claimable ? "Review passed" : "In review"}</Badge>
                       )}
@@ -601,9 +610,10 @@ export function EscrowTab({
                           {plain ? "Split it now, as the invoice says" : "settle_lapsed_dispute"}
                         </Button>
                       )}
-                      {disputed && !disputeTimedOut && isLeadContractor && (
+                      </div>
+                      {disputed && !disputeTimedOut && disputeSide && (
                         <div className="w-full">
-                          <SplitTalk id={Number(inv.id)} index={idx} side="studio" share={milestoneShares[idx] ?? 0n} symbol={inv.pay_symbol} review={review} busy={busy} onOffer={(bps) => void endDispute(idx, bps)} onSeal={(bps) => void seal(idx, bps)} onReload={() => void load(Number(inv.id))} />
+                          <SplitTalk id={Number(inv.id)} index={idx} side={disputeSide} share={milestoneShares[idx] ?? 0n} symbol={inv.pay_symbol} review={review} busy={busy} onOffer={(bps) => void endDispute(idx, bps, disputeSide)} onSeal={(bps) => void seal(idx, bps, disputeSide)} onReload={() => void load(Number(inv.id))} />
                         </div>
                       )}
                       {isLeadContractor && (canDeliver || review?.file_hash) && (

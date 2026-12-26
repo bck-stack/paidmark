@@ -634,6 +634,29 @@ export interface CctpAttestationInfo {
   error: string | null;
 }
 
+export interface CctpReturnPrepareInput {
+  account: string;
+  destinationDomain: number;
+  evmRecipient: string;
+  amountStroops: string;
+  maxFeeStroops?: string;
+}
+
+export interface CctpReturnPrepareInfo extends PrepareInfo {
+  /** "allow" lets Circle's contract collect the amount, "send" burns it. Each needs a signature. */
+  step: "allow" | "send";
+  destinationDomain: number;
+  destinationChainName: string;
+  evmRecipient: string;
+  amountStroops: string;
+  maxFeeStroops: string;
+}
+
+export interface CctpReturnSubmitResult {
+  txHash: string;
+  tx: TxInfo;
+}
+
 export interface CctpReceiveResult {
   forwardRecipient: string;
   amountStroops: string;
@@ -719,7 +742,7 @@ export interface ApiService {
   /** One side's sealed number for the desk. With both here one transaction opens them; `opened` is null until then. */
   openOffer(id: number, milestoneIndex: number, side: "client" | "studio", studioBps: number, saltHex: string): Promise<{ opened: { settled: boolean; txHash: string; tx: TxInfo } | null }>;
   /** Pays for an opened file with the secret of the client's device, or without it once the check time is over. */
-  settleDelivery(id: number, milestoneIndex: number, secretHex: string | null): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson }>;
+  settleDelivery(id: number, milestoneIndex: number, secretHex: string | null): Promise<{ txHash: string; tx: TxInfo; receipt: MilestoneReceiptJson; alreadySettled?: boolean }>;
   /** Proves one piece of the opened file wrong; the money goes back. */
   proveBadPiece(id: number, milestoneIndex: number, bad: { piece: number; sealed: Uint8Array; plainHash: Uint8Array; path: Uint8Array[] }): Promise<{ txHash: string; tx: TxInfo; returnedStroops: string }>;
   /** Looks whether a decision set money aside for a locked file, and opens the file. */
@@ -754,4 +777,6 @@ export interface ApiService {
   cctpConfig(): Promise<CctpConfigInfo>;
   cctpAttestation(sourceDomain: number, txHash: string): Promise<CctpAttestationInfo>;
   cctpReceive(input: { message: string; attestation: string }): Promise<CctpReceiveResult>;
+  cctpReturnPrepare(input: CctpReturnPrepareInput): Promise<CctpReturnPrepareInfo>;
+  cctpReturnSubmit(requestId: string, sig: WebAuthnSigDataJson): Promise<CctpReturnSubmitResult>;
 }

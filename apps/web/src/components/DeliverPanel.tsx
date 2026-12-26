@@ -51,6 +51,8 @@ export function DeliverPanel({
   const [pending, setPending] = useState<Pending | null>(() => pendingParcel(escrow, id, index));
   const mine = pending && ledgerHash === pending.hash ? pending : null;
   const tooLarge = !!file && file.size > PARCEL_MAX_FILE_BYTES;
+  /** Squares beside the file are compared with it by the server, which needs the key for that. */
+  const serverCompares = !!samples?.grid && !samples.whole;
 
   const run = async (work: () => Promise<void>) => {
     setError(null);
@@ -75,21 +77,24 @@ export function DeliverPanel({
       setPreview(work.preview);
     });
 
+  const pngName = (name: string) => (/\.png$/i.test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.png`);
+
   const seal = async (f: File, from: Pending | null): Promise<Parcel & { keyHex: string }> => {
     const p = from ? from.preview : preview;
     // The browser cuts the same file into the same parts again.
     const cut = from ? (from.slip.samples ? (await prepareWork(f)).samples : null) : samples;
+    const isPngSquares = !!cut?.grid && !!cut.whole;
     return makeParcel({
       escrow,
       invoice: id,
       milestone: index,
-      name: from?.slip.name ?? f.name,
-      type: from?.slip.type ?? f.type,
+      name: from?.slip.name ?? (isPngSquares ? pngName(f.name) : f.name),
+      type: from?.slip.type ?? (isPngSquares ? "image/png" : f.type),
       file: new Uint8Array(await f.arrayBuffer()),
       preview: p && { bytes: p.bytes, type: p.type },
       samples: cut,
       linkSecret: ensureLinkSecret(id),
-      keyAt: from?.slip.keyAt ?? (keepKey ? "studio" : "server"),
+      keyAt: from?.slip.keyAt ?? (keepKey && !serverCompares ? "studio" : "server"),
       keyHex: from?.keyHex,
     });
   };
@@ -204,7 +209,23 @@ export function DeliverPanel({
             </p>
           ) : (
             <>
-              <p className="mt-1 text-[12px] text-ink-soft">{samples?.grid ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. You do not learn in advance which:" : samples ? `Before paying, your client may open five of these ${samples.parts.length} parts, whichever they like. You do not learn in advance which:` : preview ? "Before paying, your client sees this:" : stage === "reading" ? "Making a preview..." : "Before paying, your client sees only the name and size of this file. Add a picture of the work."}</p>
+              <p className="mt-1 text-[12px] text-ink-soft">
+                {serverCompares
+                  ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. After paying they get your file itself. The server compares the squares with it when it arrives."
+                  : samples?.grid
+                  ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. After paying, their device puts all squares together into one lossless PNG."
+                  : samples?.whole && samples.type === "application/octet-stream"
+                    ? `Before paying, your client may open five of these ${samples.parts.length} files, whichever they like. After paying, their device puts all of them back into one ZIP archive.`
+                    : samples?.whole && samples.type === "audio/wav"
+                      ? `Before paying, your client may play five of these ${samples.parts.length} clips, whichever they like. After paying, their device joins all clips into your WAV file again, byte for byte.`
+                      : samples
+                        ? `Before paying, your client may open five of these ${samples.parts.length} parts, whichever they like. You do not learn in advance which:`
+                        : preview
+                          ? "Before paying, your client sees this:"
+                          : stage === "reading"
+                            ? "Making a preview..."
+                            : "Before paying, your client sees only the name and size of this file. Add a picture of the work."}
+              </p>
               {preview && <img src={preview.url} alt="Preview for the client" className="mt-2 max-h-[260px] max-w-full rounded-lg border border-line bg-white" data-testid={`seller-preview-${index}`} />}
               {samples && !samples.grid && (
                 <ul className="mt-2 flex max-h-[120px] flex-wrap gap-1 overflow-y-auto text-[11px] text-ink-soft" data-testid={`seller-samples-${index}`}>
@@ -223,7 +244,7 @@ export function DeliverPanel({
                       if (samples?.grid) setSamples(null);
                     })} data-testid={`preview-${index}`} />
               </label>
-              <label className="mt-3 flex items-start gap-2 text-[12px]">
+              <label className={`mt-3 flex items-start gap-2 text-[12px] ${serverCompares ? "hidden" : ""}`}>
                 <input type="checkbox" className="mt-0.5 accent-cobalt" checked={keepKey} onChange={(e) => setKeepKey(e.target.checked)} data-testid={`keep-key-${index}`} />
                 <span>
                   <strong>Keep the key in this browser only.</strong> Then this server cannot open the file either, and a page of this site has to stay open here until your client has approved.

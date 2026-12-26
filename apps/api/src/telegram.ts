@@ -327,6 +327,12 @@ async function exampleCard(show: (service: ApiService, args: string[]) => Promis
   return { ...shown, reply: `${shown.reply}\n\n<i>This is an example. ${usage}</i>` };
 }
 
+function quoteSources(currency: string, pay: string): string {
+  if (currency === "EUR" && pay === "EURC") return "Prices from Reflector, checked against Chainlink";
+  if (currency === "EUR") return "Prices from Reflector, checked against Chainlink and RedStone";
+  return "Prices from Reflector, checked against RedStone";
+}
+
 async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotCard, "command">> {
   if (args.length === 0) return exampleCard(quoteCard, service, ["250", "EUR", "USDC"], "Ask for your own amount: /quote 40 USD XLM");
   if (args.length < 2 || args.length > 3) return card(QUOTE_USAGE);
@@ -358,7 +364,7 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
       `Prices: ${escapeHtml(q.invoice_currency)} ${usd(q.invoice_price_e7, 4)}, ${paySymbol} ${usd(q.pay_usd_e7, 4)}`,
       `Invoice value: ${usd(q.invoice_usd_e7)}`,
       "Paidmark adds nothing to the rate, and the network fee is paid for you.",
-      `Price from Reflector, ${when(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
+      `${quoteSources(currency, pay)}, ${when(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
     ].join("\n"),
     [[webApp("Create Invoice in Paidmark", "/?tg=1&tab=invoice")], [callback(`Switch to ${other}`, `cb:quote:${amount}:${currency}:${other}`)]],
   );
@@ -429,7 +435,7 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
       `Settled so far: <b>${usd(snap.totalSettledUsdE7)}</b>`,
       snap.escrowBalance.every((b) => b.invariantHolds) ? "Every cent in the contract belongs to an invoice" : `The contract holds ${escapeHtml(snap.strandedStroops)} stroops that belong to no invoice`,
       `Contracts stay on the ledger until about ${when(Date.parse(snap.ttl.estimatedExpiry) / 1000)} (${escapeHtml(snap.ttl.status)})`,
-      `Prices from Reflector: EUR ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)}, ${r.stale ? "old" : "fresh"}; USDC ${r.usdc_depeg_healthy ? "holds" : "has lost"} its dollar, RedStone ${r.diverged ? "disagrees" : "agrees"}`,
+      `Prices from Reflector, checked against RedStone and Chainlink: EUR ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)}, ${r.stale ? "old" : "fresh"}; USDC ${r.usdc_depeg_healthy ? "holds" : "has lost"} its dollar, RedStone and Chainlink ${r.diverged ? "disagree" : "agree"}`,
       `Recorded checks: ${hb.passing} of ${hb.recorded} passed`,
       "",
       "Fingerprint of these numbers (<code>SHA-256</code>):",
