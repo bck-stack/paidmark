@@ -129,9 +129,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # sdk 289, cli 18, api 397, web 216, income circuit 11 (931 tests; web runs in jsdom, no browser)
+pnpm test                          # sdk 289, cli 18, api 398, web 217, income circuit 11 (933 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 29 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,175 tests in total
+cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,177 tests in total
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json

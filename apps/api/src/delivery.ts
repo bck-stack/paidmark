@@ -119,6 +119,9 @@ export function scopedStore(store: DeliveryStore, scope: string): DeliveryStore 
   };
 }
 
+/** An answer that would be the same the second time. */
+class StoreRefused extends Error {}
+
 /** Remote key-value store for a host without a disk: `GET ?prefix=` lists, `PUT ?key=` writes, `?bytes=` does both for base64 text. */
 export class HttpStore implements DeliveryStore {
   constructor(
@@ -127,13 +130,24 @@ export class HttpStore implements DeliveryStore {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
   private async call(query: string, init: RequestInit = {}): Promise<Response> {
+    try {
+      return await this.once(query, init);
+    } catch (e) {
+      if (e instanceof StoreRefused) throw e;
+      // Every call writes a whole value or only reads, so the same call may go out twice.
+      console.warn(`[delivery] the store did not answer, asking again: ${e instanceof Error ? e.message : String(e)}`);
+      return this.once(query, init);
+    }
+  }
+  private async once(query: string, init: RequestInit): Promise<Response> {
     const res = await this.fetchImpl(`${this.url}?${query}`, {
       ...init,
       headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) throw new Error(`delivery store answered HTTP ${res.status}`);
-    return res;
+    if (res.ok) return res;
+    const message = `delivery store answered HTTP ${res.status}`;
+    throw res.status < 500 ? new StoreRefused(message) : new Error(message);
   }
   async list(prefix: string) {
     return (await (await this.call(`prefix=${encodeURIComponent(prefix)}`)).json()) as { key: string; value: unknown }[];

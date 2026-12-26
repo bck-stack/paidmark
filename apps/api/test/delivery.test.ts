@@ -260,6 +260,36 @@ describe("webhook delivery", () => {
     const refused = new HttpStore("https://store.example.com/kv", "bad", (async () => new Response(null, { status: 401 })) as unknown as typeof fetch);
     await expect(refused.list("sub:")).rejects.toThrow("HTTP 401");
   });
+
+  it("asks once more when the store does not answer, says so, and gives up after the second time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const store = (answers: (Response | Error)[]) => {
+        const sent: unknown[] = [];
+        const impl = (async (_url: string, init: RequestInit) => {
+          sent.push(init.body);
+          const a = answers.shift()!;
+          if (a instanceof Error) throw a;
+          return a;
+        }) as unknown as typeof fetch;
+        return { sent, http: new HttpStore("https://store.example.com/kv", "tok", impl) };
+      };
+      const slow = store([new Error("The operation was aborted due to timeout"), new Response("{}")]);
+      await slow.http.put("sub:1", { a: 1 });
+      expect(slow.sent).toEqual(['{"a":1}', '{"a":1}']);
+      expect(warn.mock.calls).toEqual([["[delivery] the store did not answer, asking again: The operation was aborted due to timeout"]]);
+
+      const down = store([new Response(null, { status: 503 }), new Response(null, { status: 503 })]);
+      await expect(down.http.put("sub:1", {})).rejects.toThrow("HTTP 503");
+      expect(down.sent).toHaveLength(2);
+
+      const refused = store([new Response(null, { status: 413 })]);
+      await expect(refused.http.put("sub:1", {})).rejects.toThrow("HTTP 413");
+      expect(refused.sent).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 it("keeps the invoices of two escrow contracts apart", async () => {
