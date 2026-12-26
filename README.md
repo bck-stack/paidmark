@@ -61,7 +61,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 **A broken file brings the money back.** One piece of 4 KB that does not open as promised is enough. The contract opens it itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
 
-**You can show what you earned without showing who paid you.** Whoever rents a flat is asked for bank statements, and those list every client. Here the landlord gets one sentence, and a contract has checked it: [at least $7.00 from at least 3 payers](https://stellar.expert/explorer/testnet/tx/5147a7394c836de1d6348b12c2fa119125530a07a90fd95491d4725331ba22d6).
+**You can show what you earned without showing who paid you.** Whoever rents a flat is asked for bank statements, and those list every client. Here the landlord gets one sentence, and a contract has checked it: [at least $5,600 from at least 22 accounts](https://stellar.expert/explorer/testnet/tx/d0326c0502fa86cc204db9272dd031cefccf998b6e835945e4a249e66918e57a), in test money.
 
 ## How it works
 
@@ -133,7 +133,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 **Check the claims yourself.** [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check) asks public Stellar servers about every recorded transaction and hashes the code of the six contracts; Paidmark's server supplies the list, not the answers. On the command line:
 
 ```bash
-pnpm paidmark proofs              # 94 recorded transactions, each compared with its description
+pnpm paidmark proofs              # 95 recorded transactions, each compared with its description
 pnpm paidmark verify-deployment   # hashes the code that runs on the ledger
 pnpm paidmark audit               # recomputes every invoice and compares the sum with the money held
 ```

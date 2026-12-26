@@ -1337,6 +1337,10 @@
         {
           "label": "add, signed by the freelancer's passkey",
           "txHash": "fa9da65852c9f9e04ec6c4da43108b21df5af6c5a2977868a30e0b8b881c33f9"
+        },
+        {
+          "label": "statement 6, at least $5,600 from at least 22 accounts, in test money",
+          "txHash": "d0326c0502fa86cc204db9272dd031cefccf998b6e835945e4a249e66918e57a"
         }
       ]
     },
