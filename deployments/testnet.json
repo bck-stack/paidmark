@@ -1383,6 +1383,40 @@
           "txHash": "8b55ea0ebba0210523379ad27d407554528fb89b5124dc3f6743e6756f068180"
         }
       ]
+    },
+    {
+      "step": 36,
+      "title": "paidmark-escrow.reclaim_unopened #1046: the client approved a locked file and the seller never put its key on the ledger; after three days an unrelated account sent all 17.8010198 XLM back to the client",
+      "txHash": "8e4fafe76ea1a5442053ed49c0b0e4902fcb99fa6cba881cc2bd5afd2aa052a9",
+      "ledger": 6486958,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8e4fafe76ea1a5442053ed49c0b0e4902fcb99fa6cba881cc2bd5afd2aa052a9",
+      "cpuInstructions": 2682610,
+      "feeChargedStroops": 1116109,
+      "feeBumped": false,
+      "feeSource": "GAR4KJV5JTNPQOUHL4UTHYMYCTVVY4XTDWCIYRGUMRIDWGRFZYQBW6HV",
+      "innerSource": "GCTER36CP5OYKPPKI6TIAI34FWVRHMXXVM332JVIIWJJQRH4BDJYNCJO",
+      "contract": "paidmark-escrow",
+      "invoiceId": 1046,
+      "payer": "CDTMQVSXR3XZSY6DV7ZO6FSKADFFLEVC7OS4SFRNRWJQXS7CNRIYPBC7",
+      "passkeyAuthEntries": 0,
+      "relatedTxs": [
+        {
+          "label": "create_invoice",
+          "txHash": "b0c633b70f6a9572b952327fd5f4933f0183cb60f54a23e7f12d6e9b127fe5e4"
+        },
+        {
+          "label": "deposit_for_invoice",
+          "txHash": "8ca608750481bae82a81b5ba5f106383bd7bbd784ab08ec9f68a50c2d89d53e2"
+        },
+        {
+          "label": "mark_milestone_delivered",
+          "txHash": "682950caef18b557e893eb61bceceeb03979805c1c58fa3ea4648d4a77e2c364"
+        },
+        {
+          "label": "release_milestone, the money is set aside",
+          "txHash": "03875e02ace14b30f119720e02b979e5a705f3d63633dce1de5f92da3c1825d9"
+        }
+      ]
     }
   ],
   "setupTransactions": [

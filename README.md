@@ -77,7 +77,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 | --- | --- | --- |
 | The client goes silent | Before the approval: the contractor claims after 7 days. After it: the file has been open for an hour, and anyone may trigger the payment. | [contract tests](contracts/paidmark-escrow/src/test.rs) |
 | The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. | [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba) |
-| The key never comes | After 3 days anyone may send the money back to the client. | [contract tests](contracts/paidmark-escrow/src/test/delivery.rs) |
+| The key never comes | After 3 days anyone may send the money back to the client. | [transaction](https://stellar.expert/explorer/testnet/tx/8e4fafe76ea1a5442053ed49c0b0e4902fcb99fa6cba881cc2bd5afd2aa052a9) |
 | The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. | [sealed offers, paid in the middle](https://stellar.expert/explorer/testnet/tx/1fb706e18a3e71bbf54b82e63a6ea3921595ee4cfe30ccf3ee428b05b71cfc68), [both signed the same split](https://stellar.expert/explorer/testnet/tx/9a2c9a3d010d42742d61420d89f357ca0df038ae9fb00c9ff6ce2ee1f10a3fe4) |
 | They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. | [decided by the named arbiter](https://stellar.expert/explorer/testnet/tx/dd64c14f989c38213fed601811034e0d0505a1823533b0f1a7f2185877c23571), [ended by the deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c) |
 | Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. | [0.50 too much, returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [too late, returned](https://stellar.expert/explorer/testnet/tx/a125b966f01b30f88c128752de3a59f39761b60c6b54cd7848f0c643e167c275) |
@@ -133,7 +133,7 @@ pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 **Check the claims yourself.** [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check) asks public Stellar servers about every recorded transaction and hashes the code of the six contracts; Paidmark's server supplies the list, not the answers. On the command line:
 
 ```bash
-pnpm paidmark proofs              # 95 recorded transactions, each compared with its description
+pnpm paidmark proofs              # 100 recorded transactions, each compared with its description
 pnpm paidmark verify-deployment   # hashes the code that runs on the ledger
 pnpm paidmark audit               # recomputes every invoice and compares the sum with the money held
 ```
