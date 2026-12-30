@@ -163,7 +163,10 @@ async function main(): Promise<void> {
   });
   try {
     await ready.load();
-    if (siteHost) void ready.fill();
+    if (siteHost) {
+      void ready.fill();
+      setInterval(() => void ready.fill(), 10 * 60_000);
+    }
   } catch (e) {
     console.warn(`[api] the ready desk could not be loaded: ${errorMessage(e)}`);
   }

@@ -3937,5 +3937,50 @@
         "txHash": "2de02befbe73d12fe7b63e4e59fb4592caceea398ef11c6f2e368aea053ae3c3"
       }
     ]
+  },
+  "terminalRun": {
+    "command": "paidmark try note.txt",
+    "at": "2026-12-30",
+    "saleInvoiceId": 1178,
+    "brokenInvoiceId": 1179,
+    "steps": [
+      {
+        "title": "The seller writes an invoice",
+        "txHash": "376cdb22197fedf435062cf68356b9c190420b4725f4e14a792f62d3928e2c8a"
+      },
+      {
+        "title": "The client pays from an ordinary wallet",
+        "txHash": "a2c2cd5c27a4d6fd5981960a81d3814d1146ee8323d82b1e2ade617214e66dc3"
+      },
+      {
+        "title": "The contract locks the price",
+        "txHash": "8e152c197327d58b9dd31d4e33812be406cc109549948236c6d7333b67ecdd9b"
+      },
+      {
+        "title": "The seller delivers the finished file, locked",
+        "txHash": "4dcc97a431c7dc37f051149d10d6c92d688db5154ecc225c84c2cb6d69ec5bdd"
+      },
+      {
+        "title": "The client approves",
+        "txHash": "772b66a8fb4877eed287b5d7e40ee7e647753280a04a37edcb3c28a45cbc79fb"
+      },
+      {
+        "title": "The key goes on the ledger, and the file opens",
+        "txHash": "cbf841c2f508dc39ce4c0e96fb81337a6ed60f8b8fc892f008833c121b58b370"
+      },
+      {
+        "title": "The client claims that the file is broken, to get the money back",
+        "txHash": "30dc80bb068cef9e500efe7949b0fe19f3d9070959c55b0e1539670420c2207a",
+        "refused": "#46 PieceIsSound"
+      },
+      {
+        "title": "The seller is paid",
+        "txHash": "c3bb3eedffc70f368cca06d1f9e2a64b790fd9caecffca992705ea0e181ac469"
+      },
+      {
+        "title": "Another seller hides one broken piece in the file",
+        "txHash": "2b4d3fa08e3f85f95a40bfca58904947d8ba3a160f0da2e8480b0f52a619a680"
+      }
+    ]
   }
 }

@@ -23,7 +23,8 @@ No wallet, no sign-up, no install. Everything uses test money.
 5. **Say no.** On the [first page](https://paidmark.onrender.com), start with a new invoice, pay it, and press **Something is wrong** when the work arrives. Seal the split you would accept. The demo studio seals 50%; nobody sees a number until both are fixed. If the two overlap, the contract pays the middle.
 6. **Be the seller.** **Bill a client of your own** makes an invoice, a QR code and a link. Drop an e-invoice you already have and the form fills itself; the file stays on your device.
 7. **Only money in the bank?** Open a USDC invoice, choose **Bank or Other Chain** and sign before you have the money. The SDF Test Anchor plays the bank, and the invoice pays itself when the money arrives.
-8. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link: at least this much, from at least this many different accounts. Then try to claim one dollar more with the same proof.
+8. **Rather see it in a terminal?** One command, no account and no key: `npx -y https://paidmark.onrender.com/paidmark.tgz try`. In about a minute it sells a file on Testnet and then cheats from both sides. The client calls a good file broken: [the contract refuses](https://stellar.expert/explorer/testnet/tx/30dc80bb068cef9e500efe7949b0fe19f3d9070959c55b0e1539670420c2207a). A seller hides one broken piece: [the money comes back](https://stellar.expert/explorer/testnet/tx/2b4d3fa08e3f85f95a40bfca58904947d8ba3a160f0da2e8480b0f52a619a680). Put a file of your own after `try` to sell that one.
+9. **Show what you earned, not who paid you.** [Prove an income](https://paidmark.onrender.com/?view=income): your browser makes a zero-knowledge proof, a contract checks it, and a landlord or a bank gets one sentence behind a link: at least this much, from at least this many different accounts. Then try to claim one dollar more with the same proof.
 
 ## The problem
 
@@ -140,7 +141,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (933 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (29 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (939 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 
@@ -148,7 +149,7 @@ Tests: `pnpm test` (933 TypeScript), `cargo test --workspace` (244 Rust), `pnpm 
 <script src="https://paidmark.onrender.com/embed/paidmark-button.js" data-invoice="1040" data-locked="secret-from-the-pay-link" async></script>
 ```
 
-One tag shows the blurred file and its price on any page. Paying and opening happen on Paidmark's page, so the shop never handles money or keys. [Try the example shop](https://paidmark.onrender.com/example/shop); its source is the single file [`examples/locked-sale.html`](examples/locked-sale.html). To sell the same file many times, [`examples/sell-file.mjs`](examples/sell-file.mjs) makes one invoice per buyer and locks the file with a new key each time, so a key that is public after one sale opens nobody else's copy.
+One tag shows the blurred file and its price on any page. In React it is one file to copy, [`PaidmarkCheckout.tsx`](apps/web/src/components/PaidmarkCheckout.tsx); the studio page writes either of them for your invoice and shows it at work. Paying and opening happen on Paidmark's page, so the shop never handles money or keys. [Try the example shop](https://paidmark.onrender.com/example/shop); its source is the single file [`examples/locked-sale.html`](examples/locked-sale.html). To sell the same file many times, [`examples/sell-file.mjs`](examples/sell-file.mjs) makes one invoice per buyer and locks the file with a new key each time, so a key that is public after one sale opens nobody else's copy.
 
 ### Connect your own server
 

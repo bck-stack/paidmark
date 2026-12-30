@@ -30,7 +30,7 @@ Invoices denominated in EUR are priced with the real EUR/USD rate of the Reflect
 - **Anchor (SEP-45 and SEP-24).** The passkey account signs in to the SDF Test Anchor with its own `C...` address: the anchor's `web_auth_verify` runs the account's `__check_auth`, so Face ID replaces the usual `G...` key. The anchor then opens an interactive USDC deposit or withdrawal (1 to 10 USDC on Testnet). The page follows the transfer, and for a withdrawal one passkey tap sends the USDC the anchor waits for. Both directions were completed on the hosted app, before the current contracts were deployed: [2.7 USDC in](https://stellar.expert/explorer/testnet/tx/1b3ef7ed3f6134b6e89faf2a3a1d11d8e9ad0e51f1600ba750aff80cd987e359), [1 USDC out to a test bank account](https://stellar.expert/explorer/testnet/tx/72265157709e2920b39bf405af4dcdf3d19a91f70c6352da75564410352c8820). `node scripts/prove-anchor-sep45.mjs` records the challenge, the accepted token and both SEP-24 sessions under `anchor` in `deployments/testnet.json`.
 - **Paying from a bank.** On a USDC invoice, **Bank or Other Chain** lets the client sign the payment first: one transfer of the amount due to the invoice's own deposit address, valid for about a day. Then the client signs in at the exchange and makes the bank transfer. When the USDC is in the account, the API submits the signed transfer and locks it into the invoice, also when the page is closed (`/api/invoices/:id/autopay`, Proof 26).
 - **USDC from another chain (Circle CCTP V2, domain 27).** The checkout builds the `depositForBurnWithHook` parameters for Ethereum, Base, Arbitrum, OP, Polygon or Avalanche testnets, decodes Circle's attestation, checks that the message routes through `CctpForwarder` to the buyer's `C...` account, and relays `mint_and_forward` with the fee sponsored. One passkey tap then pays the invoice. A complete run on the hosted app, with the escrow deployed before the current one, took 68 seconds from opening the page to the released milestone: [burn on Base Sepolia](https://sepolia.basescan.org/tx/0x1c0943614b27de300c6074026b5f6adc14a5554f65e76266c90eccdcf25d88ca), [mint on Stellar](https://stellar.expert/explorer/testnet/tx/7209ca4f3e35f94c7014944f5d67ad32c61ec854ccaef93ee9c8175cfa351255), [invoice paid](https://stellar.expert/explorer/testnet/tx/dffbe5bc9df18e5106e23de5e30e1ae10e747ca181ae6f5a31b3baeee28fe83e), [milestone released](https://stellar.expert/explorer/testnet/tx/409a76f13ab92f4e0bb9e23f8d4b0940ec0982e856bfa13b5cb562017ab2658b).
-- **Sell on your own website.** `/embed/paidmark-button.js` is one script tag without dependencies. With `data-invoice` it puts a "Pay with Paidmark" link on the page and makes no request. With `data-locked` it draws a card that shows the blurred file and its price and follows the sale (`GET /embed/locked/:id`); the visitor pays and opens the file on Paidmark's page. `examples/locked-sale.html` is a whole shop in one file, live at `/example/shop`. `examples/sell-file.mjs` sells from a server: it creates the invoice, waits for the payment into escrow, locks the file and delivers it.
+- **Sell on your own website.** `/embed/paidmark-button.js` is one script tag without dependencies. With `data-invoice` it puts a "Pay with Paidmark" link on the page and makes no request. With `data-locked` it draws a card that shows the blurred file and its price and follows the sale (`GET /embed/locked/:id`); the visitor pays and opens the file on Paidmark's page. In React, `apps/web/src/components/PaidmarkCheckout.tsx` does the same; it is one file without dependencies, and the studio page runs the very file it offers for copying. `examples/locked-sale.html` is a whole shop in one file, live at `/example/shop`. `examples/sell-file.mjs` sells from a server: it creates the invoice, waits for the payment into escrow, locks the file and delivers it.
   One invoice serves one buyer. The payment publishes the key of the file on the ledger, so two buyers must never receive the same locked copy; `apps/api/test/locked-sale.test.ts` checks that every copy has its own key.
 
 ### Paying from any wallet
@@ -129,9 +129,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # sdk 289, cli 18, api 398, web 217, income circuit 11 (933 tests; web runs in jsdom, no browser)
-pnpm test:e2e                      # 29 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,177 tests in total
+pnpm test                          # sdk 289, cli 22, api 399, web 218, income circuit 11 (939 tests; web runs in jsdom, no browser)
+pnpm test:e2e                      # 30 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
+cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,183 tests in total
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json
@@ -168,6 +168,8 @@ The header carries the **Plain | Technical** toggle (persisted, mirrored in `?mo
 4. **On-Chain Proofs.** Contracts, the proof transactions with their related transactions, RP ID pinning, TTL horizon, the offline refund exit, signed webhooks and the Testnet vs Mainnet scope table.
 
 ## CLI
+
+`npx -y https://paidmark.onrender.com/paidmark.tgz try [file]` runs without this repository: it sells a file on Testnet straight from the terminal, puts a false claim on the ledger that the contract refuses (`PieceIsSound`), and proves a broken piece that brings the money back. No server of Paidmark takes part. The site serves the package that `scripts/build-cli-package.mjs` makes in every build; the commands below work through it as well.
 
 ```text
 $ pnpm paidmark status

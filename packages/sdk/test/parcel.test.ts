@@ -1,7 +1,7 @@
 import { strToU8, unzipSync, zipSync, zlibSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
-  PARCEL_MAX_FILE_BYTES, PARCEL_PIECE_BYTES, assemblePng, assembleWav, assembleZip, brokenPiece, bytesEqual, bytesToHex, checkParcel, concatBytes, cutFile, cutPng, cutPngGrid, cutWav, decodePng, detectionChance, encodePng, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, partProblem, pieceSpans, piecesRoot,
+  PARCEL_MAX_FILE_BYTES, PARCEL_PIECE_BYTES, assemblePng, assembleWav, assembleZip, brokenPiece, bytesEqual, bytesToHex, checkParcel, concatBytes, cutFile, cutPng, cutPngGrid, cutWav, decodePng, detectionChance, encodePng, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, pieceProof, partProblem, pieceSpans, piecesRoot,
   sampleKeys, samplePieces, sha256HexOf, slipProblem, squareBox, unpackParcel, type OnLedger, type Parcel,
 } from "../src/index.js";
 
@@ -83,6 +83,9 @@ describe("parcel", () => {
     expect(bad).toMatchObject({ piece: 3 });
     expect(bad!.sealed).toHaveLength(PARCEL_PIECE_BYTES);
     expect(bad!.path).toHaveLength(3);
+    // The same proof can be made for a sound piece, so a contract has to look for itself.
+    expect(pieceProof(p, 3)).toEqual(bad);
+    expect(pieceProof(p, 2).path).toHaveLength(3);
     // The path leads from the leaf to the root on the ledger.
     const sha = async (...parts: Uint8Array[]) => hexToBytes(await sha256HexOf(Uint8Array.from(parts.flatMap((x) => [...x]))));
     let node = await sha(Uint8Array.of(0, 0, 0, 0, 3), await sha(bad!.sealed), bad!.plainHash);

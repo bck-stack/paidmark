@@ -152,6 +152,7 @@ export const API_ROUTES: { method: "GET" | "POST"; path: string; description: st
 ];
 
 export const CLI_COMMANDS = [
+  "npx -y https://paidmark.onrender.com/paidmark.tgz try [file]",
   "paidmark status",
   "paidmark quote --currency EUR --amount 250 --pay XLM",
   "paidmark address <invoiceId>",

@@ -1,6 +1,7 @@
 /** Paidmark CLI commands. Each command takes a `Chain` so tests can stub it. */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CURRENCY_SYMBOL,
   PAY_SYMBOLS,
@@ -49,6 +50,8 @@ export function findDeployment(start = process.cwd(), explicit?: string): string
     candidates.push(join(dir, "deployments", "testnet.json"));
     dir = dirname(dir);
   }
+  // From any other directory: next to this program in the npm package, or in its repository.
+  for (const up of ["..", "../../.."]) candidates.push(join(dirname(fileURLToPath(import.meta.url)), up, "deployments", "testnet.json"));
   const hit = candidates.find((c) => existsSync(c));
   if (!hit) throw new Error("deployments/testnet.json not found; run pnpm deploy:testnet or pass --deployments");
   return hit;
@@ -107,6 +110,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 export const HELP = `paidmark: live Stellar Testnet (Protocol 30) tools for Paidmark
 
 Commands:
+  try [file]                              Sell a file on Testnet, then cheat from both sides; needs no account and no key
   status                                  Ledger, Reflector fiat EUR/USD, USDC, XLM, Chainlink and RedStone prices, escrow stats
   quote --currency EUR --amount 250 --pay XLM
                                           Live paidmark-fx-guard.quote_settlement simulation

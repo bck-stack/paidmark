@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { bytesToHex, signWithSoftwarePasskey, verifyAssertionLocally } from "@paidmark/sdk";
 import { MemoryStore } from "../src/delivery.js";
-import { READY_LOAN_MS, READY_STOCK as STOCK, ReadyDesk, deskKey, type ReadyWork } from "../src/ready-desk.js";
+import { READY_KEEP_MS, READY_LOAN_MS, READY_RENEW_MS, READY_STOCK as STOCK, ReadyDesk, deskKey, type ReadyWork } from "../src/ready-desk.js";
 
 const READY_STOCK = STOCK.sound;
 const ALL = STOCK.sound + STOCK.spoiled;
@@ -84,6 +84,19 @@ describe("ready desk", () => {
     const looked = untouched.mock.calls.length;
     await d.lend("paidmark.example");
     expect(untouched).toHaveBeenCalledTimes(looked);
+  });
+
+  it("replaces invoices before they get too old, so the desk is full after days without a visitor", async () => {
+    const { d, clock, work } = desk();
+    await d.fill();
+    await d.fill();
+    expect(work.make).toHaveBeenCalledTimes(ALL);
+    clock.at += READY_KEEP_MS - READY_RENEW_MS + 1;
+    await d.fill();
+    expect(work.make).toHaveBeenCalledTimes(2 * ALL);
+    clock.at += READY_RENEW_MS;
+    expect(d.stock("sound")).toBe(READY_STOCK);
+    expect(await d.lend("paidmark.example")).not.toBeNull();
   });
 
   it("rests after a failure instead of trying again at once", async () => {

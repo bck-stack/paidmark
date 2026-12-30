@@ -80,6 +80,20 @@ describe("Pay with Paidmark embed snippet", () => {
     fireEvent.click(screen.getByLabelText("Pay button only"));
     expect(screen.getByTestId("embed-snippet").textContent).toContain(`${tag} async></script>`);
   });
+
+  it("gives the React component it uses itself, and shows it at work", () => {
+    wrap(<EmbedSnippet invoiceId={1008} />);
+    const tag = () => screen.getByTestId("embed-preview").querySelector("script")!;
+    expect(tag().src).toBe(`${window.location.origin}/embed/paidmark-button.js`);
+    expect({ ...tag().dataset }).toEqual({ invoice: "1008", locked: "" });
+    fireEvent.click(screen.getByLabelText("React"));
+    const code = screen.getByTestId("embed-code").textContent!;
+    expect(code).toContain(`<PaidmarkCheckout invoiceId={1008} origin="${window.location.origin}" />`);
+    expect(code).toContain("export function PaidmarkCheckout(");
+    fireEvent.click(screen.getByLabelText("Pay button only"));
+    expect(screen.getByTestId("embed-code").textContent).toContain("invoiceId={1008} buttonOnly origin");
+    expect({ ...tag().dataset }).toEqual({ invoice: "1008" });
+  });
 });
 
 describe("Circle CCTP panel", () => {

@@ -1512,6 +1512,10 @@ export function createApp(service: ApiService, opts: AppOptions = {}): express.E
     // The name of a built file changes with its content, so a browser may keep it.
     app.use("/assets", express.static(join(dist, "assets"), { index: false, maxAge: "1y", immutable: true }));
     app.use(express.static(dist, { index: false, maxAge: "1h" }));
+    // Without this npx would get a web page with a 200.
+    app.get("/paidmark.tgz", (_req, res) => {
+      res.status(404).json({ error: "the package is not built; run pnpm build" });
+    });
     app.get(/^\/(?!api\/).*/, sendPage);
   }
 

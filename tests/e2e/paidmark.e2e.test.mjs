@@ -334,6 +334,11 @@ describe("roles, oracles, unallocated refunds and ecosystem rails (read-only)", 
 });
 
 describe("offline refund exit", () => {
+  it("GET /paidmark.tgz serves the command line as an npm package", async () => {
+    const pack = Buffer.from(await (await fetch(`${base}/paidmark.tgz`)).arrayBuffer());
+    assert.ok(pack[0] === 0x1f && pack[1] === 0x8b, "not a gzip archive; run pnpm build");
+  });
+
   it("GET /recovery serves the committed file with 0 external scripts, 0 CDNs and a default-src 'none' CSP", async () => {
     const res = await fetch(`${base}/recovery`);
     const html = await res.text();

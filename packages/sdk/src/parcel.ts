@@ -247,6 +247,15 @@ export function partProblem(slip: ParcelSlip, n: number, part: Uint8Array): stri
   return clip && (clip.suffix.length === 0 || n === s.sizes.length - 1) ? null : `clip ${n + 1} is not a plain part of the promised sound`;
 }
 
+/** What the contract needs to open piece `piece` of a delivery itself, whether it is bad or not. */
+export function pieceProof({ slip, leaves, sealed }: Pick<Parcel, "slip" | "leaves" | "sealed">, piece: number): BadPiece {
+  const { from, to } = pieceSpans(slip)[piece]!;
+  const path = levelsOf(leaves)
+    .slice(0, -1)
+    .map((level, up) => level[(piece >> up) ^ 1]!);
+  return { piece, sealed: sealed.slice(from, to), plainHash: leafHalf(leaves, piece, 1).slice(), path };
+}
+
 /**
  * Opens every piece of a delivery that arrived as sealed. `bad` is what the
  * contract needs to give the money back when a piece is not what the leaf promises.
@@ -266,13 +275,7 @@ export async function openPieces(slip: ParcelSlip, leaves: Uint8Array, sealed: U
     },
     progress,
   );
-  if (wrong !== null) {
-    const { from, to } = spans[wrong]!;
-    const path = levelsOf(leaves)
-      .slice(0, -1)
-      .map((level, up) => level[(wrong >> up) ^ 1]!);
-    return { bad: { piece: wrong, sealed: sealed.slice(from, to), plainHash: leafHalf(leaves, wrong, 1).slice(), path } };
-  }
+  if (wrong !== null) return { bad: pieceProof({ slip, leaves, sealed }, wrong) };
   let at = 0;
   return { sections: sectionsOf(slip).map((size) => open.slice(at, (at += size))), bad: null };
 }

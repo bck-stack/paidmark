@@ -19,6 +19,8 @@ import { useMode, withMode } from "../mode";
 import { signChallenge, type WalletRecord } from "../wallet";
 import { CctpReturn } from "./CctpReturn";
 import { CrossChainPay } from "./CrossChainPay";
+import { PaidmarkCheckout } from "./PaidmarkCheckout";
+import checkoutSource from "./PaidmarkCheckout.tsx?raw";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, TxLink, inputClass } from "./ui";
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -77,16 +79,19 @@ export function NewInvoiceLinks({ state, wallet }: { state: AppState | null; wal
   );
 }
 
-/** Copyable "Pay with Paidmark" embed snippet for one invoice. */
+/** This sale on the seller's own website: the code to copy, and below it the same code at work. */
 export function EmbedSnippet({ invoiceId }: { invoiceId: number }) {
   const [card, setCard] = useState(true);
+  const [react, setReact] = useState(false);
   const secret = linkSecret(invoiceId);
-  const snippet = paidmarkEmbedSnippet(window.location.origin, invoiceId, undefined, card ? secret : undefined);
+  const { origin } = window.location;
+  const props = [`invoiceId={${invoiceId}}`, ...(card ? (secret ? [`linkSecret="${secret}"`] : []) : ["buttonOnly"]), `origin="${origin}"`];
+  const snippet = react ? `// <PaidmarkCheckout ${props.join(" ")} />\n\n${checkoutSource}` : paidmarkEmbedSnippet(origin, invoiceId, undefined, card ? secret : undefined);
   return (
     <div className="rounded-lg border border-line bg-paper p-3" data-testid="embed-snippet">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] font-semibold">Sell this on your own website</p>
-        <CopyButton text={snippet} label="Copy HTML" testId="embed-copy" />
+        <CopyButton text={snippet} label={react ? "Copy component" : "Copy HTML"} testId="embed-copy" />
       </div>
       <div className="mt-2 flex flex-wrap gap-4 text-[13px]">
         {([[true, "Card with the locked file"], [false, "Pay button only"]] as const).map(([value, label]) => (
@@ -95,9 +100,21 @@ export function EmbedSnippet({ invoiceId }: { invoiceId: number }) {
             {label}
           </label>
         ))}
+        <span className="flex gap-4 border-line sm:border-l sm:pl-4">
+          {([[false, "HTML"], [true, "React"]] as const).map(([value, label]) => (
+            <label key={label} className="flex min-h-11 items-center gap-2">
+              <input type="radio" name={`embed-kind-${invoiceId}`} checked={react === value} onChange={() => setReact(value)} />
+              {label}
+            </label>
+          ))}
+        </span>
       </div>
-      <pre className="mono mt-1 overflow-x-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{snippet}</pre>
-      <p className="mt-1 text-[12px] text-ink-soft">
+      <pre className={`mono mt-1 max-h-60 overflow-auto text-[11px] text-ink-soft ${react ? "" : "whitespace-pre-wrap break-all"}`} data-testid="embed-code">{snippet}</pre>
+      <p className="mt-3 text-[12px] font-semibold">What your visitors see</p>
+      <div className="mt-1.5" data-testid="embed-preview">
+        <PaidmarkCheckout invoiceId={invoiceId} linkSecret={secret ?? ""} buttonOnly={!card} origin={origin} />
+      </div>
+      <p className="mt-2 text-[12px] text-ink-soft">
         {card
           ? secret
             ? "The tag carries the secret of your client's link, so everyone who opens that page sees the blurred preview. One invoice serves one buyer."

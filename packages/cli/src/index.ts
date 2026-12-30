@@ -15,6 +15,7 @@ import {
 import { cmdVerifyDeployment } from "./deployment-check.js";
 import { cmdProofs } from "./proof-check.js";
 import { cmdRescue } from "./rescue.js";
+import { paint, runTry, stepText, summaryText } from "./try.js";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -32,6 +33,13 @@ async function main(): Promise<void> {
   const chain = new PaidmarkStellar({ rpcUrl: deployment.rpcUrl, readSource: deployment.deployer });
   const json = Boolean(args.flags.json);
   switch (args.command) {
+    case "try": {
+      const c = paint(Boolean(process.stdout.isTTY) && !process.env.NO_COLOR);
+      if (!json) print(`\nTwo sales on the public Stellar Testnet, about a minute. Test money only.\n`);
+      const r = await runTry(deployment, { file: args.positional[0], ...(json ? {} : { onStep: (s, i) => print(stepText(s, i, c)) }) });
+      print(json ? JSON.stringify(r, null, 2) : summaryText(r, c));
+      return;
+    }
     case "status":
       return cmdStatus(chain, deployment, print, json);
     case "quote":

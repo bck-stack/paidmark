@@ -14,11 +14,13 @@ import { HttpError } from "./types.js";
  */
 /** `spoiled`: from a studio that delivers a broken file, so that a visitor can watch the money come back. */
 export type ReadyKind = "sound" | "spoiled";
-export const READY_STOCK: Record<ReadyKind, number> = { sound: 5, spoiled: 2 };
+export const READY_STOCK: Record<ReadyKind, number> = { sound: 8, spoiled: 3 };
 /** How long an invoice stays with the visitor who looks at it. */
 export const READY_LOAN_MS = 15 * 60_000;
 /** The review window is 7 days. An older invoice is not handed out any more. */
 export const READY_KEEP_MS = 4 * 86_400_000;
+/** An invoice gets its successor this long before it leaves the desk, so days without a visitor never empty it. */
+export const READY_RENEW_MS = 12 * 3_600_000;
 const REST_AFTER_FAILURE_MS = 120_000;
 
 export interface ReadyEntry {
@@ -175,6 +177,7 @@ export class ReadyDesk {
   }
 
   private missing(): ReadyKind | null {
-    return (Object.keys(READY_STOCK) as ReadyKind[]).find((k) => this.stock(k) < READY_STOCK[k]) ?? null;
+    const lasting = (k: ReadyKind) => [...this.entries.values()].filter((e) => e.kind === k && this.free(e) && this.now() - e.madeAt < READY_KEEP_MS - READY_RENEW_MS).length;
+    return (Object.keys(READY_STOCK) as ReadyKind[]).find((k) => lasting(k) < READY_STOCK[k]) ?? null;
   }
 }
