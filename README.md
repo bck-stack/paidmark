@@ -62,9 +62,17 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 **The file is checked to the byte, and not only a picture.** PDFs, recordings, slides, code and archives can be locked too. Before paying, the client opens parts of their own choice, and each one is compared with the ledger. Later, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
 
+[![The client's device opens 42 pieces and finds that piece 18 is not what was promised. The contract opens that piece too, and 17.8010198 XLM go back to the client.](docs/images/broken-piece.webp)](https://paidmark.onrender.com/?view=work)
+
 **You can show what you earned without showing who paid you.** Whoever rents a flat is asked for bank statements, and those list every client. Here the landlord gets one sentence, and a contract has checked it: [at least $5,600 from at least 22 accounts](https://stellar.expert/explorer/testnet/tx/d0326c0502fa86cc204db9272dd031cefccf998b6e835945e4a249e66918e57a), in test money.
 
+[![A bank statement shows every client. The landlord sees one sentence instead: paid at least $5,600 by at least 22 accounts, checked by a contract.](docs/images/income-proof.webp)](https://paidmark.onrender.com/?view=income)
+
 ## How it works
+
+[![The client's transfer over 2.6396329 USDC is 0.50 too much. In one transaction 2.1396329 USDC are locked for the invoice and 0.50 USDC go back.](docs/images/too-much.webp)](https://paidmark.onrender.com/?view=work)
+
+*[The transaction in the picture](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132): locked, and the rest returned.*
 
 1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
 2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
@@ -121,7 +129,17 @@ More transactions: [invoice in euros paid in USDC at one address](https://stella
 
 ## How to run
 
-Requirements: Node 22+, pnpm 10, and for contracts Rust with the `wasm32v1-none` target plus `stellar` CLI 30.
+**Without a copy of the code**, with Node 22 or newer:
+
+```bash
+npx -y https://paidmark.onrender.com/paidmark.tgz try
+```
+
+![A terminal: a file is sold for 19.53 XLM, a false claim is refused by the contract, and a second seller who hides a broken piece loses the sale, with all money back to the client.](docs/images/paidmark-try.webp)
+
+*A real run on Stellar Testnet, 51 seconds shortened.*
+
+**The whole app.** Requirements: Node 22+, pnpm 10, and for contracts Rust with the `wasm32v1-none` target plus `stellar` CLI 30.
 
 ```bash
 pnpm install
@@ -129,7 +147,7 @@ pnpm build          # SDK, CLI, API, web app and recovery/paidmark-refund-exit.h
 pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
 ```
 
-`pnpm start` reads `deployments/testnet.json` and works without any secrets: if `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys.
+`pnpm start` reads `deployments/testnet.json` and works without any secrets. Every environment variable is optional; [`.env.example`](.env.example) lists them all with their meaning. If `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys.
 
 **Check the claims yourself.** [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check) asks public Stellar servers about every recorded transaction and hashes the code of the six contracts; Paidmark's server supplies the list, not the answers. On the command line:
 
