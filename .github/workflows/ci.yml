@@ -76,3 +76,19 @@ jobs:
       - name: End-to-end against live Testnet (read-only, 0 XLM)
         run: pnpm test:e2e
       - run: pnpm hygiene
+
+  container:
+    if: github.ref_name != 'wasm-build'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t paidmark .
+      - name: Start it and run the command line that it serves
+        run: |
+          docker run -d --name paidmark -p 8788:8788 paidmark
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8788/api/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8788/ | grep -q '<div id="root"'
+          npx -y http://127.0.0.1:8788/paidmark.tgz help | grep -q 'try \[file\]'
+      - name: Logs of the container
+        if: failure()
+        run: docker logs paidmark
