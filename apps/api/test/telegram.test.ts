@@ -221,6 +221,10 @@ describe("telegram inline keyboards", () => {
       inline_keyboard: [
         [{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }],
         [
+          { text: "Catch a Broken File", web_app: { url: `${ORIGIN}/?view=work&studio=dishonest&tg=1` } },
+          { text: "Prove an Income", web_app: { url: `${ORIGIN}/?view=income&tg=1` } },
+        ],
+        [
           { text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } },
           { text: "See a Receipt", web_app: { url: `${ORIGIN}/?receipt=1001&tg=1` } },
         ],
@@ -560,7 +564,7 @@ describe("POST /api/telegram/webhook", () => {
     const j = await (await hook(bases.open!, update("/start"), undefined, HTTPS)).json();
     expect(j.miniAppButtons).toBe(true);
     expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }]);
-    expect(j.replyMarkup.inline_keyboard[1][0]).toEqual({ text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } });
+    expect(j.replyMarkup.inline_keyboard[2][0]).toEqual({ text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } });
   });
 
   it("prefers options.publicOrigin over the request origin", async () => {

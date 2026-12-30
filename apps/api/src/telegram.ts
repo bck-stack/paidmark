@@ -217,6 +217,7 @@ const QUICK_ROW: ButtonSpec[] = [
 ];
 const START_BUTTONS: ButtonSpec[][] = [
   [webApp("Pay an Invoice as the Client", "/?tg=1")],
+  [webApp("Catch a Broken File", "/?view=work&studio=dishonest&tg=1"), webApp("Prove an Income", "/?view=income&tg=1")],
   [webApp("Bill a Client", "/?tab=invoice&tg=1"), webApp("See a Receipt", "/?receipt=1001&tg=1")],
   QUICK_ROW,
 ];
@@ -255,6 +256,9 @@ const COMMAND_LINES = [
   "/help - this list",
 ];
 
+/** The same sale for people who prefer a terminal; a tap on it copies the command. */
+const TERMINAL_LINE = "Rather in a terminal? <code>npx -y https://paidmark.onrender.com/paidmark.tgz try</code>";
+
 export const HELP_TEXT = [
   "<b>Paidmark bot</b>",
   "Stellar Testnet, read-only, 0 XLM spent.",
@@ -262,6 +266,7 @@ export const HELP_TEXT = [
   ...COMMAND_LINES,
   "",
   "Paying, releasing milestones and passkey setup happen in the Paidmark App.",
+  TERMINAL_LINE,
 ].join("\n");
 
 export const START_TEXT = [
@@ -271,6 +276,7 @@ export const START_TEXT = [
   "Bill in euros and send one link. Your client sees the finished work, but locked. One press with a finger opens it, and the contract pays you once the file is the one you promised. If it is not, the money goes back.",
   "",
   "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
+  TERMINAL_LINE,
   "",
   "Or ask here: /quote 250 EUR USDC, /invoice 1003, /stats, /proofs, /help",
 ].join("\n");
