@@ -336,6 +336,8 @@ export async function makeParcel(input: {
   file: Uint8Array;
   preview?: { bytes: Uint8Array; type: string } | null;
   samples?: (Omit<ParcelSamples, "sizes"> & { parts: Uint8Array[]; whole?: boolean }) | null;
+  /** What `assembleParts` made of these parts before, for a picture that is sealed many times. */
+  assembled?: Uint8Array;
   linkSecret: string;
   keyAt?: ParcelSlip["keyAt"];
   /** Repeats an earlier delivery of the same file. */
@@ -359,7 +361,7 @@ export async function makeParcel(input: {
     if (partsTotal === 0) throw new Error("this file is empty");
     if (partsTotal > PARCEL_MAX_FILE_BYTES) throw tooMuch(partsTotal);
     if (cut.grid ? cut.type !== "image/png" : cut.type === "image/png" || !(cut.type in WHOLE_TYPE)) throw new Error("these parts do not make a whole file");
-    deliverable = assembleParts(samples, cut.parts);
+    deliverable = input.assembled ?? assembleParts(samples, cut.parts);
     if (deliverable.length > PARCEL_MAX_FILE_BYTES) throw tooMuch(deliverable.length);
     fileType = WHOLE_TYPE[cut.type] ?? fileType;
     open = concatBytes(...cut.parts);

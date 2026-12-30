@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PARCEL_PIECE_BYTES, cutPng, hexToBytes, makeParcel, parcelHash, sha256HexOf, type CutSamples, type Parcel, type PictureGrid } from "@paidmark/sdk";
+import { PARCEL_PIECE_BYTES, assembleParts, cutPng, hexToBytes, makeParcel, parcelHash, sha256HexOf, type CutSamples, type Parcel, type PictureGrid } from "@paidmark/sdk";
 import { REPO_ROOT } from "./env.js";
 
 /**
@@ -26,7 +26,7 @@ export const SPOILED_REFERENCE = "Brand sheet from a dishonest studio";
 /** A piece in the middle of the picture itself. */
 const SPOILED_AT = 0.7;
 
-type Work = { file: Uint8Array; preview: Uint8Array; samples: CutSamples; legacySamples: CutSamples };
+type Work = { file: Uint8Array; preview: Uint8Array; samples: CutSamples; assembled: Uint8Array; legacySamples: CutSamples };
 const WORK_CACHE = new Map<number, Promise<Work>>();
 
 export class DemoWork {
@@ -59,6 +59,8 @@ export class DemoWork {
           file: png,
           preview: bytes(preview),
           samples,
+          // Decoding and packing the picture again is nearly all the work of a sealed copy, and it is the same every time.
+          assembled: assembleParts(samples, samples.parts),
           legacySamples: { grid, type, labels: squares.map(() => ""), parts: squares.map(bytes) },
         };
       })();
@@ -76,7 +78,7 @@ export class DemoWork {
     const at = `${id}/${idx}/${kind}/v${version}`;
     let p = this.parcels.get(at);
     if (!p) {
-      p = this.work(kind === "first" ? 0 : 1).then(({ file, preview, samples, legacySamples }) => {
+      p = this.work(kind === "first" ? 0 : 1).then(({ file, preview, samples, assembled, legacySamples }) => {
         const chosen = version === 3 ? samples : legacySamples;
         const pieces = chosen.parts.reduce((n, s) => n + Math.ceil(s.length / PARCEL_PIECE_BYTES), 0);
         const spoil =
@@ -94,6 +96,7 @@ export class DemoWork {
           file,
           preview: { bytes: preview, type: "image/webp" },
           samples: chosen,
+          ...(version === 3 ? { assembled } : {}),
           v: version,
           linkSecret: DEMO_LINK_SECRET,
           keyHex: this.keyHex(id, idx),
