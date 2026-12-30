@@ -287,6 +287,8 @@ export interface FxQuoteJson {
   pay_amount_stroops: string;
   oracle_timestamp: string;
   ledger_sequence: number;
+  /** False while no fresh second price confirms the first one. */
+  confirmed?: boolean;
 }
 
 /**

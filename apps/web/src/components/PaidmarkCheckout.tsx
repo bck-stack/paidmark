@@ -15,7 +15,7 @@ export function PaidmarkCheckout({ invoiceId, linkSecret = "", buttonOnly = fals
   const place = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const script = document.createElement("script");
-    script.src = `${origin}/embed/paidmark-button.js`;
+    script.src = `${origin.replace(/\/+$/, "")}/embed/paidmark-button.js`;
     script.dataset.invoice = String(invoiceId);
     if (!buttonOnly) script.dataset.locked = linkSecret;
     place.current!.replaceChildren(script);

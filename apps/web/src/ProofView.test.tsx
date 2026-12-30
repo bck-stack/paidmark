@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { sha256HexOf } from "@paidmark/sdk/browser";
+import { hexToBytes, sha256HexOf } from "@paidmark/sdk/browser";
+import { FIELD, purposeHash, samePurpose } from "@paidmark/sdk/income";
 import { ModeProvider } from "./mode";
 import { ProofView } from "./ProofView";
 import { mockFetch } from "./test/fetchMock";
@@ -31,6 +32,12 @@ it("re-checks the purpose when the #for= fragment changes without a reload", asy
     </ModeProvider>,
   );
   await waitFor(() => expect(screen.getByTestId("proof-purpose").textContent).toContain("These words belong to the proof"));
+  // The proof fixes a purpose only as a field element, so whoever sends it first cannot change what it says.
+  const digest = await purposeHash("Rent for 12 Oak St");
+  const value = BigInt(`0x${purposeHex}`);
+  const alias = value >= FIELD ? value - FIELD : value + FIELD;
+  expect(samePurpose(digest, hexToBytes(alias.toString(16).padStart(64, "0")))).toBe(true);
+  expect(samePurpose(digest, hexToBytes((alias ^ 1n).toString(16).padStart(64, "0")))).toBe(false);
   window.location.hash = "#for=Bank%20Loan";
   window.dispatchEvent(new HashChangeEvent("hashchange"));
   await waitFor(() => expect(screen.getByTestId("proof-purpose").textContent).toContain("This proof was made for somebody else"));

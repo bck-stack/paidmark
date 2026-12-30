@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-HHuskPmZXUZy85NhBNmzsNUhaxni3GgdIa+L4n5fyRw='; style-src 'sha256-b7g7m4tjHDywlgUn7U5dIGmulDZZ0qp7/0IikllMlig='; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-oLqVeggfLhvn/VnV5pXtYXmErhfsFkoC2EK+uz4VU7w='; style-src 'sha256-b7g7m4tjHDywlgUn7U5dIGmulDZZ0qp7/0IikllMlig='; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Paidmark Offline Refund Exit</title>
@@ -110,7 +110,7 @@ var VERSION_SEED = 144;
 var VERSION_CONTRACT = 16;
 var VERSION_MUXED_CONTRACT = 176;
 var U64_MAX = (1n << 64n) - 1n;
-var ERRORS = { 8: "Unauthorized", 11: "InvoiceNotFound", 14: "InvalidInvoiceState", 21: "InvoiceNotExpired", 22: "AmountTooLow" };
+var ERRORS = { 8: "Unauthorized", 11: "InvoiceNotFound", 14: "InvalidInvoiceState", 21: "InvoiceNotExpired", 22: "AmountTooLow", 29: "MilestonePendingReview", 30: "MilestoneDisputed", 43: "AwardPending" };
 
 function crc16Xmodem(bytes) {
   var crc = 0;
@@ -280,7 +280,7 @@ function analyzeInvoice(input, nowSecs) {
   if (status === "Completed") message = "Nothing to reclaim: every milestone was released and paid out to the split recipients.";
   else if (status === "Refunded") message = "Already refunded: " + formatE7(refunded) + " " + asset + " went back to the payer.";
   else if (!expired) message = "refund_expired unlocks after " + expiryIso + " (in " + Math.ceil((expiry - now) / 86400) + " day(s)). Until then it fails with InvoiceNotExpired (#21).";
-  else if (refundable > 0n) message = "refund_expired is available now: it returns " + formatE7(refundable) + " " + asset + " to the bound payer " + payer + ". Anyone can submit it.";
+  else if (refundable > 0n) message = "refund_expired is available now: it returns " + formatE7(refundable) + " " + asset + " to the bound payer " + payer + ". Anyone can submit it. While delivered work is in review it still fails with MilestonePendingReview (#29), in a dispute with MilestoneDisputed (#30).";
   else message = "Expired with nothing escrowed. refund_expired would only close the invoice (0 " + asset + ").";
   return {
     id: String(inv.id),
@@ -422,7 +422,7 @@ if (typeof document !== "undefined") {
           setTimeout(function () { btn.textContent = "Copy"; }, 1200);
         };
         if (navigator.clipboard && window.isSecureContext) {
-          navigator.clipboard.writeText(text).then(done, function () {});
+          navigator.clipboard.writeText(text).then(done, function () { btn.textContent = "Select it and copy"; });
         } else {
           var ta = document.createElement("textarea");
           ta.value = text;

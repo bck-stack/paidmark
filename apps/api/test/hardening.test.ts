@@ -4,7 +4,7 @@ import { CANCEL_CODE_HEX_LEN, RECOVERY_CODE_HEX_LEN, deriveCancelCode, recoveryC
 import { MemoryStore } from "../src/delivery.js";
 import { OfferDesk } from "../src/offer-desk.js";
 import { LiveService, excessRefFor } from "../src/service.js";
-import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, sumInvoiceTransfers, type ContractEventLike } from "../src/transfers.js";
+import { groupInvoiceTransfers, owedToPayer, parseTransferEvent, type ContractEventLike } from "../src/transfers.js";
 import { HttpError } from "../src/types.js";
 import {
   DEMO_USDC_CAP_STROOPS,
@@ -155,10 +155,9 @@ describe("direct W... transfer verification", () => {
       ev(mallory, ESCROW, mapData(5_000n, 1007n), "mallory"),
       ev(payer, ACCOUNT, mapData(999n, 1007n), "other-contract"),
     ];
-    const s = sumInvoiceTransfers(events, { from: payer, escrow: ESCROW, invoiceId: 1007 });
-    expect(s.totalStroops).toBe(1_000n);
-    expect(s.txHashes.sort()).toEqual(["t1", "t2"]);
-    expect(sumInvoiceTransfers(events, { from: mallory, escrow: ESCROW, invoiceId: 1008 }).totalStroops).toBe(0n);
+    const rows = groupInvoiceTransfers(events, { from: payer, escrow: ESCROW, invoiceId: 1007 });
+    expect(rows.map((r) => [r.txHash, r.amountStroops])).toEqual([["t1", 600n], ["t2", 400n]]);
+    expect(groupInvoiceTransfers(events, { from: mallory, escrow: ESCROW, invoiceId: 1008 })).toEqual([]);
   });
 });
 
@@ -199,7 +198,7 @@ interface Read {
 
 function harness(
   signer: { guardian: string | null; rp_id_hash?: string | null },
-  opts: { recovery?: { credential_id: string; public_key: string; ready_at: string }; arbiter?: string; reconciled?: string[]; refunded?: string[]; unallocated?: string; reconcileOk?: boolean } = {},
+  opts: { recovery?: { credential_id: string; public_key: string; ready_at: string }; arbiter?: string; reconciled?: string[]; refunded?: string[]; unallocated?: string; reconcileOk?: boolean; locks?: string } = {},
 ) {
   const sponsor = Keypair.random();
   const channel = Keypair.random();
@@ -235,6 +234,7 @@ function harness(
       const { PaidmarkContractError } = await import("@paidmark/sdk");
       throw new PaidmarkContractError("HostError: Error(Contract, #15)");
     }
+    if (method === "reconcile_direct_muxed_deposit") return { value: { funded_amount: opts.locks ?? opts.unallocated ?? "0", discount_amount: "0" }, cpuInstructions: 1 };
     if (method === "get_recovery") return { value: opts.recovery ?? null, cpuInstructions: 1 };
     if (method === "get_signer") {
       return {
@@ -558,6 +558,24 @@ describe("LiveService arbiter reconcile and cancel authorization", () => {
   });
 });
 
+describe("every prepared action has a way to be sent", () => {
+  it("the old key stops a running recovery through the server", async () => {
+    const h = harness({ guardian: "GUARDIAN" });
+    const chain = h.svc.chain as unknown as Record<string, unknown>;
+    chain.prepareInvoke = async (_: unknown, signer: string) => ({ payload: new Uint8Array(32), validUntil: 9, preimageXdr: "", signer });
+    const sent: string[] = [];
+    h.s.beside = async (lane: string) => {
+      sent.push(lane);
+      return { hash: "cd".repeat(32), ledger: 2, returnValue: null, cpuInstructions: 1, checkAuthCpuInstructions: 1, feeBumped: true, feeSource: "", feeChargedStroops: 1, explorerUrl: "x" };
+    };
+    const { requestId } = await h.svc.prepareCancelRecovery(ACCOUNT);
+    const sig = { signatureHex64: "00".repeat(64), authenticatorDataHex: "00".repeat(37), clientDataJsonBase64: "e30" };
+    const r = await h.svc.submitPrepared(requestId, sig);
+    expect(r).toMatchObject({ action: "cancel-recovery", signedBy: "passkey", txHash: "cd".repeat(32) });
+    expect(sent).toEqual([ACCOUNT]);
+  });
+});
+
 describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => {
   const payer = Keypair.random().publicKey();
   const t1 = "a1".repeat(32);
@@ -668,6 +686,38 @@ describe("LiveService refund_unallocated_deposit (unallocated deposits)", () => 
     moved.s.readInvoice = async () => draft({ expiry_ts: String(Math.floor(Date.now() / 1000) + 86_400) });
     (moved.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 700n, 120]]);
     expect((await moved.svc.refundUnallocated(1010, { payer })).refundedStroops).toBe("700");
+  });
+
+  it("never counts a transfer that went back already towards a new payment", async () => {
+    const open = { expiry_ts: String(Math.floor(Date.now() / 1000) + 86_400) };
+    // 600 came and went back, 600 came again: the price of 1000 is not here, even when others left money in the contract.
+    const back = harness({ guardian: null }, { unallocated: "5000", locks: "1000", refunded: [t1] });
+    back.s.readInvoice = async () => draft(open);
+    back.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
+    (back.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 600n, 120], [t2, 600n, 130]]);
+    expect(await codeOf(back.svc.reconcile(1010, { payer }))).toBe("PayerNotVerified");
+    expect(back.relayed).toHaveLength(0);
+
+    const paid = harness({ guardian: null }, { unallocated: "1000", refunded: [t1] });
+    paid.s.readInvoice = async () => draft(open);
+    paid.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
+    (paid.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 600n, 120], [t2, 1000n, 130]]);
+    await codeOf(paid.svc.reconcile(1010, { payer }));
+    expect(paid.relayed.map((x) => x.method)).toEqual(["reconcile_direct_muxed_deposit"]);
+  });
+
+  it("takes a deposit that the rate left a little short, but never with money of others", async () => {
+    const open = { expiry_ts: String(Math.floor(Date.now() / 1000) + 86_400) };
+    const run = async (locks: string) => {
+      const h = harness({ guardian: null }, { unallocated: "5000", locks });
+      h.s.readInvoice = async () => draft(open);
+      h.s.liveQuote = async () => ({ pay_amount_stroops: "1000" });
+      (h.svc.chain as unknown as Record<string, unknown>).server = events([[t1, 995n, 120]]);
+      return [await codeOf(h.svc.reconcile(1010, { payer })), await codeOf(h.svc.refundUnallocated(1010, { payer }))];
+    };
+    // Either way one of the two calls moves the money, so a deposit is never stuck between them.
+    expect(await run("995")).toEqual(["resolved", "ReconcilableDeposit"]);
+    expect(await run("1000")).toEqual(["PayerNotVerified", "resolved"]);
   });
 
   it("refuses an unverified sender and a foreign arbiter", async () => {

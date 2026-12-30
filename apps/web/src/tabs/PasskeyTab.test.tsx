@@ -102,5 +102,15 @@ describe("PasskeyTab recovery", () => {
     const file = parseRecoveryFile(text.mock.calls[0]![0]);
     expect(file).toMatchObject({ account: MY_PASSKEY, rpId: "localhost" });
     expect(Keypair.fromSecret(file.recoveryKey!).publicKey()).toBe(body.guardian);
+    // Telegram may drop the download without a word, so the page does not call the file saved there. jsdom has no object URLs.
+    Object.assign(URL, { createObjectURL: () => "blob:file", revokeObjectURL: () => undefined });
+    document.documentElement.dataset.tg = "1";
+    try {
+      fireEvent.click(screen.getByTestId("save-recovery-file"));
+      expect(screen.getByTestId("recovery-file-check").textContent).toContain("Copy its text");
+      expect(screen.getByTestId("recovery-file").textContent).toContain("Save your recovery file now");
+    } finally {
+      delete document.documentElement.dataset.tg;
+    }
   }, 20_000);
 });

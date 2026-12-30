@@ -54,23 +54,6 @@ export function parseTransferEvent(e: ContractEventLike): ParsedTransfer | null 
   return null;
 }
 
-/** Total sent by `from` to `escrow` for invoice `invoiceId`, and the tx hashes. */
-export function sumInvoiceTransfers(
-  events: ContractEventLike[],
-  match: { from: string; escrow: string; invoiceId: number | string },
-): { totalStroops: bigint; txHashes: string[] } {
-  let total = 0n;
-  const hashes = new Set<string>();
-  for (const e of events) {
-    const t = parseTransferEvent(e);
-    if (!t || t.from !== match.from || t.to !== match.escrow || t.toMuxedId !== String(match.invoiceId)) continue;
-    if (t.amount <= 0n) continue;
-    total += t.amount;
-    hashes.add(t.txHash);
-  }
-  return { totalStroops: total, txHashes: [...hashes] };
-}
-
 /** One verified transfer transaction: `from` sent `amountStroops` to the invoice's W... address. */
 export interface InvoiceTransfer {
   txHash: string;
@@ -135,11 +118,4 @@ export async function listInvoiceTransfers(
   q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
 ): Promise<InvoiceTransfer[]> {
   return groupInvoiceTransfers(await readTransferEvents(chain, q), q);
-}
-
-export async function findInvoiceTransfers(
-  chain: PaidmarkStellar,
-  q: { token: string; from: string; escrow: string; invoiceId: number; startLedger: number },
-): Promise<{ totalStroops: bigint; txHashes: string[] }> {
-  return sumInvoiceTransfers(await readTransferEvents(chain, q), q);
 }

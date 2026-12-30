@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { sha256HexOf } from "@paidmark/sdk/browser";
+import { hexToBytes } from "@paidmark/sdk/browser";
+import { purposeHash, samePurpose } from "@paidmark/sdk/income";
 import { api, explorerContract, type IncomeStatement } from "./api";
 import { PageShell } from "./components/Header";
 import { ErrorNote } from "./components/ui";
@@ -25,10 +26,10 @@ export function ProofView({ id }: { id: number | null }) {
     document.title = "Income proof | Paidmark";
     if (id === null) return;
     let live = true;
-    void Promise.all([api.incomeStatement(id), purpose ? sha256HexOf(new TextEncoder().encode(purpose.trim())) : null]).then(
+    void Promise.all([api.incomeStatement(id), purpose ? purposeHash(purpose) : null]).then(
       ([s, digest]) => {
         if (!live) return;
-        setMade(digest === null ? "not-said" : digest === s.purposeHex ? "for-this" : "for-other");
+        setMade(digest === null ? "not-said" : samePurpose(digest, hexToBytes(s.purposeHex)) ? "for-this" : "for-other");
         setStatement(s);
       },
       (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),

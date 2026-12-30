@@ -5,7 +5,7 @@
  * recovery guardian, anyone could otherwise ask the API to rotate that
  * account's passkey. The deploy response therefore carries a recovery code,
  * `HMAC-SHA256(guardian seed, domain || account)`, and `POST
- * /api/passkey/rotate` only signs as guardian when the caller presents it.
+ * /api/passkey/recover` only signs as guardian when the caller presents it.
  * The code is stateless (it survives API restarts), unique per account and
  * never logged. It is not returned when the account already existed, since
  * credential ids and public keys are public on-chain.

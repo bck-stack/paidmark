@@ -186,7 +186,7 @@ key (API, or the studio's browser) -->  open_delivery(.., file_key)      -->    
 ## Income proofs
 
 ```text
-head(0) = 0          head(n) = Poseidon(head(n-1), usd, paid_at)      one chain per earner, written by the contract
+head(0) = 0          head(n) = Poseidon(head(n-1), usd, paid_at + payer * 2^34)   one chain per earner, written by the contract
 leaf   = Poseidon(owner, head)                                        owner = Poseidon(secret)
 root   = Merkle root over 2^16 leaves                                 in contract storage, old roots stay valid for about a day
 

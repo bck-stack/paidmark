@@ -58,6 +58,9 @@ export const incomeLeaf = (owner: bigint, head: bigint): bigint => poseidon2([ow
 export const incomeNode = (left: bigint, right: bigint): bigint => poseidon2([left, right]);
 export const purposeHash = (text: string): Promise<Uint8Array> => sha256(new TextEncoder().encode(text.trim()));
 
+/** Whether a statement was proven for this purpose. The proof sees a hash only as a field element, so that is what counts. */
+export const samePurpose = (a: Uint8Array, b: Uint8Array): boolean => toField(a) === toField(b);
+
 /** What the payments since a date add up to. */
 export const incomeSince = (payments: CountedPayment[], since: bigint): bigint =>
   payments.filter((p) => p.paidAt >= since).reduce((sum, p) => sum + p.usdE7, 0n);

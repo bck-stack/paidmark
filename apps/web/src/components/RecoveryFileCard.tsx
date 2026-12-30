@@ -2,12 +2,14 @@ import { useState } from "react";
 import { recoveryFileName, recoveryFileText } from "@paidmark/sdk/browser";
 import { recoveryFileOf } from "../passkeyAccount";
 import { download } from "../receipts";
+import { isTelegramMiniApp } from "../telegramWebApp";
 import type { WalletRecord } from "../wallet";
 import { Button, CopyButton } from "./ui";
 
 /** Saves the file that opens this account on another device. Nothing when there is no file to save. */
 export function RecoveryFileCard({ wallet, className = "" }: { wallet: WalletRecord; className?: string }) {
   const [saved, setSaved] = useState(false);
+  const [tried, setTried] = useState(false);
   const file = recoveryFileOf(wallet.meta);
   if (!file) return null;
   const own = Boolean(file.recoveryKey);
@@ -25,7 +27,9 @@ export function RecoveryFileCard({ wallet, className = "" }: { wallet: WalletRec
           variant={own && !saved ? "primary" : "secondary"}
           onClick={() => {
             download(recoveryFileName(file), "application/json", text);
-            setSaved(true);
+            // Telegram may drop a download without a word, so the reminder stays there.
+            setSaved(!isTelegramMiniApp());
+            setTried(true);
           }}
           testId="save-recovery-file"
         >
@@ -33,6 +37,7 @@ export function RecoveryFileCard({ wallet, className = "" }: { wallet: WalletRec
         </Button>
         <CopyButton text={text} label="Copy its text" />
       </div>
+      {tried && !saved && <p className="mt-2 text-[13px]" data-testid="recovery-file-check">No file on this device? Telegram did not pass it on. Copy its text and keep that.</p>}
     </div>
   );
 }

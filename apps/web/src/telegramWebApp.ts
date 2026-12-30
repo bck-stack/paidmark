@@ -6,8 +6,8 @@
  * - a host-provided `window.Telegram.WebApp` object, when one exists;
  * - `window.TelegramWebviewProxy.postEvent(type, json)` in the iOS, Android
  *   and desktop clients;
- * - `window.parent.postMessage(json, "https://web.telegram.org")` when the
- *   app runs in an iframe on Telegram Web.
+ * - `window.parent.postMessage(json, origin)` when the app runs in an iframe
+ *   on Telegram Web, which has several addresses under telegram.org.
  *
  * Only presentation events are sent (`web_app_ready`, `web_app_expand`,
  * `web_app_set_header_color`, `web_app_set_background_color`), and
@@ -18,8 +18,13 @@
 
 /** Paidmark's paper surface (`--color-paper` in index.css). */
 export const TELEGRAM_SURFACE = "#f8f7f4";
-/** Origin Telegram Web uses for the frame that hosts a Mini App. */
-export const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
+const TELEGRAM_WEB_ORIGIN = "https://web.telegram.org";
+
+/** The Telegram Web page that hosts this frame. */
+function parentOrigin(): string {
+  const from = window.location.ancestorOrigins?.[0] ?? (document.referrer ? new URL(document.referrer).origin : "");
+  return /^https:\/\/(?:[a-z0-9-]+\.)*telegram\.org$/i.test(from) ? from : TELEGRAM_WEB_ORIGIN;
+}
 
 const SESSION_KEY = "paidmark.tg";
 
@@ -81,7 +86,7 @@ export function postTelegramEvent(eventType: TelegramEvent, eventData: Record<st
     }
     if (window.parent && window.parent !== window) {
       // A wrong target origin makes the browser drop the message silently.
-      window.parent.postMessage(JSON.stringify({ eventType, eventData }), TELEGRAM_WEB_ORIGIN);
+      window.parent.postMessage(JSON.stringify({ eventType, eventData }), parentOrigin());
       return true;
     }
   } catch {

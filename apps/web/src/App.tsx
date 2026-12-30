@@ -125,7 +125,7 @@ function Page() {
   const standalone = () => {
     if (view === "stats") return <StatsView />;
     if (view === "recover") return <RecoverView wallet={wallet} onWallet={setWallet} />;
-    if (view === "work") return <WorkView onWallet={setWallet} />;
+    if (view === "work") return <WorkView onWallet={setWallet} below={<BelowTheWork state={state} wallet={wallet} />} />;
     if (view === "income") {
       return <IncomeView key={wallet?.meta.accountAddress ?? "none"} wallet={wallet} />;
     }

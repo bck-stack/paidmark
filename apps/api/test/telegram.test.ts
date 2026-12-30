@@ -174,7 +174,9 @@ describe("telegram command parsing", () => {
     expect(bad.webhookSecret).toBe("has spaces");
     expect(bad.publicOrigin).toBeUndefined();
     expect(bad.warnings).toHaveLength(3);
-    expect(telegramConfigFromEnv({ PAIDMARK_TELEGRAM_BOT_TOKEN: FAKE_TOKEN }).warnings[0]).toMatch(/without PAIDMARK_TELEGRAM_WEBHOOK_SECRET/);
+    const open = telegramConfigFromEnv({ PAIDMARK_TELEGRAM_BOT_TOKEN: FAKE_TOKEN });
+    expect(open.botToken).toBeUndefined();
+    expect(open.warnings[0]).toMatch(/needs PAIDMARK_TELEGRAM_WEBHOOK_SECRET/);
     expect(JSON.stringify(bad.warnings)).not.toContain("not-a-token");
   });
 });
@@ -219,7 +221,7 @@ describe("telegram inline keyboards", () => {
     const { buttons } = await card("/start");
     expect(inlineKeyboard(buttons, ORIGIN)).toEqual({
       inline_keyboard: [
-        [{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }],
+        [{ text: "Open the Work as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }],
         [
           { text: "Catch a Broken File", web_app: { url: `${ORIGIN}/?view=work&studio=dishonest&tg=1` } },
           { text: "Prove an Income", web_app: { url: `${ORIGIN}/?view=income&tg=1` } },
@@ -337,6 +339,14 @@ describe("telegram commands", () => {
     expect(r).toMatch(/Prices from Reflector, checked against Chainlink and RedStone, \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d UTC, ledger 6385203/);
   });
 
+  it("/quote claims no second source while none has a fresh price", async () => {
+    const q = await stub.quote("EUR", "25", "XLM");
+    vi.spyOn(stub, "quote").mockResolvedValueOnce({ ...q, confirmed: false });
+    const r = await reply("/quote 25 EUR");
+    expect(r).toContain("the second source has no fresh price right now");
+    expect(r).not.toContain("checked against");
+  });
+
   it("/quote names the exact oracle sources used by paidmark-fx-guard for each pair", async () => {
     const eurXlm = await reply("/quote 25 EUR XLM");
     expect(eurXlm).toContain("Reflector");
@@ -403,6 +413,10 @@ describe("telegram commands", () => {
     const r = await reply("/invoice 1003");
     expect(r).toContain("1. Delivery (50%): disputed");
     expect(r).toContain("(50%): delivered, the client is looking");
+    vi.spyOn(stub, "getInvoice").mockResolvedValueOnce({ ...d, milestoneReview: [review(0, { awarded_at: "1797990100", opened_at: "1797990110" }), review(1, { awarded_at: "1797990100", opened_at: "0" })] } as never);
+    const approved = await reply("/invoice 1003");
+    expect(approved).toContain("1. Delivery (50%): approved, the file is open\n");
+    expect(approved).toContain("(50%): approved, the file is opening");
   });
 
   it("/invoice shows Completed, Draft and Partially Released states with plain labels", async () => {
@@ -572,7 +586,7 @@ describe("POST /api/telegram/webhook", () => {
   it("binds web_app buttons to the forwarded https origin", async () => {
     const j = await (await hook(bases.open!, update("/start"), undefined, HTTPS)).json();
     expect(j.miniAppButtons).toBe(true);
-    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Pay an Invoice as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }]);
+    expect(j.replyMarkup.inline_keyboard[0]).toEqual([{ text: "Open the Work as the Client", web_app: { url: `${ORIGIN}/?tg=1` } }]);
     expect(j.replyMarkup.inline_keyboard[2][0]).toEqual({ text: "Bill a Client", web_app: { url: `${ORIGIN}/?tab=invoice&tg=1` } });
   });
 

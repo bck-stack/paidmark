@@ -277,7 +277,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
   );
   return (
     <div className="min-h-screen">
-      <HeaderBar width="max-w-[1080px]" brand={<Brand size={28} href={front ? undefined : withMode("/", mode)} />} aside={front ? <ModeToggle /> : undefined}>
+      <HeaderBar width="max-w-[1080px]" brand={<Brand size={28} href={front ? undefined : withMode("/", mode)} />} aside={<ModeToggle />}>
         <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-semibold text-ink-soft" aria-label="Main">
           <a href={withMode("/?tab=invoice", mode)} className="hover:text-ink" data-testid="menu-studio">
             For studios
@@ -377,8 +377,8 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
             </aside>
           </div>
         )}
-        {(front || paid || none) && !cheats && <DishonestStudio />}
-        {(front || paid || returned || none) && <WrongPayment />}
+        {!cheats && <DishonestStudio />}
+        <WrongPayment />
         {below}
       </main>
     </div>

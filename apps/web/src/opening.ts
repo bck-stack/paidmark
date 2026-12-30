@@ -151,7 +151,8 @@ async function run(key: string, job: OpenJob): Promise<void> {
       }
       set(key, { step: "open", file: opened.file, loose: opened.loose });
     }
-    const secret = job.undecided ? await secretFor(id, idx, job.confirm) : null;
+    // This device vouches only for a file that it could put together.
+    const secret = job.undecided && !openings.get(key)?.loose ? await secretFor(id, idx, job.confirm) : null;
     if (!secret) return;
     set(key, { money: "sending" });
     try {

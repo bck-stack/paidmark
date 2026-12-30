@@ -222,6 +222,18 @@ describe("what the client sees", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
+  it("does not vouch for parts that make no file, and hands them all over", async () => {
+    await make({ v: 3, samples: { ...SAMPLES, type: "image/png" }, assembled: PARTS[0]!, keyAt: "studio" });
+    answer(view());
+    parts();
+    vi.spyOn(api, "parcelKey").mockResolvedValue({ keyHex: parcel.keyHex, waitsFor: null });
+    const settle = vi.spyOn(api, "settle");
+    show(approved(await newConfirmation(1052, 0)));
+    await screen.findByTestId("parcel-loose-0");
+    expect(text("parcel-money-0")).toContain("The contract pays the studio at");
+    expect(settle).not.toHaveBeenCalled();
+  });
+
   it("after a dispute the page names the split both sides settled on", async () => {
     answer(view());
     parts();

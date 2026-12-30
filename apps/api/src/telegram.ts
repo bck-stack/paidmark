@@ -94,14 +94,12 @@ export function telegramConfigFromEnv(env: Record<string, string | undefined>): 
   let botToken: string | undefined;
   let publicOrigin: string | undefined;
   if (token) {
-    if (TOKEN_RE.test(token)) botToken = token;
+    if (TOKEN_RE.test(token) && secret) botToken = token;
+    else if (TOKEN_RE.test(token)) warnings.push("PAIDMARK_TELEGRAM_BOT_TOKEN needs PAIDMARK_TELEGRAM_WEBHOOK_SECRET, so that only Telegram can post updates; Telegram replies are disabled");
     else warnings.push("PAIDMARK_TELEGRAM_BOT_TOKEN does not look like a Bot API token; Telegram replies are disabled");
   }
   if (secret && !SECRET_RE.test(secret)) {
     warnings.push("PAIDMARK_TELEGRAM_WEBHOOK_SECRET should be 1 to 256 characters of A-Z, a-z, 0-9, _ or -; Telegram will reject it in setWebhook");
-  }
-  if (botToken && !secret) {
-    warnings.push("PAIDMARK_TELEGRAM_BOT_TOKEN is set without PAIDMARK_TELEGRAM_WEBHOOK_SECRET; anyone can post updates to /api/telegram/webhook");
   }
   if (origin) {
     if (ORIGIN_RE.test(origin)) publicOrigin = origin.toLowerCase();
@@ -216,7 +214,7 @@ const QUICK_ROW: ButtonSpec[] = [
   callback("Live Stats", "cb:stats"),
 ];
 const START_BUTTONS: ButtonSpec[][] = [
-  [webApp("Pay an Invoice as the Client", "/?tg=1")],
+  [webApp("Open the Work as the Client", "/?tg=1")],
   [webApp("Catch a Broken File", "/?view=work&studio=dishonest&tg=1"), webApp("Prove an Income", "/?view=income&tg=1")],
   [webApp("Bill a Client", "/?tab=invoice&tg=1"), webApp("See a Receipt", "/?receipt=1001&tg=1")],
   QUICK_ROW,
@@ -275,7 +273,7 @@ export const START_TEXT = [
   "",
   "Bill in euros and send one link. Your client sees the finished work, but locked. One press with a finger opens it, and the contract pays you once the file is the one you promised. If it is not, the money goes back.",
   "",
-  "Try it as the client: press the first button and pay a 2 EUR invoice with test money.",
+  "Try it as the client: press the first button. A 2 EUR logo is finished and paid with test money, and it opens when you approve.",
   TERMINAL_LINE,
   "",
   "Or ask here: /quote 250 EUR USDC, /invoice 1003, /stats, /proofs, /help",
@@ -333,7 +331,8 @@ async function exampleCard(show: (service: ApiService, args: string[]) => Promis
   return { ...shown, reply: `${shown.reply}\n\n<i>This is an example. ${usage}</i>` };
 }
 
-function quoteSources(currency: string, pay: string): string {
+function quoteSources(currency: string, pay: string, confirmed: boolean | undefined): string {
+  if (confirmed === false) return "Prices from Reflector; the second source has no fresh price right now";
   if (currency === "EUR" && pay === "EURC") return "Prices from Reflector, checked against Chainlink";
   if (currency === "EUR") return "Prices from Reflector, checked against Chainlink and RedStone";
   return "Prices from Reflector, checked against RedStone";
@@ -370,7 +369,7 @@ async function quoteCard(service: ApiService, args: string[]): Promise<Omit<BotC
       `Prices: ${escapeHtml(q.invoice_currency)} ${usd(q.invoice_price_e7, 4)}, ${paySymbol} ${usd(q.pay_usd_e7, 4)}`,
       `Invoice value: ${usd(q.invoice_usd_e7)}`,
       "Paidmark adds nothing to the rate, and the network fee is paid for you.",
-      `${quoteSources(currency, pay)}, ${when(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
+      `${quoteSources(currency, pay, q.confirmed)}, ${when(q.oracle_timestamp)}, ledger ${escapeHtml(q.ledger_sequence)}`,
     ].join("\n"),
     [[webApp("Create Invoice in Paidmark", "/?tg=1&tab=invoice")], [callback(`Switch to ${other}`, `cb:quote:${amount}:${currency}:${other}`)]],
   );
@@ -410,7 +409,10 @@ async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<Bo
   lines.push("", `<b>Milestones</b> (${released} of ${inv.milestones.length} released)`);
   const stateOf = (i: number): string => {
     const review = milestoneReview?.find((r) => r.milestone_index === i);
-    return inv.released[i] ? "released" : review?.disputed ? "disputed" : review && review.delivered_at !== "0" ? "delivered, the client is looking" : "pending";
+    if (inv.released[i]) return "released";
+    if (Number(review?.opened_at ?? 0) > 0) return "approved, the file is open";
+    if (Number(review?.awarded_at ?? 0) > 0) return "approved, the file is opening";
+    return review?.disputed ? "disputed" : review && review.delivered_at !== "0" ? "delivered, the client is looking" : "pending";
   };
   inv.milestones.forEach((m, i) => lines.push(`${i + 1}. ${escapeHtml(m.label)} (${pct(m.bps)}): ${stateOf(i)}`));
   lines.push("", `Split: ${inv.splits.map((s) => pct(s.bps)).join(" / ")} across ${inv.splits.length} recipient${inv.splits.length === 1 ? "" : "s"}`);

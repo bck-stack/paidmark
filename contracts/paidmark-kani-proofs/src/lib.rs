@@ -21,11 +21,12 @@ mod proofs {
 
     /// Proves that `bps_share` floors strictly within `[0, amount]` for any valid basis points `0..=10_000`.
     #[kani::proof]
+    #[kani::solver(kissat)]
     fn prove_bps_share_bounded_floor() {
-        let amount_u8: u8 = kani::any();
+        let amount_u16: u16 = kani::any();
         let bps: u16 = kani::any();
         kani::assume(bps <= 10_000);
-        let amount = amount_u8 as i128;
+        let amount = amount_u16 as i128;
 
         let share = bps_share(amount, bps as u32).unwrap();
         assert!(share >= 0 && share <= amount);
@@ -95,17 +96,18 @@ mod proofs {
     }
 
     /// Proves that `within_slippage` accepts a live quote if and only if its distance from the
-    /// recorded quote is at most `max_bps / 10_000` of the recorded quote.
+    /// recorded quote is at most `max_bps / 10_000` of the recorded quote, for every pair of `u64` prices.
     #[kani::proof]
+    #[kani::solver(kissat)]
     fn prove_within_slippage_exact_band() {
-        let quoted_u8: u8 = kani::any();
-        let live_u8: u8 = kani::any();
+        let quoted_u64: u64 = kani::any();
+        let live_u64: u64 = kani::any();
         let max_bps: u16 = kani::any();
-        kani::assume(quoted_u8 > 0);
-        kani::assume(live_u8 > 0);
+        kani::assume(quoted_u64 > 0);
+        kani::assume(live_u64 > 0);
         kani::assume(max_bps <= 10_000);
-        let quoted = quoted_u8 as i128;
-        let live = live_u8 as i128;
+        let quoted = quoted_u64 as i128;
+        let live = live_u64 as i128;
 
         let ok = within_slippage(quoted, live, max_bps as u32).unwrap();
         let diff = if live >= quoted {

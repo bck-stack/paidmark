@@ -40,7 +40,7 @@ const READY_INVOICE = {
 /** Most milestones an invoice can have, as in the escrow contract. */
 const MAX_MILESTONES = 5;
 /** Actions submitted through the generic `submitPrepared`. */
-const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal", "income"]);
+const GENERIC_ACTIONS = new Set<Pending["action"]>(["fund", "release", "deliver", "dispute", "resolve", "offer", "seal", "income", "cancel-recovery"]);
 
 /** `Option<FileLock>` of the escrow. */
 const fileLock = (keyHash?: string, piecesRoot?: string): xdr.ScVal =>

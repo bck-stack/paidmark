@@ -22,9 +22,10 @@ import {
   type InvokeResult,
   type AuthSigner,
   type WebAuthnSigDataJson,
+  type xdr,
 } from "@paidmark/sdk";
 import { assertDemoFundingCap, withinDemoFundingCap } from "../demo-limits.js";
-import { findInvoiceTransfers, listInvoiceTransfers, owedToPayer } from "../transfers.js";
+import { listInvoiceTransfers, owedToPayer, type InvoiceTransfer } from "../transfers.js";
 import {
   HttpError,
   type DepositBoxInfo,
@@ -366,7 +367,7 @@ export abstract class Payments extends Invoices {
    * each usable once. A contract cannot see who sent a past transfer or
    * which muxed id it carried, so the arbiter checks it here first: a CAP-67
    * SAC `transfer` event from the payer to the escrow with
-   * `to_muxed_id == invoice id`, adding up to the live quote.
+   * `to_muxed_id == invoice id`, adding up to what the contract would lock.
    */
   async reconcile(id: number, input: ReconcileInput): Promise<ReconcileResult> {
     const inv = this.inPayToken(await this.readInvoice(id), input.pay);
@@ -381,12 +382,13 @@ export abstract class Payments extends Invoices {
     }
     await this.requireManagedArbiter("reconcile direct deposits", "reconcile_direct_muxed_deposit");
 
-    // The arbiter's duty before signing: the payer must really have sent at
-    // least the live quote to this invoice's W... address.
+    // The arbiter's duty before signing: the payer must really have sent what
+    // the contract would lock to this invoice's W... address, in transfers
+    // that were not returned or matched before.
     const live = BigInt((await this.liveQuote(id, inv.pay_symbol)).pay_amount_stroops);
-    let found: { totalStroops: bigint; txHashes: string[] };
+    let sent: InvoiceTransfer[];
     try {
-      found = await findInvoiceTransfers(this.chain, {
+      sent = await listInvoiceTransfers(this.chain, {
         token: inv.pay_token,
         from: payer,
         escrow: this.escrowId(),
@@ -396,35 +398,33 @@ export abstract class Payments extends Invoices {
     } catch (e) {
       throw new HttpError(502, `could not read transfer events to verify the payer: ${errorMessage(e)}`, "UpstreamError");
     }
-    if (found.totalStroops < live) {
+    const used = await Promise.all(
+      sent.map(async (t) => (await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(t.txHash))])).value != null),
+    );
+    const fresh = sent.filter((_, i) => !used[i]);
+    if (sent.length > 0 && fresh.length === 0) {
+      throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
+    }
+    const total = fresh.reduce((a, t) => a + t.amountStroops, 0n);
+    const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(fresh[0]?.txHash ?? "00".repeat(32)))];
+    // The contract takes a deposit that the rate left a little short, but it sees only the pool of all deposits.
+    const lock = await this.directLock(args).catch((e: unknown) => contractErrorName(e));
+    if (total === 0n || (total < live ? typeof lock === "string" || lock > total : typeof lock !== "string" && lock > total)) {
       throw new HttpError(
         403,
-        `no transfers from ${payer} to ${w} covering the live quote were found (${found.totalStroops} of ${live} stroops); the arbiter only reconciles a deposit whose transfer event names this invoice`,
+        `no transfers from ${payer} to ${w} covering the live quote were found (${total} of ${live} stroops); the arbiter only reconciles a deposit whose transfer event names this invoice`,
         "PayerNotVerified",
       );
     }
-    let txRef: string | null = null;
-    for (const h of found.txHashes) {
-      if ((await this.chain.read<string | number | null>(this.escrowId(), "get_reconciled_tx", [scv.bytes(hexToBytes(h))])).value == null) {
-        txRef = h;
-        break;
-      }
-    }
-    if (!txRef) {
-      throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled`, "TxAlreadyReconciled");
-    }
-    const args = [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(txRef))];
-    try {
-      await this.chain.read(this.escrowId(), "reconcile_direct_muxed_deposit", args);
-    } catch (e) {
-      const rejected = contractErrorName(e);
+    const txRef = fresh[0]!.txHash;
+    if (typeof lock === "string") {
       const hint =
-        rejected === "AmountTooLow"
+        lock === "AmountTooLow"
           ? `: no unallocated deposit of at least the live quote has reached ${w} yet`
-          : rejected === "Unauthorized"
+          : lock === "Unauthorized"
             ? `: the invoice is bound to a different payer`
             : "";
-      throw new HttpError(422, `reconcile_direct_muxed_deposit rejected in simulation: ${rejected}${hint}`, rejected);
+      throw new HttpError(422, `reconcile_direct_muxed_deposit rejected in simulation: ${lock}${hint}`, lock);
     }
     // Authorized by the escrow arbiter key; the payer never signs.
     const signers: Record<string, AuthSigner> = { [this.arbiter.publicKey()]: this.arbiter };
@@ -443,6 +443,12 @@ export abstract class Payments extends Invoices {
       fundingMethod: after.funding_method,
       lockedRate: after.locked_fx_rate_e7,
     };
+  }
+
+  /** What `reconcile_direct_muxed_deposit` would take out of the pool, an early payment discount included. */
+  private async directLock(args: xdr.ScVal[]): Promise<bigint> {
+    const after = (await this.chain.read<InvoiceJson>(this.escrowId(), "reconcile_direct_muxed_deposit", args)).value;
+    return BigInt(after.funded_amount) + BigInt(after.discount_amount);
   }
 
   /**
@@ -492,12 +498,11 @@ export abstract class Payments extends Invoices {
     const pick = fresh ? { ref: fresh.txHash, kind: "transfer" as const, row: fresh } : excess ? { ref: excess.excessRef, kind: "excess" as const, row: excess } : null;
     if (!pick) throw new HttpError(409, `every transfer from ${payer} to ${w} was already reconciled or refunded`, "TxAlreadyReconciled");
     if (inv.status === "Draft" && pick.kind === "transfer" && Date.now() / 1000 <= Number(inv.expiry_ts)) {
-      const canFund = await this.chain
-        .read(this.escrowId(), "reconcile_direct_muxed_deposit", [scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(pick.ref))])
-        .then(
-          () => true,
-          () => false,
-        );
+      const unused = rows.filter((r) => r.reg === null).reduce((a, r) => a + r.amountStroops, 0n);
+      const canFund = await this.directLock([scv.u64(id), scv.address(payer), scv.symbol(inv.pay_symbol), scv.bytes(hexToBytes(pick.ref))]).then(
+        (lock) => lock <= unused,
+        () => false,
+      );
       if (canFund) {
         throw new HttpError(409, `the deposit from ${payer} can still fund invoice ${id}; reconcile it with POST /api/invoices/${id}/reconcile instead of refunding it`, "ReconcilableDeposit");
       }

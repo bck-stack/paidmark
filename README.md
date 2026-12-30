@@ -60,7 +60,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 **Your client needs no wallet.** Face ID or a fingerprint on their own phone approves the work, and the network fee is sponsored: [one such approval](https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7). There is no window to wait for. The device checks every piece, and the studio is paid in the same press: [one such payment](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8).
 
-**The file is checked to the byte, and not only a picture.** PDFs, recordings, slides, code and archives can be locked too. Before paying, the client opens parts of their own choice, and each one is compared with the ledger. Later, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
+**The file is checked to the byte, and not only a picture.** WAV recordings, code and archives are cut into the very parts a client tries before paying, so good samples cannot hide an empty file. PDFs, slides and films can be locked too, with sample pages or clips beside them. The client picks the parts, and each one is compared with the ledger. After the payment, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
 
 [![The client's device opens 42 pieces and finds that piece 18 is not what was promised. The contract opens that piece too, and 17.8010198 XLM go back to the client.](docs/images/broken-piece.webp)](https://paidmark.onrender.com/?view=work)
 
@@ -159,7 +159,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (944 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (949 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a rate outside the agreed band is refused, whatever two 64-bit prices come in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 
