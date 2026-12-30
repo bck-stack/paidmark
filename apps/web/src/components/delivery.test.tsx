@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { base64Encode, bytesToHex, makeParcel, parcelHash, sampleKeys, sealedSample, sha256HexOf, unpackParcel, type Parcel } from "@paidmark/sdk/browser";
+import { base64Encode, bytesToHex, coverParcel, makeParcel, parcelHash, sampleKeys, sealedSample, sha256HexOf, unpackParcel, type Parcel } from "@paidmark/sdk/browser";
 import { api, type MilestoneReview, type OpenSamples, type ParcelView } from "../api";
 import { ensureLinkSecret, linkSecret } from "../clientLink";
 import { forgetOpenings, newConfirmation } from "../opening";
@@ -322,6 +322,19 @@ describe("what the client sees", () => {
     show();
     fireEvent.click(await screen.findByTestId("sample-0-3"));
     expect((await screen.findByTestId("parcel-problem-0")).textContent).toContain("Do not approve this: square 4 is not the one the studio fixed before you chose");
+  });
+
+  it("takes the pieces of a sample from its own copy when the server cannot see the file", async () => {
+    const secret = ensureLinkSecret(1052);
+    const text = Array.from({ length: 4 }, (_, i) => `part ${i} of a private file`);
+    await make({ name: "notes.txt", type: "text/plain", preview: null, linkSecret: secret, samples: { grid: null, type: "text/plain", labels: ["a", "b", "c", "d"], parts: text.map((t) => new TextEncoder().encode(t)), whole: true } });
+    const covered = await coverParcel(parcel, secret);
+    answer(view({ preview: null, samples: { opened: [], waiting: [], left: 2 } }));
+    vi.spyOn(api, "parcelPart").mockImplementation(async (_id, _idx, part) => new Uint8Array(part === "leaves" ? parcel.leaves : covered.sealed));
+    vi.spyOn(api, "openSample").mockResolvedValue({ opened: [{ ...handOut(2), sealed: "" }], waiting: [], left: 1 });
+    show();
+    fireEvent.click(await screen.findByTestId("sample-0-2"));
+    expect((await screen.findByTestId("sample-big-0")).textContent).toContain("part 2 of a private file");
   });
 
   it("shows the words of a text part, and waits for a studio that keeps its key", async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { base64UrlDecode, freeSamples, isWav, movieSample, openSample, partProblem, placeSample, playableMp3, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
+import { base64UrlDecode, freeSamples, isWav, movieSample, openSample, partProblem, placeSample, playableMp3, sealedSample, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
 import { api, type OpenSamples } from "../api";
-import { piecesOf } from "../lockedFile";
+import { piecesOf, sealedFile } from "../lockedFile";
 import { downloadBytes } from "../receipts";
 import { isTelegramMiniApp } from "../telegramWebApp";
 import { ErrorNote } from "./ui";
@@ -91,9 +91,11 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
     if (!missing.length) return;
     void piecesOf(id, slip).then(
       async (leaves) => {
+        const own = missing.some((o) => !o.sealed) ? (await sealedFile(id, slip)).bytes : null;
+        if (!live) return;
         const next: Shown[] = [];
         for (const { n, sealed, keys } of missing) {
-          const bytes = openSample(slip, leaves, n, base64UrlDecode(sealed), keys);
+          const bytes = openSample(slip, leaves, n, sealed ? base64UrlDecode(sealed) : sealedSample(slip, own!, n), keys);
           if (!live) return;
           if (!bytes) return onWrong(`${sampleName(samples, n)} is not the one the studio fixed before you chose`);
           const odd = partProblem(slip, n, bytes);

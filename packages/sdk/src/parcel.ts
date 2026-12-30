@@ -17,7 +17,7 @@
  * Browser-safe: Web Crypto and plain JavaScript only.
  */
 import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesEqual, bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
+import { base64UrlEncode, bytesEqual, bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
 import { assemblePng, decodeSquare } from "./png.js";
 import { isMp3Clip } from "./mp3.js";
 import { piecesOfRuns, type PartOfFile } from "./pieces.js";
@@ -101,8 +101,9 @@ export interface Parcel {
   preview: Uint8Array;
   /** 64 bytes for every piece: SHA-256 as sealed, SHA-256 as opened. */
   leaves: Uint8Array;
-  /** The samples, then the file, all sealed; as long as both together. */
+  /** The samples, then the file, all sealed; as long as both together. With `covered`, all of it under the second lock. */
   sealed: Uint8Array;
+  covered?: boolean;
 }
 
 /** What `prove_bad_piece` takes. */
@@ -121,6 +122,53 @@ const PIECE_TYPES = new Set(["application/pdf", "video/mp4", "audio/mp4"]);
 const HASH = /^[0-9a-f]{64}$/;
 
 export const sha256HexOf = async (bytes: Uint8Array): Promise<string> => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))));
+
+/** Secrets of links whose files this service cannot open begin like this. */
+const PRIVATE = "p_";
+/** What a covered file is longer than the sealed one: 12 bytes to begin with, 16 that prove nothing was changed. */
+export const COVER_BYTES = 28;
+
+/** A new secret for a client's link. */
+export function newLinkSecret(): string {
+  return `${PRIVATE}${base64UrlEncode(crypto.getRandomValues(new Uint8Array(18)))}`;
+}
+
+const fromLink = (use: string, secret: string): Promise<ArrayBuffer> => crypto.subtle.digest("SHA-256", new TextEncoder().encode(`paidmark-link-${use}|${secret}`));
+
+/**
+ * What a page shows the server to be let in. It comes from the link's secret,
+ * but the secret does not come back from it, so the server never holds what
+ * lifts the cover of the file.
+ */
+export const linkPass = async (secret: string): Promise<string> => (secret.startsWith(PRIVATE) ? base64UrlEncode(new Uint8Array(await fromLink("pass", secret))) : secret);
+
+const coverKey = async (secret: string): Promise<CryptoKey> => crypto.subtle.importKey("raw", await fromLink("cover", secret), "AES-GCM", false, ["encrypt", "decrypt"]);
+
+/**
+ * Puts a second lock around the sealed file, whose key is in the client's link
+ * alone. The server then holds the key of a file it cannot see, and the client
+ * a file whose key it does not have. Left as it is when the server has to look
+ * at samples beside the file, when the studio keeps the key anyway, and for
+ * links from before.
+ */
+export async function coverParcel(p: Parcel, secret: string): Promise<Parcel> {
+  if (!secret.startsWith(PRIVATE) || p.slip.keyAt === "studio" || (p.slip.v === 2 && p.slip.samples)) return p;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const covered = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await coverKey(secret), new Uint8Array(p.sealed));
+  return { ...p, sealed: concatBytes(iv, new Uint8Array(covered)), covered: true };
+}
+
+/** Lifts the cover with the client's link. Null when it is another link or the bytes were changed. */
+export async function uncover(bytes: Uint8Array, secret: string): Promise<Uint8Array | null> {
+  try {
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(bytes.subarray(0, 12)) }, await coverKey(secret), new Uint8Array(bytes.subarray(12))));
+  } catch {
+    return null;
+  }
+}
+
+/** How long the sealed file of a slip is. */
+export const sealedBytes = (slip: ParcelSlip): number => total(sectionsOf(slip));
 
 export const parcelLinkHash = (secret: string): Promise<string> => sha256HexOf(new TextEncoder().encode(secret));
 
@@ -432,7 +480,7 @@ export async function makeParcel(input: {
     preview: input.preview ? await sha256HexOf(preview) : null,
     previewType: input.preview?.type ?? null,
     samples,
-    link: await parcelLinkHash(input.linkSecret),
+    link: await parcelLinkHash(await linkPass(input.linkSecret)),
   };
   return { slip, keyHex, preview, leaves, sealed };
 }
@@ -534,13 +582,16 @@ export async function checkParcel(p: Parcel, ledger: OnLedger): Promise<{ proble
   const no = (problem: string) => ({ problem });
   const wrong = await slipLedgerProblem(slip, ledger);
   if (wrong) return no(wrong);
-  if (p.sealed.length !== total(sectionsOf(slip)) || p.preview.length > PARCEL_MAX_PREVIEW_BYTES) return no("a part of the delivery has a wrong size");
+  if (p.covered && (slip.keyAt === "studio" || (slip.v === 2 && slip.samples))) return no("samples beside the file have to be compared with it, so it cannot be covered");
+  if (p.sealed.length !== sealedBytes(slip) + (p.covered ? COVER_BYTES : 0) || p.preview.length > PARCEL_MAX_PREVIEW_BYTES) return no("a part of the delivery has a wrong size");
   if (slip.preview === null ? p.preview.length > 0 : (await sha256HexOf(p.preview)) !== slip.preview) return no("the preview is not the one on the slip");
   const list = leavesProblem(slip, p.leaves);
   if (list) return no(list);
-  if ((await brokenPiece(slip, p.leaves, p.sealed)) !== null) return no("a sealed piece is not the one on the slip");
+  if (!p.covered && (await brokenPiece(slip, p.leaves, p.sealed)) !== null) return no("a sealed piece is not the one on the slip");
   if (slip.keyAt === "studio") return p.keyHex === null ? { problem: null, opened: null } : no("the slip says that only the studio has the key");
   if (p.keyHex === null || !HASH.test(p.keyHex) || (await sha256HexOf(hexToBytes(p.keyHex))) !== slip.key) return no("the key is not the one on the slip");
+  // Only the client can lift the cover. Its device compares every piece before the approval.
+  if (p.covered) return { problem: null, opened: null };
   const o = await openPieces(slip, p.leaves, p.sealed, p.keyHex);
   if (o.bad) return no(`piece ${o.bad.piece + 1} does not open to what the slip promises`);
   const parts = o.sections;
@@ -568,7 +619,7 @@ export async function checkParcel(p: Parcel, ledger: OnLedger): Promise<{ proble
 
 /** One upload: the length of the head, the head as JSON, the preview, the leaves, the sealed pieces. */
 export function packParcel(p: Parcel): Uint8Array {
-  const head = new TextEncoder().encode(JSON.stringify({ slip: p.slip, keyHex: p.slip.keyAt === "studio" ? null : p.keyHex, previewBytes: p.preview.length, leavesBytes: p.leaves.length }));
+  const head = new TextEncoder().encode(JSON.stringify({ slip: p.slip, keyHex: p.slip.keyAt === "studio" ? null : p.keyHex, previewBytes: p.preview.length, leavesBytes: p.leaves.length, ...(p.covered ? { covered: true } : {}) }));
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, head.length);
   return concatBytes(length, head, p.preview, p.leaves, p.sealed);
@@ -577,10 +628,10 @@ export function packParcel(p: Parcel): Uint8Array {
 export function unpackParcel(body: Uint8Array): Parcel {
   const headBytes = body.length >= 4 ? new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0) : 0;
   if (headBytes === 0 || headBytes > MAX_HEAD_BYTES || body.length < 4 + headBytes) throw new Error("not a delivery");
-  const head = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + headBytes))) as { slip: ParcelSlip; keyHex: string | null; previewBytes: number; leavesBytes: number };
+  const head = JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + headBytes))) as { slip: ParcelSlip; keyHex: string | null; previewBytes: number; leavesBytes: number; covered?: boolean };
   const sizes = [head.previewBytes, head.leavesBytes];
   if ((head.keyHex !== null && typeof head.keyHex !== "string") || sizes.some((n) => !Number.isSafeInteger(n) || n < 0) || total(sizes) + 4 + headBytes > body.length) throw new Error("not a delivery");
   let at = 4 + headBytes;
   const [preview, leaves] = sizes.map((n) => body.slice(at, (at += n)));
-  return { slip: head.slip, keyHex: head.keyHex, preview: preview!, leaves: leaves!, sealed: body.slice(at) };
+  return { slip: head.slip, keyHex: head.keyHex, preview: preview!, leaves: leaves!, sealed: body.slice(at), ...(head.covered === true ? { covered: true } : {}) };
 }

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  PIECE, bytesEqual, checkParcel, concatBytes, cutFile, cutMovie, cutMp3, freeSamples, isMp3, makeParcel, movieSample, openParcel, openSample, packParcel, parcelHash, partProblem, piecesOfRuns, placeSample, playableMp3,
-  readMovie, runsOfPieces, sampleKeys, sealedSample, slipProblem, unpackParcel, type CutSamples, type Parcel,
+  COVER_BYTES, PIECE, bytesEqual, checkParcel, concatBytes, coverParcel, cutFile, cutMovie, cutMp3, freeSamples, isMp3, linkPass, makeParcel, movieSample, newLinkSecret, openParcel, openSample, packParcel, parcelHash, partProblem, piecesOfRuns, placeSample, playableMp3,
+  readMovie, runsOfPieces, sampleKeys, sealedBytes, sealedSample, slipProblem, uncover, unpackParcel, type CutSamples, type Parcel,
 } from "../src/index.js";
 
 const film = new Uint8Array(readFileSync(new URL("./fixtures/film.mp4", import.meta.url)));
@@ -145,5 +145,48 @@ describe("MP3", () => {
     expect(isMp3(Uint8Array.from({ length: 90_000 }, (_, i) => (i * 31) % 256))).toBe(false);
     expect(isMp3(concatBytes(mp3(20), new Uint8Array(70_000)))).toBe(false);
     expect(cutMp3(mp3(10))).toBeNull();
+  });
+});
+
+describe("the second lock", () => {
+  it("leaves the server with a key and nothing it opens, and the client with the file it was promised", async () => {
+    const secret = newLinkSecret();
+    const p = await lock(film, cutMovie(film), { linkSecret: secret });
+    const sent = packParcel(await coverParcel(p, secret));
+    const there = unpackParcel(sent);
+    expect(there).toMatchObject({ covered: true, keyHex: p.keyHex });
+    expect(there.sealed).toHaveLength(sealedBytes(p.slip) + COVER_BYTES);
+    expect((await checkParcel(there, await onLedger(p))).problem).toBeNull();
+    // Neither the secret nor the sealed file is in what was sent.
+    expect(Buffer.from(sent).includes(Buffer.from(secret))).toBe(false);
+    expect(Buffer.from(sent).includes(Buffer.from(p.sealed.subarray(0, 64)))).toBe(false);
+    // With the key and everything else it has, the server gets no piece open.
+    const tried = await openParcel(there.slip, there.leaves, there.sealed.slice(0, film.length), there.keyHex!);
+    expect(tried.bad).toMatchObject({ piece: 0 });
+    const mine = await uncover(there.sealed, secret);
+    expect(bytesEqual(mine!, p.sealed)).toBe(true);
+    expect(await uncover(there.sealed, newLinkSecret())).toBeNull();
+    expect(await uncover(there.sealed.map((b, i) => (i === 99 ? b ^ 1 : b)), secret)).toBeNull();
+    expect(await uncover(Uint8Array.of(1, 2), secret)).toBeNull();
+  });
+
+  it("shows the server a pass that is not the secret, and lets old links work as before", async () => {
+    const secret = newLinkSecret();
+    expect(secret).toMatch(/^p_[A-Za-z0-9_-]{24}$/);
+    const pass = await linkPass(secret);
+    expect(pass).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await linkPass("an-older-secret-of-a-link")).toBe("an-older-secret-of-a-link");
+    const old = await lock(film, null, { linkSecret: "an-older-secret-of-a-link" });
+    expect(await coverParcel(old, "an-older-secret-of-a-link")).toBe(old);
+  });
+
+  it("is left out where the server has to compare samples or has no key anyway", async () => {
+    const secret = newLinkSecret();
+    const beside = await lock(film, { grid: null, type: "text/plain", labels: ["a", "b"], parts: [Uint8Array.of(1), Uint8Array.of(2)] }, { linkSecret: secret });
+    expect(await coverParcel(beside, secret)).toBe(beside);
+    const studio = await lock(film, null, { linkSecret: secret, keyAt: "studio" });
+    expect(await coverParcel(studio, secret)).toBe(studio);
+    const sneaked = { ...beside, sealed: concatBytes(new Uint8Array(COVER_BYTES), beside.sealed), covered: true };
+    expect((await checkParcel(sneaked, await onLedger(beside))).problem).toContain("cannot be covered");
   });
 });

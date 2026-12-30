@@ -1,6 +1,7 @@
 /** Sealed files this page holds. They are of no use without the key, which comes with the payment. */
-import { brokenPiece, leavesProblem, openParcel, sha256HexOf, type BadPiece, type ParcelSlip } from "@paidmark/sdk/browser";
+import { brokenPiece, leavesProblem, openParcel, sealedBytes, sha256HexOf, uncover, type BadPiece, type ParcelSlip } from "@paidmark/sdk/browser";
 import { api } from "./api";
+import { linkSecret } from "./clientLink";
 
 const KEEP = 4;
 
@@ -36,7 +37,10 @@ export const piecesOf = once(async (id, slip) => {
 
 /** The sealed file, compared piece by piece with what the ledger names. */
 export const sealedFile = once(async (id, slip): Promise<Sealed> => {
-  const [bytes, leaves] = await Promise.all([api.parcelPart(id, slip.milestone, "sealed"), piecesOf(id, slip)]);
+  const [stored, leaves] = await Promise.all([api.parcelPart(id, slip.milestone, "sealed"), piecesOf(id, slip)]);
+  // A longer one lies under a second lock, whose key only this client's link has.
+  const bytes = stored.length === sealedBytes(slip) ? stored : await uncover(stored, linkSecret(id) ?? "");
+  if (!bytes) throw new Error(OTHER);
   if ((await brokenPiece(slip, leaves, bytes)) !== null) throw new Error(OTHER);
   return { bytes, leaves };
 });

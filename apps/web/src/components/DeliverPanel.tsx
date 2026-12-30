@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PARCEL_MAX_FILE_BYTES, freeSamples, makeParcel, packParcel, parcelHash, type Parcel } from "@paidmark/sdk/browser";
+import { PARCEL_MAX_FILE_BYTES, coverParcel, freeSamples, makeParcel, packParcel, parcelHash, type Parcel } from "@paidmark/sdk/browser";
 import { api, type DeliveryHashes } from "../api";
 import { ensureLinkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
@@ -122,7 +122,7 @@ export function DeliverPanel({
       setStage("signing");
       const parcel = await seal(file, null);
       const record: Pending = { hash: await parcelHash(parcel.slip), keyHex: parcel.keyHex, slip: parcel.slip, preview, sent: false };
-      const packed = packParcel(parcel);
+      const packed = packParcel(await coverParcel(parcel, ensureLinkSecret(id)));
       // Kept before the signature: from then on the ledger expects exactly this delivery.
       keepPending(escrow, id, index, record);
       await keepPacked(record.hash, packed);
@@ -136,7 +136,7 @@ export function DeliverPanel({
       setStage("sending");
       const parcel = await seal(f, mine);
       if ((await parcelHash(parcel.slip)) !== mine.hash) throw new Error(`this is not the file you delivered; pick "${mine.slip.name}" as it was`);
-      await send(packParcel(parcel), mine);
+      await send(packParcel(await coverParcel(parcel, ensureLinkSecret(id))), mine);
     });
 
   const onlyFingerprint = () =>
@@ -250,10 +250,15 @@ export function DeliverPanel({
                       if (samples?.grid) setSamples(null);
                     })} data-testid={`preview-${index}`} />
               </label>
+              {!serverCompares && (
+                <p className="mt-3 text-[12px] text-ink-soft" data-testid={`second-lock-${index}`}>
+                  The file leaves this browser under two locks. Only your client's link opens the second one, so this server cannot look inside.
+                </p>
+              )}
               <label className={`mt-3 flex items-start gap-2 text-[12px] ${serverCompares ? "hidden" : ""}`}>
                 <input type="checkbox" className="mt-0.5 accent-cobalt" checked={keepKey} onChange={(e) => setKeepKey(e.target.checked)} data-testid={`keep-key-${index}`} />
                 <span>
-                  <strong>Keep the key in this browser only.</strong> Then this server cannot open the file either, and a page of this site has to stay open here until your client has approved.
+                  <strong>Keep the key in this browser only.</strong> Then this server does not even have the key, and a page of this site has to stay open here until your client has approved.
                 </span>
               </label>
             </>

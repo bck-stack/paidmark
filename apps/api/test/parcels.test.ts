@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bytesEqual, cutFile, cutPngGrid, decodePng, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, sampleKeys, squareBox, type Parcel } from "@paidmark/sdk";
+import { bytesEqual, coverParcel, cutFile, cutPngGrid, decodePng, hexToBytes, linkPass, makeParcel, newLinkSecret, openParcel, openSample, packParcel, parcelHash, sampleKeys, sealedSample, squareBox, uncover, type Parcel } from "@paidmark/sdk";
 import sharp from "sharp";
 import { createApp } from "../src/app.js";
 import { FileStore, MemoryStore, scopedStore } from "../src/delivery.js";
@@ -154,6 +154,33 @@ describe("the key", () => {
       expect(JSON.stringify([String(refused), (refused as Error).cause ?? null])).not.toContain(parcel.keyHex!.slice(0, 8));
     }
     await expect(keepingKey(parcel.keyHex, () => Promise.reject(new Error("fetch failed")))).rejects.toThrow("fetch failed");
+  });
+});
+
+describe("a file under the second lock", () => {
+  it("is stored without being readable here, opens its samples on the client's device, and its key still pays the studio", async () => {
+    const secret = newLinkSecret();
+    const text = new TextEncoder().encode(Array.from({ length: 4000 }, (_, i) => `line ${i} of the report`).join("\n"));
+    const made = await makeParcel({ escrow: ESCROW, invoice: 1052, milestone: 0, name: "report.txt", type: "text/plain", file: text, samples: cutFile(text, "report.txt"), linkSecret: secret });
+    await commit(made);
+    const a = await app();
+    expect((await a.send(packParcel(await coverParcel(made, secret)))).status).toBe(200);
+    const pass = await linkPass(secret);
+    const d = desk();
+    await d.load();
+    // The secret itself opens nothing here: the page never sends it.
+    expect(await d.view(1052, secret)).toEqual([{ milestone: 0, locked: true }]);
+    expect(await d.view(1052, pass)).toMatchObject([{ locked: false, samples: { left: 5 } }]);
+    const { opened } = await d.openSample(1052, 0, 3, pass);
+    expect(opened).toMatchObject([{ n: 3, sealed: "" }]);
+    const mine = (await uncover(await d.sealed(1052, 0, pass), secret))!;
+    expect(new TextDecoder().decode(openSample(made.slip, made.leaves, 3, sealedSample(made.slip, mine, 3), opened[0]!.keys)!)).toContain("of the report");
+    // Nothing in the store leads to the text, with the key or without it.
+    const stored = await d.sealed(1052, 0, pass);
+    expect(await openParcel(made.slip, made.leaves, stored.slice(0, made.sealed.length), made.keyHex)).toMatchObject({ bad: { piece: 0 } });
+    expect(await d.keyFor(1052, 0, review)).toBe(made.keyHex);
+    review.file_key = made.keyHex;
+    expect(await d.badPiece(1052, 0, review)).toBeNull();
   });
 });
 

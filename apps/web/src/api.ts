@@ -17,7 +17,7 @@ import type {
 } from "@paidmark/sdk/browser";
 import type { IncomeOpening } from "@paidmark/sdk/income";
 import { PAY_SYMBOLS, errorMessage, payProblem } from "@paidmark/sdk/browser";
-import { linkSecret } from "./clientLink";
+import { visitorPass } from "./clientLink";
 
 export type { AuditReport };
 
@@ -514,9 +514,9 @@ async function answerOf<T>(res: Response): Promise<T> {
   return json as T;
 }
 
-const clientHeaders = (id: number): Record<string, string> => {
-  const secret = linkSecret(id);
-  return secret ? { "x-paidmark-link": secret } : {};
+const clientHeaders = async (id: number): Promise<Record<string, string>> => {
+  const pass = await visitorPass(id);
+  return pass ? { "x-paidmark-link": pass } : {};
 };
 
 /** What the server shows of one delivery; `locked` when this browser does not hold the client's link. */
@@ -709,19 +709,19 @@ export const api = {
     const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(body) });
     return answerOf<{ checkedAt: string }>(res);
   },
-  parcels: (id: number) => call<{ parcels: ParcelView[] }>("GET", `/api/invoices/${id}/parcels`, undefined, clientHeaders(id)),
-  openSample: (id: number, milestoneIndex: number, sample: number) => call<OpenSamples>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/samples`, { sample }, clientHeaders(id)),
+  parcels: async (id: number) => call<{ parcels: ParcelView[] }>("GET", `/api/invoices/${id}/parcels`, undefined, await clientHeaders(id)),
+  openSample: async (id: number, milestoneIndex: number, sample: number) => call<OpenSamples>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/samples`, { sample }, await clientHeaders(id)),
   /** The answers of a studio's device that keeps the key of its file. */
   giveSampleKeys: (id: number, milestoneIndex: number, sample: number, keys: string[]) => call<{ taken: true }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/sample-keys`, { sample, keys }),
   giveFileKey: (id: number, milestoneIndex: number, keyHex: string) => call<{ taken: true }>("POST", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, { keyHex }),
   /** The sealed file, or the hashes of its pieces. */
   parcelPart: async (id: number, milestoneIndex: number, part: "sealed" | "leaves"): Promise<Uint8Array> => {
-    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel/${part}`, { headers: clientHeaders(id) });
+    const res = await fetch(`/api/invoices/${id}/milestones/${milestoneIndex}/parcel/${part}`, { headers: await clientHeaders(id) });
     return res.ok ? new Uint8Array(await res.arrayBuffer()) : answerOf<never>(res);
   },
   /** The key of an approved file, a moment before the ledger shows it. */
-  parcelKey: (id: number, milestoneIndex: number) =>
-    call<{ keyHex: string | null; waitsFor: "approval" | "studio" | null }>("GET", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, undefined, clientHeaders(id)),
+  parcelKey: async (id: number, milestoneIndex: number) =>
+    call<{ keyHex: string | null; waitsFor: "approval" | "studio" | null }>("GET", `/api/invoices/${id}/milestones/${milestoneIndex}/parcel/key`, undefined, await clientHeaders(id)),
   milestoneSubmit: (id: number, body: SignedRequest) =>
     call<{ action: string; txHash: string; tx: TxInfo; result: unknown }>("POST", `/api/invoices/${id}/milestones/submit`, body),
   claimMilestone: (id: number, milestoneIndex: number) =>

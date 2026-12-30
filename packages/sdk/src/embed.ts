@@ -91,6 +91,11 @@ export function paidmarkButtonScript(): string {
   card.appendChild(img); card.appendChild(row); card.appendChild(a);
   s.parentNode.insertBefore(card, s.nextSibling);
   var left = ${POLL_TIMES};
+  // The server gets a pass made from the secret, not the secret itself.
+  var pass = Promise.resolve(secret);
+  if (secret.indexOf("p_") === 0) pass = !window.crypto || !crypto.subtle ? Promise.resolve("") : crypto.subtle.digest("SHA-256", new TextEncoder().encode("paidmark-link-pass|" + secret)).then(function (h) {
+    return btoa(String.fromCharCode.apply(null, new Uint8Array(h))).split("+").join("-").split("/").join("_").split("=")[0];
+  });
   function show(d) {
     card.setAttribute("data-state", d.state);
     what.textContent = d.label;
@@ -101,7 +106,7 @@ export function paidmarkButtonScript(): string {
   function look() {
     if (!card.isConnected || left-- <= 0) return;
     if (document.hidden) { setTimeout(look, ${POLL_MS}); return; }
-    fetch(origin + "${EMBED_LOCKED_PATH}/" + id, secret ? { headers: { "x-paidmark-link": secret } } : {})
+    pass.then(function (p) { return fetch(origin + "${EMBED_LOCKED_PATH}/" + id, p ? { headers: { "x-paidmark-link": p } } : {}); })
       .then(function (r) { if (!r.ok) throw r.status; return r.json(); })
       .then(function (d) { show(d); if (d.state !== "open" && d.state !== "ended") setTimeout(look, ${POLL_MS}); })
       .catch(function () { setTimeout(look, ${POLL_MS * 3}); });

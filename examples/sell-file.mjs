@@ -11,11 +11,10 @@
  * The seller is an account with a key in this process, for Testnet. Keep the
  * key somewhere safe before you use more than one run of it.
  */
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bytesToHex, createSoftwarePasskey, cutFile, cutPng, hexToBytes, makeParcel, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
+import { bytesToHex, coverParcel, createSoftwarePasskey, cutFile, cutPng, hexToBytes, makeParcel, newLinkSecret, packParcel, parcelHash, sigDataToJson, signWithSoftwarePasskey } from "../packages/sdk/dist/index.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,7 +42,8 @@ export async function sell(api, seller, { file, name, type = "application/octet-
     milestones: [{ label: name, bps: 10_000 }],
     splits: [{ recipient: seller.address, bps: 10_000 }],
   });
-  const linkSecret = randomBytes(18).toString("base64url");
+  // Only the buyer gets this link. Paidmark stores the file under a lock that needs it.
+  const linkSecret = newLinkSecret();
   onLink?.(`${api}/?invoice=${id}#k=${linkSecret}`, id);
 
   const read = () => call(`${api}/api/invoices/${id}`);
@@ -55,10 +55,10 @@ export async function sell(api, seller, { file, name, type = "application/octet-
   const samples = squares ?? cutFile(file, name);
   const parcel = await makeParcel({ escrow: contracts["paidmark-escrow"], invoice: id, milestone: 0, name, type: squares ? "image/png" : type, file, linkSecret, samples });
   // First the hashes on the ledger, signed by the seller. Then the locked file, of which the buyer may
-  // open five parts (text, Office files and ZIP archives can be cut here).
+  // open a few parts (text, sound, film, Office files and ZIP archives can be cut here).
   const prep = await call(`${api}/api/invoices/${id}/milestones/0/deliver/prepare`, { fileHash: await parcelHash(parcel.slip), keyHash: parcel.slip.key, piecesRoot: parcel.slip.pieces });
   const delivered = await call(`${api}/api/invoices/${id}/milestones/submit`, await seller.sign(prep));
-  const sent = await fetch(`${api}/api/invoices/${id}/milestones/0/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: packParcel(parcel) });
+  const sent = await fetch(`${api}/api/invoices/${id}/milestones/0/parcel`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: packParcel(await coverParcel(parcel, linkSecret)) });
   if (!sent.ok) throw new Error((await sent.json()).error);
 
   return {

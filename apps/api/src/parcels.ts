@@ -37,6 +37,8 @@ interface Kept {
   slip: ParcelSlip;
   /** The key, sealed with a secret that is not in the store. Null while only the studio has it. */
   sealedKey: string | null;
+  /** The stored bytes lie under a second lock whose key is only in the client's link. */
+  covered?: true;
   /** Lead contractor of the invoice. */
   by: string;
   parts: number;
@@ -53,7 +55,11 @@ interface Kept {
   gone?: true;
 }
 
-/** What the client chose. `sealed` is base64; the page opens it with `keys` and compares it with the ledger itself. */
+/**
+ * What the client chose. `sealed` is base64; the page opens it with `keys` and
+ * compares it with the ledger itself. It is empty when only the client can see
+ * the file: the page then takes the pieces from its own copy.
+ */
 export interface OpenSamples {
   opened: { n: number; sealed: string; keys: string[] }[];
   /** Chosen, but the studio's device has not answered yet. */
@@ -130,6 +136,7 @@ interface Delivery {
   preview: () => Promise<Uint8Array | null>;
   leaves: () => Promise<Uint8Array>;
   sealed: () => Promise<Uint8Array>;
+  covered: boolean;
   /** Null while only the studio has it. */
   keyHex: () => string | null;
   /** Remembers the chosen samples. */
@@ -232,7 +239,7 @@ export class ParcelDesk {
     writes.push(this.store.putBytes(`leaves:${key}`, parcel.leaves));
     if (slip.preview) writes.push(this.store.putBytes(`preview:${key}`, parcel.preview));
     await Promise.all(writes);
-    const kept: Kept = { slip, sealedKey: parcel.keyHex && this.wrap(parcel.keyHex), by, parts, compared, picked: [], given: {}, at: new Date(this.now()).toISOString() };
+    const kept: Kept = { slip, sealedKey: parcel.keyHex && this.wrap(parcel.keyHex), ...(parcel.covered ? { covered: true } : {}), by, parts, compared, picked: [], given: {}, at: new Date(this.now()).toISOString() };
     await this.store.put(`parcel:${key}`, kept);
     this.kept.set(key, kept);
     this.sealedCache.delete(key);
@@ -286,6 +293,7 @@ export class ParcelDesk {
           here();
           return this.rows(key, kept.parts);
         },
+        covered: !!kept.covered,
         keyHex: () => kept.sealedKey && this.box.open(kept.sealedKey).toString("hex"),
         save: () => this.store.put(`parcel:${key}`, kept),
       };
@@ -311,6 +319,7 @@ export class ParcelDesk {
       preview: async () => parcel.preview,
       leaves: async () => parcel.leaves,
       sealed: async () => parcel.sealed,
+      covered: false,
       keyHex: () => parcel.keyHex,
       save: async () => undefined,
     };
@@ -320,12 +329,14 @@ export class ParcelDesk {
     if (!d.slip.samples) return null;
     const keyHex = d.keyHex();
     const keysOf = (n: number) => (keyHex ? sampleKeys(d.slip, keyHex, n) : (d.given[n] ?? null));
-    const sealed = d.picked.length > 0 && !d.gone ? await d.sealed() : null;
+    const sealed = d.picked.length > 0 && !d.gone && !d.covered ? await d.sealed() : null;
     const opened: OpenSamples["opened"] = [];
     const waiting: number[] = [];
     for (const n of d.picked) {
       const keys = keysOf(n);
       if (!keys) waiting.push(n);
+      // The client has the pieces already and is the only one who can see them.
+      else if (d.covered) opened.push({ n, sealed: "", keys });
       else if (sealed) {
         opened.push({ n, sealed: Buffer.from(sealedSample(d.slip, sealed, n)).toString("base64"), keys });
       }
@@ -434,7 +445,8 @@ export class ParcelDesk {
   async badPiece(id: number, idx: number, review: MilestoneReviewJson): Promise<BadPiece | null> {
     if (!review.file_key) return null;
     const d = await this.find(id, idx, review);
-    if (!d || d.gone) return null;
+    // Under the second lock only the client's device can look.
+    if (!d || d.gone || d.covered) return null;
     const [leaves, sealed] = await Promise.all([d.leaves(), d.sealed()]);
     return (await openPieces(d.slip, leaves, sealed, review.file_key)).bad;
   }
