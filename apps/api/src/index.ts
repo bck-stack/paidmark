@@ -164,6 +164,8 @@ async function main(): Promise<void> {
   try {
     await ready.load();
     if (siteHost) {
+      // The server before this one answers until this one listens, so no visitor waits for these questions.
+      await Promise.race([ready.tidy(), new Promise((r) => setTimeout(r, 20_000))]);
       void ready.fill();
       setInterval(() => void ready.fill(), 10 * 60_000);
     }

@@ -22,6 +22,8 @@ export const READY_KEEP_MS = 4 * 86_400_000;
 /** An invoice gets its successor this long before it leaves the desk, so days without a visitor never empty it. */
 export const READY_RENEW_MS = 12 * 3_600_000;
 const REST_AFTER_FAILURE_MS = 120_000;
+/** Questions to the ledger that `tidy` has open at once. */
+const TIDY_AT_ONCE = 4;
 
 export interface ReadyEntry {
   id: number;
@@ -109,17 +111,21 @@ export class ReadyDesk {
   }
 
   /** Takes the invoices off the desk whose samples a visitor opened, so that nobody waits for this question. */
-  private async tidy(): Promise<void> {
-    for (const e of [...this.entries.values()]) {
-      if (!this.free(e) || this.fresh(e) || this.now() - (this.looked.get(e.id) ?? -Infinity) < READY_LOAN_MS) continue;
-      this.looked.set(e.id, this.now());
-      const before = e.lentAt;
-      const untouched = await this.work.untouched(e.id).catch(() => null);
-      // A visitor may have got it in the meantime.
-      if (untouched === null || e.lentAt !== before || e.takenBy) continue;
-      if (untouched) this.known.add(e.id);
-      else await this.retire(e);
-    }
+  async tidy(): Promise<void> {
+    const waiting = [...this.entries.values()];
+    const worker = async () => {
+      for (let e = waiting.shift(); e; e = waiting.shift()) {
+        if (!this.free(e) || this.fresh(e) || this.now() - (this.looked.get(e.id) ?? -Infinity) < READY_LOAN_MS) continue;
+        this.looked.set(e.id, this.now());
+        const before = e.lentAt;
+        const untouched = await this.work.untouched(e.id).catch(() => null);
+        // A visitor may have got it in the meantime.
+        if (untouched === null || e.lentAt !== before || e.takenBy) continue;
+        if (untouched) this.known.add(e.id);
+        else await this.retire(e);
+      }
+    };
+    await Promise.all(Array.from({ length: TIDY_AT_ONCE }, worker));
   }
 
   /** Off the desk for good, also after a restart. */
