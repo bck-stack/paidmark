@@ -166,7 +166,8 @@ async function startServer() {
   child.on("exit", (code) => code !== null && console.error(`the API stopped with exit code ${code}:\n${output.slice(-3000)}`));
   for (let i = 0; i < 120; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const url = /Paidmark API on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
+    const port = /Paidmark on http:\/\/localhost:(\d+)/.exec(output)?.[1];
+    const url = port && `http://127.0.0.1:${port}`;
     if (url) {
       try {
         const r = await fetch(`${url}/api/health`);

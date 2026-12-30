@@ -381,7 +381,7 @@ async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<Bo
   if (args.length !== 1 || !/^\d{1,10}$/.test(args[0]!.replace(/^#/, ""))) return card(INVOICE_USAGE);
   const id = Number(args[0]!.replace(/^#/, ""));
   if (id < 1 || id > 2 ** 32) return card(INVOICE_USAGE);
-  const { invoice: inv, receipts, liveQuote, txs } = await service.getInvoice(id);
+  const { invoice: inv, receipts, liveQuote, txs, milestoneReview } = await service.getInvoice(id);
   const cur = escapeHtml(currencyOf(inv.invoice_currency));
   const sym = escapeHtml(inv.pay_symbol);
   const released = inv.released.filter(Boolean).length;
@@ -408,7 +408,11 @@ async function invoiceCard(service: ApiService, args: string[]): Promise<Omit<Bo
     if (inv.late_fee_e7 !== "0") lines.push(`Paid late: includes ${cents(inv.late_fee_e7)} ${cur}`);
   }
   lines.push("", `<b>Milestones</b> (${released} of ${inv.milestones.length} released)`);
-  inv.milestones.forEach((m, i) => lines.push(`${i + 1}. ${escapeHtml(m.label)} (${pct(m.bps)}): ${inv.released[i] ? "released" : "pending"}`));
+  const stateOf = (i: number): string => {
+    const review = milestoneReview?.find((r) => r.milestone_index === i);
+    return inv.released[i] ? "released" : review?.disputed ? "disputed" : review && review.delivered_at !== "0" ? "delivered, the client is looking" : "pending";
+  };
+  inv.milestones.forEach((m, i) => lines.push(`${i + 1}. ${escapeHtml(m.label)} (${pct(m.bps)}): ${stateOf(i)}`));
   lines.push("", `Split: ${inv.splits.map((s) => pct(s.bps)).join(" / ")} across ${inv.splits.length} recipient${inv.splits.length === 1 ? "" : "s"}`);
   // A paid invoice asks for nothing any more.
   if (inv.status === "Draft") lines.push("Pay to (no memo):", `<code>${escapeHtml(inv.muxedAddress)}</code>`);
@@ -438,11 +442,11 @@ async function statsCard(service: ApiService): Promise<Omit<BotCard, "command">>
       `Passkey accounts: ${snap.passkeyAccounts}`,
       `Invoices: ${snap.invoices.total} total, ${snap.invoices.funded} funded, ${snap.invoices.completed} completed, ${snap.invoices.refunded} refunded`,
       `Milestones released: ${snap.invoices.milestonesReleased}, payments matched afterwards: ${snap.invoices.directReconciliations}`,
-      `Settled so far: <b>${usd(snap.totalSettledUsdE7)}</b>`,
+      `Paid in so far: <b>${usd(snap.totalSettledUsdE7)}</b>`,
       snap.escrowBalance.every((b) => b.invariantHolds) ? "Every cent in the contract belongs to an invoice" : `The contract holds ${escapeHtml(snap.strandedStroops)} stroops that belong to no invoice`,
       `Contracts stay on the ledger until about ${when(Date.parse(snap.ttl.estimatedExpiry) / 1000)} (${escapeHtml(snap.ttl.status)})`,
       `Prices from Reflector, checked against RedStone and Chainlink: EUR ${usd(r.eur_usd_e7, 4)}, USDC ${usd(r.usdc_usd_e7, 4)}, XLM ${usd(r.xlm_usd_e7, 4)}, ${r.stale ? "old" : "fresh"}; USDC ${r.usdc_depeg_healthy ? "holds" : "has lost"} its dollar, RedStone and Chainlink ${r.diverged ? "disagree" : "agree"}`,
-      `Recorded checks: ${hb.passing} of ${hb.recorded} passed`,
+      `Recorded checks: ${hb.passing} of ${hb.recorded + hb.session} passed`,
       "",
       "Fingerprint of these numbers (<code>SHA-256</code>):",
       `<code>${escapeHtml(s.sha256)}</code>`,

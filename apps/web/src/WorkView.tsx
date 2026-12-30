@@ -293,13 +293,20 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
           {title}
         </h1>
         <p className="mt-3 max-w-[680px] text-[16px] leading-relaxed text-ink-soft sm:text-[17px]" data-testid="hero-subtitle">
-          {text}
+          {text === copy.heroSubtitle ? (
+            <>
+              <span className="sm:hidden">{copy.heroShort}</span>
+              <span className="hidden sm:inline">{text}</span>
+            </>
+          ) : (
+            text
+          )}
         </p>
 
         {none ? (
           !cheats && <NoInvoice />
         ) : (
-          <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
+          <div className="mt-5 grid items-start gap-4 sm:mt-6 sm:gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
             <div className="min-w-0">
               {borrowed && detail ? (
                 <DeliveredWork id={loan.invoiceId} index={0} label={detail.invoice.milestones[0]?.label ?? "the work"} symbol={detail.invoice.pay_symbol} review={review!} firstSample={first} waiting={lockedWork} onMoney={onMoney} />
@@ -307,7 +314,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
                 !error && lockedWork
               )}
             </div>
-            <aside className="min-w-0 rounded-2xl border border-line bg-white p-5" data-testid="work-action">
+            <aside className="min-w-0 rounded-2xl border border-line bg-white p-4 sm:p-5" data-testid="work-action">
               <p className="text-[13px] text-ink-faint">{loan ? `Invoice #${loan.invoiceId}` : "Brand sheet, final files"}</p>
               <p className="num mt-1 text-[34px] leading-none font-bold tracking-tight">2.00 EUR</p>
               <p className="num mt-1.5 min-h-5 text-[13px] text-ink-soft" data-testid="work-money">
@@ -316,7 +323,7 @@ export function WorkView({ onWallet, front = false, below }: { onWallet: (rec: W
 
               {!approved && (
                 <>
-                  <Button variant="cobalt" className="mt-5 w-full rounded-xl py-3.5 text-[16px]" onClick={() => void approve()} busy={step !== null} disabled={biometric === null || step !== null} testId="work-approve">
+                  <Button variant="cobalt" className="mt-3 w-full rounded-xl py-3.5 text-[16px] sm:mt-5" onClick={() => void approve()} busy={step !== null} disabled={biometric === null || step !== null} testId="work-approve">
                     {step ? `${step}${since ? `, ${seconds} s` : ""}` : again ? "Once more: approve and open it" : biometric ? "Press your finger, the work is yours" : "Approve, and the work is yours"}
                   </Button>
                   <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">

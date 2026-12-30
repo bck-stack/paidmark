@@ -13,12 +13,17 @@ import { installErrorReporting } from "./monitoring";
 
 installErrorReporting();
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ModeProvider>
-      <PageGuard>
-        <App />
-      </PageGuard>
-    </ModeProvider>
-  </StrictMode>,
-);
+// A passkey needs a name: browsers refuse one for an IP address, so a local copy opens under `localhost`.
+if (window.location.hostname === "127.0.0.1") {
+  window.location.replace(window.location.href.replace("127.0.0.1", "localhost"));
+} else {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ModeProvider>
+        <PageGuard>
+          <App />
+        </PageGuard>
+      </ModeProvider>
+    </StrictMode>,
+  );
+}

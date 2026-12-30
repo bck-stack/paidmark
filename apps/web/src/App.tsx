@@ -159,12 +159,12 @@ function Page() {
 
       <main className={`mx-auto max-w-[1200px] ${PAGE_PAD} pt-6 pb-16`}>
         <h1 className="mb-5 text-[26px] font-bold tracking-tight">Studio</h1>
-        <SelfTest />
+        {mode === "technical" && <SelfTest />}
 
         {/* Mobile: 2 x 2 grid of tab cards. From 768 px: one underlined row. No overflow
             container at any width, so the browser never draws a scrollbar on the bar. */}
         <nav
-          className="mt-8 grid grid-cols-2 gap-2 overflow-visible md:flex md:flex-nowrap md:gap-1 md:shadow-[inset_0_-1px_0_var(--color-line)]"
+          className="mt-6 grid grid-cols-2 gap-2 overflow-visible md:flex md:flex-nowrap md:gap-1 md:shadow-[inset_0_-1px_0_var(--color-line)]"
           aria-label="Sections"
           data-testid="tab-bar"
         >
@@ -197,7 +197,12 @@ function Page() {
           {tab === "escrow" && (
             <EscrowTab state={state} wallet={wallet} selected={selectedInvoice} onSelect={setSelectedInvoice} onChanged={refresh} />
           )}
-          {tab === "proofs" && <ProofsTab state={state} />}
+          {tab === "proofs" && (
+            <div className="space-y-6">
+              {mode === "plain" && <SelfTest />}
+              <ProofsTab state={state} />
+            </div>
+          )}
           </Suspense>
         </div>
       </main>

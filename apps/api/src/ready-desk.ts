@@ -207,6 +207,14 @@ export class ReadyDesk {
     return this.filling;
   }
 
+  /** Fills the desk, and answers when the first invoice of this kind is there, or false when none could be made. */
+  async prepared(kind: ReadyKind): Promise<boolean> {
+    let filling = true;
+    void this.fill().finally(() => (filling = false));
+    while (filling && this.stock(kind) === 0) await new Promise((r) => setTimeout(r, 250));
+    return this.stock(kind) > 0;
+  }
+
   stock(kind: ReadyKind): number {
     return [...this.entries.values()].filter((e) => e.kind === kind && this.free(e)).length;
   }

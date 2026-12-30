@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     (account) => service.homeDomain(account),
   );
 
-  // Locked work that waits for a visitor. A copy on a developer's machine starts its own when somebody asks for the first one.
+  // Locked work that waits for a visitor. A copy on a developer's machine makes its own with `--prepare`, or when somebody asks for the first one.
   const siteHost = process.env.PAIDMARK_PUBLIC_HOST?.trim() || process.env.RENDER_EXTERNAL_HOSTNAME?.trim();
   const ready = new ReadyDesk(invoices, storeKey, siteHost || "localhost", {
     make: (key, kind) => service.prepareReadyInvoice(key, kind === "spoiled", (invoiceId, fromLedger) => delivery.subscribe({ invoiceId, url: DEMO_STUDIO, fromLedger, milestones: 1 })),
@@ -226,7 +226,11 @@ async function main(): Promise<void> {
       return;
     }
     const actual = (server.address() as AddressInfo).port;
-    console.log(`[api] Paidmark API on http://127.0.0.1:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
+    console.log(`[api] Paidmark on http://localhost:${actual} (Stellar Testnet, escrow ${deployment.contracts.escrow.contractId})`);
+    if (!siteHost && process.argv.includes("--prepare")) {
+      console.log("[api] The first locked work for the front page is being made on Testnet. This takes about a minute.");
+      void ready.prepared("sound").then((there) => there && console.log(`[api] The locked work is ready: http://localhost:${actual}`));
+    }
   });
   // Node closes an idle connection after 5 seconds. A proxy in front of it that sends the next request
   // at that moment gets no answer and tells the visitor 502, so the proxy has to be the one that closes.

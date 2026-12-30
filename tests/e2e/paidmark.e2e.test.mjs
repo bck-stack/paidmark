@@ -78,10 +78,10 @@ async function startApi() {
   child.stderr.on("data", (d) => (output += d));
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const url = /Paidmark API on (http:\/\/127\.0\.0\.1:(\d+))/.exec(output);
-    if (url) {
-      assert.notEqual(url[2], "0", "API reported port 0 instead of the bound port");
-      base = url[1];
+    const port = /Paidmark on http:\/\/localhost:(\d+)/.exec(output)?.[1];
+    if (port) {
+      assert.notEqual(port, "0", "API reported port 0 instead of the bound port");
+      base = `http://127.0.0.1:${port}`;
       return;
     }
     if (child.exitCode !== null) break;

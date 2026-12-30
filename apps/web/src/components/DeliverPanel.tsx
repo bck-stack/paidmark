@@ -111,7 +111,7 @@ export function DeliverPanel({
   // A delivery that is on the ledger but not on the server goes out from this browser's own copy.
   const unsent = mine && !mine.sent ? mine.hash : null;
   useEffect(() => {
-    if (!unsent || !mine) return;
+    if (!unsent || !mine || stage) return;
     void packedParcel(unsent).then((packed) => packed && run(() => send(packed, mine)));
     // Once per delivery; the buttons repeat it.
   }, [unsent]);
@@ -167,8 +167,12 @@ export function DeliverPanel({
           </>
         ) : (
           <>
-            <p className="font-semibold">The file has not arrived yet</p>
-            <p className="mt-0.5 text-[12px] text-ink-soft">Your delivery is on the ledger, but "{mine.slip.name}" did not reach the server, and you are paid only after it did. Pick the same file once more.</p>
+            <p className="font-semibold">{stage ? "The file is on its way" : "The file has not arrived yet"}</p>
+            <p className="mt-0.5 text-[12px] text-ink-soft">
+              {stage
+                ? "Keep this page open for a moment."
+                : `Your delivery is on the ledger, but "${mine.slip.name}" did not reach the server, and you are paid only after it did. Pick the same file once more.`}
+            </p>
             <label className={`${PICK} mt-2 ${stage ? "pointer-events-none opacity-50" : ""}`}>
               {stage ? "Sending the file..." : `Pick "${mine.slip.name}" again`}
               <input type="file" className="sr-only" disabled={stage !== null} onChange={(e) => e.target.files?.[0] && void resend(e.target.files[0])} data-testid={`resend-${index}`} />

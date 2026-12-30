@@ -4,7 +4,7 @@ import { useMode } from "../mode";
 import { Badge, Button, ErrorNote } from "./ui";
 
 export function SelfTest() {
-  const { copy } = useMode();
+  const { copy, mode } = useMode();
   const LABELS = copy.selfTestLabels;
   const [result, setResult] = useState<SelfTestResult | null>(null);
   const [shown, setShown] = useState(0);
@@ -46,7 +46,7 @@ export function SelfTest() {
             </span>
           )}
           <Button variant="secondary" onClick={run} busy={busy} testId="run-self-test">
-            Run 5-Second Live Protocol 30 Check
+            {mode === "plain" ? "Run the Check" : "Run 5-Second Live Protocol 30 Check"}
           </Button>
         </div>
       </div>

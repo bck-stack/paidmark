@@ -200,6 +200,32 @@ describe("EscrowTab requote", () => {
   });
 });
 
+describe("EscrowTab follows the ledger", () => {
+  it("shows a payout the client made meanwhile, without a click", async () => {
+    let inv = makeInvoice({ id: "1051", creator: MY_PASSKEY });
+    mockFetch({ "GET /api/invoices/1051": () => makeDetail(inv) });
+    const tab = () => (
+      <ModeProvider>
+        <EscrowTab state={makeState([inv])} wallet={makeWallet()} selected={1051} onSelect={vi.fn()} onChanged={vi.fn()} />
+      </ModeProvider>
+    );
+    const view = render(tab());
+    await screen.findByTestId("release-0");
+    inv = { ...inv, status: "PartiallyReleased", released: inv.released.map((_, i) => i === 0) };
+    view.rerender(tab());
+    await waitFor(() => expect(screen.queryByTestId("release-0")).toBeNull());
+  });
+
+  it("lists my own invoices, and everybody's on request", async () => {
+    renderTab(makeInvoice({ id: "1052", creator: MY_PASSKEY }), { others: [makeInvoice({ id: "1053", creator: API_CREATOR, reference: "Somebody else" })] });
+    const list = await screen.findByTestId("invoice-list");
+    expect(list.textContent).toContain("#1052");
+    expect(list.textContent).not.toContain("#1053");
+    fireEvent.click(screen.getByTestId("toggle-others"));
+    expect(list.textContent).toContain("#1053");
+  });
+});
+
 describe("EscrowTab release labels", () => {
   it("a demo-payer invoice releases 'as Demo Client' with the server test key", async () => {
     renderTab(makeInvoice({ id: "1037" }));

@@ -28,6 +28,8 @@ export const COPY = {
     heroTitle: "Your client pays. The file opens.",
     heroSubtitle:
       "Bill in euros and send one link. The client sees your finished work locked and approves it with a fingerprint. The file opens on their device, which checks every piece of it: all right, and you are paid; one wrong, and the money goes back.",
+    /** The same on a phone, where the button has to be in sight. */
+    heroShort: "Send one link. Your client sees the work locked and approves it with a fingerprint. One wrong piece, and the money goes back.",
     heroPoints: [
       ["A wrong payment comes back.", "Every invoice has its own address and needs no memo. Whatever is sent above the amount returns in the transaction that pays the invoice."],
       ["Euros stay euros.", "One euro is one EURC, or the client pays USDC at today's rate. No wallet, no fee."],
@@ -91,6 +93,7 @@ export const COPY = {
     heroTitle: "A fair exchange of a file for money, settled by the contract.",
     heroSubtitle:
       "The delivery is sealed in 4 KB pieces (SHA-256 in counter mode) under a Merkle root on the ledger. release_milestone sets the money aside, open_delivery publishes the key, and the client's device checks every piece. settle_delivery pays the studio; prove_bad_piece opens one piece inside the contract and refunds the client. Accounts are passkeys (CAP-51); invoices settle 1:1 in EURC, or in USDC at a live rate.",
+    heroShort: "release_milestone sets the money aside, open_delivery publishes the key, and the client's device checks every piece. prove_bad_piece refunds the client.",
     heroPoints: [
       ["fund_from_box(invoice, payer):", "a plain transfer to a contract address derived from both funds the invoice without a memo or a signature, and any excess returns to that payer in the same transaction."],
       ["mark_milestone_delivered(file_hash, key_hash, pieces_root):", "a 7-day review window with dispute_milestone for the payer, then a permissionless claim. A dispute ends by offer_split from both sides, by the arbiter the invoice names, or at its deadline by the split it fixed at creation (settle_lapsed_dispute)."],

@@ -37,6 +37,13 @@ describe("ready desk", () => {
     expect(work.make.mock.calls[spoiled.invoiceId - 1001]![1 as never]).toBe("spoiled");
   });
 
+  it("says when the first invoice is there, and when none could be made", async () => {
+    expect(await desk().d.prepared("sound")).toBe(true);
+    const quiet = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await desk({ make: vi.fn(async () => Promise.reject(new Error("Testnet is away"))) }).d.prepared("sound")).toBe(false);
+    quiet.mockRestore();
+  });
+
   it("gives the account to the visitor with the ticket, once", async () => {
     const { d, work, again } = desk();
     await d.fill();

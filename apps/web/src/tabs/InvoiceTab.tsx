@@ -57,6 +57,7 @@ export function InvoiceTab(props: {
   /** Switches to tab 1 so a visitor without a passkey can create one. */
   openPasskeyTab?: () => void;
 }) {
+  const plain = useMode().mode === "plain";
   const [mode, setMode] = useState<"single" | "batch">("single");
   return (
     <div className="space-y-5">
@@ -65,8 +66,8 @@ export function InvoiceTab(props: {
         onChange={setMode}
         testIdPrefix="mode"
         options={[
-          { value: "single", label: "Single Invoice" },
-          { value: "batch", label: "Payroll Batch" },
+          { value: "single", label: plain ? "One invoice" : "Single Invoice" },
+          { value: "batch", label: plain ? "Several at once" : "Payroll Batch" },
         ]}
       />
       {mode === "single" ? <SingleInvoice {...props} /> : <PayrollBatch state={props.state} onCreated={props.onCreated} />}
@@ -394,6 +395,7 @@ function SingleInvoice({
                     className={`${inputBase} min-w-0 flex-1`}
                     value={m.label}
                     maxLength={64}
+                    aria-label={`Name of milestone ${i + 1}`}
                     onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
                   />
                   <input
@@ -477,17 +479,17 @@ function SingleInvoice({
             </div>
           </Field>
 
-          <Field label="Payer">
+          <Field label={plain ? "Who pays" : "Payer"}>
             <Segmented
               value={payerMode}
               onChange={setPayerMode}
               options={
                 wallet
                   ? [
-                      { value: "demo", label: "Demo payer passkey" },
-                      { value: "wallet", label: "My passkey wallet" },
+                      { value: "demo", label: plain ? "A demo client" : "Demo payer passkey" },
+                      { value: "wallet", label: plain ? "Me, with my own passkey" : "My passkey wallet" },
                     ]
-                  : [{ value: "demo", label: "Demo payer passkey" }]
+                  : [{ value: "demo", label: plain ? "A demo client" : "Demo payer passkey" }]
               }
             />
           </Field>
@@ -562,7 +564,7 @@ function SingleInvoice({
                   {pay !== "EURC" && <KV k={`${currency === "EUR" ? "EUR/USD (fiat feed)" : "USDC"} price`} v={usd(quote.invoice_price_e7)} />}
                   {pay !== "EURC" && <KV k={`${pay} price`} v={usd(quote.pay_usd_e7)} />}
                   <KV k={pay === "EURC" ? "Ledger time" : "Oracle timestamp"} v={new Date(Number(quote.oracle_timestamp) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />
-                  <KV k="Simulation CPU" v={cpu(quote.cpuInstructions)} />
+                  {!plain && <KV k="Simulation CPU" v={cpu(quote.cpuInstructions)} />}
                 </div>
               </>
             ) : (

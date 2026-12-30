@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaidmarkContractError, deriveInvoiceAddress } from "@paidmark/sdk";
 import { API_CSP, SPA_CSP, createApp } from "../src/app.js";
 import {
@@ -396,6 +396,15 @@ describe("telegram commands", () => {
     expect(r).toContain(`<a href="https://stellar.expert/explorer/testnet/tx/${"8a".repeat(32)}">See the payment on Stellar</a>`);
   });
 
+  it("/invoice says which milestone is disputed and which one the client is looking at", async () => {
+    const d = await stub.getInvoice(1003);
+    const review = (i: number, over: object) => ({ milestone_index: i, released: false, delivered_at: "1797990000", disputed: false, ...over });
+    vi.spyOn(stub, "getInvoice").mockResolvedValueOnce({ ...d, milestoneReview: [review(0, { disputed: true }), review(1, {})] } as never);
+    const r = await reply("/invoice 1003");
+    expect(r).toContain("1. Delivery (50%): disputed");
+    expect(r).toContain("(50%): delivered, the client is looking");
+  });
+
   it("/invoice shows Completed, Draft and Partially Released states with plain labels", async () => {
     const done = await reply("/invoice #1001");
     expect(done).toContain("<b>Invoice #1001</b> [Completed]");
@@ -443,7 +452,7 @@ describe("telegram commands", () => {
     expect(r.startsWith("<b>Paidmark in numbers</b>\nStellar Testnet, ledger 6390123")).toBe(true);
     expect(r).toContain("Passkey accounts: 9");
     expect(r).toContain("Invoices: 16 total, 9 funded, 6 completed, 0 refunded");
-    expect(r).toContain("Settled so far: <b>$123.45</b>");
+    expect(r).toContain("Paid in so far: <b>$123.45</b>");
     expect(r).toContain("Every cent in the contract belongs to an invoice");
     expect(r).toContain("Contracts stay on the ledger until about 1 Feb 2027, 00:00 UTC (OK)");
     expect(r).toContain("Prices from Reflector, checked against RedStone and Chainlink: EUR $1.0702, USDC $0.9998, XLM $0.1113, fresh; USDC holds its dollar, RedStone and Chainlink agree");

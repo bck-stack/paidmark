@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fromE7, hexToBytes, quotedDue, receiptToCsv, receiptToJson, sigDataToJson, slippageBps, splitAmount } from "@paidmark/sdk/browser";
 import { api, getCancelCode, saveCancelCode, type AppState, type CancelResult, type DeliveryHashes, type InvoiceDetail, type RequoteResult, type TxInfo } from "../api";
 import { accountNames, sellerIdentity } from "../accounts";
@@ -82,10 +82,15 @@ export function EscrowTab({
   }, [missing]);
   const { real, automated } = orderInvoices(invoices, (state?.deployment.invoices ?? []).map((i) => i.invoiceId), isOwn);
   const [showAutomated, setShowAutomated] = useState(false);
+  const [showOthers, setShowOthers] = useState(false);
+  const others = real.filter((i) => !isOwn(i));
+  /** Whoever has invoices of their own sees those, and the rest of the Testnet on request. */
+  const canHideOthers = plain && real.length > others.length && others.length > 0;
+  const onlyOwn = canHideOthers && !showOthers;
   const [requoted, setRequoted] = useState<RequoteResult | null>(null);
   const firstReal = real[0] ?? invoices[0];
   const current = selected ?? (firstReal ? Number(firstReal.id) : null);
-  const listed = [...real, ...automated.filter((i) => showAutomated || String(current) === i.id)];
+  const listed = [...real.filter((i) => !onlyOwn || isOwn(i) || String(current) === i.id), ...automated.filter((i) => showAutomated || String(current) === i.id)];
   const [detail, setDetail] = useState<InvoiceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -98,12 +103,17 @@ export function EscrowTab({
   // Bumped when a pasted cancel code is saved, so the cancel button appears.
   const [, setCodeTick] = useState(0);
 
+  const reads = useRef(0);
   const load = useCallback(async (id: number) => {
+    // Reads can overlap; only the newest one counts.
+    const n = ++reads.current;
     try {
-      setDetail(await api.invoice(id));
+      const next = await api.invoice(id);
+      if (n !== reads.current) return;
+      setDetail(next);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (n === reads.current) setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
@@ -115,6 +125,18 @@ export function EscrowTab({
     setCancelled(null);
     if (current !== null) void load(current);
   }, [current, load]);
+
+  // The other side may have paid, approved or objected meanwhile: the open invoice is read again with every new state.
+  const openId = detail && detail.invoice.id === String(current) && !["Completed", "Refunded"].includes(detail.invoice.status) ? current : null;
+  useEffect(() => {
+    if (openId === null || busy || document.hidden) return;
+    const n = ++reads.current;
+    api.invoice(openId).then(
+      (next) => n === reads.current && setDetail(next),
+      () => undefined,
+    );
+    // Only a new state asks again.
+  }, [state]);
 
   // Pin the default (first featured real invoice, #1003 on the demo deployment)
   // as the selection, so later state polls never move it to another invoice.
@@ -369,12 +391,20 @@ export function EscrowTab({
         </div>
       )}
       <Card>
-        <CardHeader title={copy.invoicesTitle} subtitle={`${state?.stats.total_invoices ?? 0} on-chain, ${invoices.some(isOwn) ? "yours" : "showcase invoices"} first`} />
+        <CardHeader
+          title={plain && !invoices.some(isOwn) ? "Invoices to look at" : copy.invoicesTitle}
+          subtitle={onlyOwn ? `${real.length - others.length} of ${state?.stats.total_invoices ?? 0} on the test network` : `${state?.stats.total_invoices ?? 0} on-chain, ${invoices.some(isOwn) ? "yours" : "showcase invoices"} first`}
+        />
         <div className="space-y-2 border-b border-line px-4 py-3">
           <Button variant="secondary" className="w-full" onClick={exportBookkeeping} busy={busy === "bookkeeping"} disabled={invoices.length === 0} testId="export-bookkeeping">
             Export Bookkeeping CSV
           </Button>
-          {automated.length > 0 && (
+          {canHideOthers && (
+            <Button variant="ghost" className="w-full" onClick={() => setShowOthers((v) => !v)} testId="toggle-others">
+              {showOthers ? "Show only mine" : "Show everybody's test invoices"}
+            </Button>
+          )}
+          {automated.length > 0 && !onlyOwn && (
             <button
               type="button"
               role="switch"

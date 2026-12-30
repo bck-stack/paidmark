@@ -41,7 +41,7 @@ An escrow answers half of it: the money is there. But the file and the money sti
 
 ## How it compares
 
-Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. Paidmark adds the locked delivery, the sealed offers and an address that sorts out wrong payments by itself.
+Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. Paidmark joins them with a locked delivery for any kind of file, whose samples are pieces of the delivery itself, with sealed offers, and with an address that sorts out wrong payments by itself.
 
 | | Paidmark | [Trustless Work](https://docs.trustlesswork.com/) (escrow API on Stellar) | [SEPA Instant](https://www.ecb.europa.eu/paym/integration/retail/instant_payments/html/index.en.html) | [Wise](https://wise.com/) |
 | --- | --- | --- | --- | --- |
@@ -88,7 +88,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 | The key opens something else | One wrong piece of 4 KB is enough. The contract opens it itself and returns everything the invoice still holds. | [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba) |
 | The key never comes | After 3 days anyone may send the money back to the client. | [transaction](https://stellar.expert/explorer/testnet/tx/8e4fafe76ea1a5442053ed49c0b0e4902fcb99fa6cba881cc2bd5afd2aa052a9) |
 | The client is not satisfied | Both sides offer a split, openly or sealed. When they agree, it is paid at once. | [sealed offers, paid in the middle](https://stellar.expert/explorer/testnet/tx/1fb706e18a3e71bbf54b82e63a6ea3921595ee4cfe30ccf3ee428b05b71cfc68), [both signed the same split](https://stellar.expert/explorer/testnet/tx/9a2c9a3d010d42742d61420d89f357ca0df038ae9fb00c9ff6ce2ee1f10a3fe4) |
-| They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so neither side gains by waiting. | [decided by the named arbiter](https://stellar.expert/explorer/testnet/tx/dd64c14f989c38213fed601811034e0d0505a1823533b0f1a7f2185877c23571), [ended by the deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c) |
+| They do not agree | The arbiter the invoice names decides. Without one, a deadline ends it with the split written on the invoice, so the money is never stuck. | [decided by the named arbiter](https://stellar.expert/explorer/testnet/tx/dd64c14f989c38213fed601811034e0d0505a1823533b0f1a7f2185877c23571), [ended by the deadline](https://stellar.expert/explorer/testnet/tx/b0b59c239fe12adaa4a6f90aae6b4c8096d6bc0795fd764ac64b17effc779c6c) |
 | Too much, too little or too late was sent | Too much returns in the paying transaction. The rest goes back in full, without anybody's permission. USDC that came from another chain can return there with two taps. | [0.50 too much, returned](https://stellar.expert/explorer/testnet/tx/92c502b9fdd648704dbe87c3baa6946d595c89256639bbc4b2a753c9f9813132), [too late, returned](https://stellar.expert/explorer/testnet/tx/a125b966f01b30f88c128752de3a59f39761b60c6b54cd7848f0c643e167c275) |
 | The client pays early or late | A discount returns in the paying transaction, a late fee is added once. Both are on the invoice before the payment. | [early payment discount](https://stellar.expert/explorer/testnet/tx/02107899a1789cb0cc1947b28bd1c2859d1d86a93e4df7bb5805534bc20963af) |
 | A recipient cannot receive USDC | The others are paid. The contract keeps that share for that recipient alone. | [the kept share, claimed later](https://stellar.expert/explorer/testnet/tx/2e5d4b3b3136711f86583352c97de675dec581dd28b722c41e1825926d1a81c4) |
@@ -144,10 +144,10 @@ npx -y https://paidmark.onrender.com/paidmark.tgz try
 ```bash
 pnpm install
 pnpm build          # SDK, CLI, API, web app and recovery/paidmark-refund-exit.html
-pnpm start          # http://127.0.0.1:8788 (API + web app, live Testnet)
+pnpm start          # http://localhost:8788 (API + web app, live Testnet)
 ```
 
-`pnpm start` reads `deployments/testnet.json` and works without any secrets. Every environment variable is optional; [`.env.example`](.env.example) lists them all with their meaning. If `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys.
+`pnpm start` reads `deployments/testnet.json` and works without any secrets. Every environment variable is optional; [`.env.example`](.env.example) lists them all with their meaning. If `.env` is missing, the API generates an ephemeral sponsor and relayer, funds them with Friendbot, and logs only their public keys. It then locks a first piece of work on Testnet for the front page, which takes about a minute; the terminal says when it is there.
 
 **Check the claims yourself.** [paidmark.onrender.com/?view=check](https://paidmark.onrender.com/?view=check) asks public Stellar servers about every recorded transaction and hashes the code of the six contracts; Paidmark's server supplies the list, not the answers. On the command line:
 
@@ -159,7 +159,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (940 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (944 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a three-way split never loses a stroop, are proven for every input with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 

@@ -26,7 +26,8 @@ export async function startApi() {
   child.stderr.on("data", (d) => (output += d));
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 500));
-    const url = /Paidmark API on (http:\/\/127\.0\.0\.1:\d+)/.exec(output)?.[1];
+    const port = /Paidmark on http:\/\/localhost:(\d+)/.exec(output)?.[1];
+    const url = port && `http://127.0.0.1:${port}`;
     if (url) {
       try {
         if ((await fetch(`${url}/api/health`)).ok) return { base: url, stop: () => child.kill() };

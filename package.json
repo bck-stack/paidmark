@@ -16,7 +16,7 @@
     "typecheck": "pnpm build:sdk && pnpm -r typecheck",
     "test": "pnpm build:sdk && pnpm -r test",
     "test:e2e": "node --test --test-concurrency=1 --test-reporter=spec tests/e2e/paidmark.e2e.test.mjs",
-    "start": "node apps/api/dist/index.js",
+    "start": "node apps/api/dist/index.js --prepare",
     "dev:api": "pnpm --filter @paidmark/api dev",
     "dev:web": "pnpm --filter @paidmark/web dev",
     "contracts:build": "stellar contract build",
