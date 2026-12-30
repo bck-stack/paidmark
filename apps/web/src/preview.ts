@@ -169,10 +169,11 @@ export async function prepareWork(file: File): Promise<Work> {
   if (picture) return picture;
   const raw = new Uint8Array(await file.arrayBuffer());
   const samples = cutFile(raw, file.name);
-  if (samples) return { preview: null, samples };
-  const cutMedia = await import("./mediaSamples").then((m) => m.cutMedia(file)).catch(() => null);
-  if (cutMedia) return cutMedia;
-  return { preview: await autoPreview(file), samples: null };
+  const media = await import("./mediaSamples");
+  if (samples) return { preview: await media.filmPreview(file), samples };
+  const pdf = await media.pdfWork(file).catch(() => null);
+  if (pdf) return pdf;
+  return { preview: (await autoPreview(file)) ?? (await media.filmPreview(file)), samples: null };
 }
 
 /** The first lines of a text on a marked page. */

@@ -2,7 +2,7 @@ import { strToU8, unzipSync, zipSync, zlibSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
   PARCEL_MAX_FILE_BYTES, PARCEL_PIECE_BYTES, assemblePng, assembleWav, assembleZip, brokenPiece, bytesEqual, bytesToHex, checkParcel, concatBytes, cutFile, cutPng, cutPngGrid, cutWav, decodePng, detectionChance, encodePng, hexToBytes, makeParcel, openParcel, openSample, packParcel, parcelHash, pieceProof, partProblem, pieceSpans, piecesRoot,
-  sampleKeys, samplePieces, sha256HexOf, slipProblem, squareBox, unpackParcel, type OnLedger, type Parcel,
+  sampleKeys, samplePieces, sealedSample, sha256HexOf, slipProblem, squareBox, unpackParcel, type OnLedger, type Parcel,
 } from "../src/index.js";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -100,14 +100,13 @@ describe("parcel", () => {
     expect(checked.problem === null && checked.opened!.samples.map(text)).toEqual(["first".repeat(1000), "second page"]);
     // Every sample starts with a piece of its own.
     expect(pieceSpans(p.slip).map((s) => s.to - s.from)).toEqual([4096, 904, 11, 28]);
-    const at = samplePieces(p.slip, 0);
     const keys = sampleKeys(p.slip, p.keyHex, 0);
-    const part = p.sealed.slice(at.from, at.to);
+    const part = sealedSample(p.slip, p.sealed, 0);
     expect(text(openSample(p.slip, p.leaves, 0, part, keys)!)).toBe("first".repeat(1000));
     expect(keys).toHaveLength(2);
     // The keys of the first sample do not open the second one.
-    const next = samplePieces(p.slip, 1);
-    expect(openSample(p.slip, p.leaves, 1, p.sealed.slice(next.from, next.to), keys.slice(0, 1))).toBeNull();
+    const next = sealedSample(p.slip, p.sealed, 1);
+    expect(openSample(p.slip, p.leaves, 1, next, keys.slice(0, 1))).toBeNull();
     expect(openSample(p.slip, p.leaves, 0, part.map((b, i) => (i === 4999 ? b ^ 1 : b)), keys)).toBeNull();
     expect(openSample(p.slip, p.leaves, 0, part, [])).toBeNull();
     expect(() => samplePieces(p.slip, 2)).toThrow("no such sample");

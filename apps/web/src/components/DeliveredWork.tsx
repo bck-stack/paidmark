@@ -289,14 +289,19 @@ export function DeliveredWork({
               What you open here is what you get. After your approval this device puts all files back into one ZIP archive.
             </p>
           )}
-          {slip.v === 3 && slip.samples?.type === "audio/wav" && (
+          {slip.v === 3 && slip.samples?.type.startsWith("audio/") && (
             <p className="mt-1.5 text-[12px] text-ink-soft" data-testid={`parcel-v3-wav-${index}`}>
-              What you play here is what you get. After your approval this device joins all clips into the whole WAV file.
+              What you play here is what you get. After your approval this device joins all clips into the whole recording.
+            </p>
+          )}
+          {slip.v === 4 && (
+            <p className="mt-1.5 text-[12px] text-ink-soft" data-testid={`parcel-v4-${index}`}>
+              What you open here comes from the locked file itself: this device shows it from the bytes of that file and from nothing else.
             </p>
           )}
           {slip.v === 2 && slip.samples && view.compared === null && (
             <p className="mt-1.5 text-[12px] text-ochre" data-testid={`parcel-uncompared-${index}`}>
-              The studio made these samples on its own device, and this server cannot compare them with the whole file. With pictures, text, ZIP archives and WAV sound the parts you open are the file itself.
+              The studio made these samples on its own device, and this server cannot compare them with the whole file. Ask the studio to deliver it again: newer deliveries show parts of the locked file itself.
             </p>
           )}
         </>

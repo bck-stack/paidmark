@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { base64Encode, bytesToHex, makeParcel, parcelHash, sampleKeys, samplePieces, sha256HexOf, unpackParcel, type Parcel } from "@paidmark/sdk/browser";
+import { base64Encode, bytesToHex, makeParcel, parcelHash, sampleKeys, sealedSample, sha256HexOf, unpackParcel, type Parcel } from "@paidmark/sdk/browser";
 import { api, type MilestoneReview, type OpenSamples, type ParcelView } from "../api";
 import { ensureLinkSecret, linkSecret } from "../clientLink";
 import { forgetOpenings, newConfirmation } from "../opening";
@@ -280,8 +280,7 @@ describe("what the client sees", () => {
 
   /** Sample `n` as the server hands it out, or another one in its place. */
   const handOut = (n: number, from = n) => {
-    const p = samplePieces(parcel.slip, from);
-    return { n, sealed: base64Encode(parcel.sealed.slice(p.from, p.to)), keys: sampleKeys(parcel.slip, parcel.keyHex, from) };
+    return { n, sealed: base64Encode(sealedSample(parcel.slip, parcel.sealed, from)), keys: sampleKeys(parcel.slip, parcel.keyHex, from) };
   };
 
   it("opens the squares the client taps, checks each one, and stops at the last free one", async () => {
@@ -326,11 +325,11 @@ describe("what the client sees", () => {
   });
 
   it("shows the words of a text part, and waits for a studio that keeps its key", async () => {
-    const labels = ["page.html, lines 1 to 30", "page.html, lines 31 to 60"];
-    await make({ name: "site.zip", type: "application/zip", keyAt: "studio", preview: null, samples: { grid: null, type: "text/plain", labels, parts: ["<h1>Hello</h1>", "<p>Bye</p>"].map((t) => new TextEncoder().encode(t)) } });
-    answer(view({ preview: null, compared: null, samples: { opened: [], waiting: [], left: 5 } }));
+    const labels = ["page.html, lines 1 to 30", "page.html, lines 31 to 60", "page.html, lines 61 to 90", "style.css"];
+    await make({ name: "site.zip", type: "application/zip", keyAt: "studio", preview: null, samples: { grid: null, type: "text/plain", labels, parts: ["<h1>Hello</h1>", "<p>Bye</p>", "<p>More</p>", "p {}"].map((t) => new TextEncoder().encode(t)) } });
+    answer(view({ preview: null, compared: null, samples: { opened: [], waiting: [], left: 2 } }));
     parts();
-    vi.spyOn(api, "openSample").mockResolvedValueOnce({ opened: [], waiting: [1], left: 4 }).mockResolvedValueOnce({ opened: [handOut(0)], waiting: [1], left: 3 });
+    vi.spyOn(api, "openSample").mockResolvedValueOnce({ opened: [], waiting: [1], left: 1 }).mockResolvedValueOnce({ opened: [handOut(0)], waiting: [1], left: 0 });
     show();
     await screen.findByTestId("sample-0-1");
     expect(text("samples-left-0")).toContain("Open any 2 parts");

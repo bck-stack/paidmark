@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PARCEL_FREE_SAMPLES, base64UrlDecode, isWav, openSample, partProblem, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
+import { base64UrlDecode, freeSamples, isWav, movieSample, openSample, partProblem, placeSample, playableMp3, squareBox, type ParcelSamples, type ParcelSlip, type PictureGrid } from "@paidmark/sdk/browser";
 import { api, type OpenSamples } from "../api";
 import { piecesOf } from "../lockedFile";
 import { downloadBytes } from "../receipts";
@@ -9,12 +9,12 @@ import { ErrorNote } from "./ui";
 /** How often the page looks for the answer of a studio that keeps its key. */
 const LOOK_AGAIN_MS = 5_000;
 
-/** A sample as this device opened it: a picture or a sound behind an address, or text. */
+/** A sample as this device opened it: a picture, a sound or a film behind an address, or text. */
 interface Shown {
   n: number;
   url: string | null;
   text: string | null;
-  mediaKind: "image" | "audio" | "binary" | null;
+  mediaKind: "image" | "audio" | "video" | "still" | "binary" | null;
   rawBytes?: Uint8Array;
 }
 
@@ -40,6 +40,23 @@ function inspectRawSample(bytes: Uint8Array): { text: string | null; blobType: s
   const hex = Array.from(bytes.subarray(0, 256), (b) => b.toString(16).padStart(2, "0"));
   const rows = Array.from({ length: Math.ceil(hex.length / 16) }, (_, i) => hex.slice(i * 16, i * 16 + 16).join(" "));
   return { text: `${bytes.length} bytes (binary file). First bytes:\n${rows.join("\n")}`, blobType: null, mediaKind: "binary" };
+}
+
+/** A sample that is pieces of the file, shown from these pieces alone. A text says why it is not what was promised. */
+async function showPieces(slip: ParcelSlip, n: number, opened: Uint8Array): Promise<{ bytes: Blob; mediaKind: Shown["mediaKind"] } | string> {
+  const { type, labels } = slip.samples!;
+  const part = placeSample(slip, n, opened);
+  if (type === "application/pdf") {
+    const canvas = await import("../pdfPages").then((m) => m.pageSample(part, labels, n));
+    if (typeof canvas === "string") return canvas;
+    const bytes = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
+    if (!bytes) throw new Error("this browser could not draw the page");
+    return { bytes, mediaKind: "image" };
+  }
+  const clip = movieSample(part, labels, n);
+  if (typeof clip === "string") return clip;
+  const sound = clip.type === "audio/mp4" || /^Sound /.test(labels[n]!);
+  return { bytes: new Blob([new Uint8Array(clip.bytes)], { type: sound ? "audio/mp4" : clip.type }), mediaKind: sound ? "audio" : clip.still ? "still" : "video" };
 }
 
 export type SampleState = "open" | "waiting" | "busy" | "free" | "shut";
@@ -73,7 +90,7 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
     const missing = state.opened.filter((o) => !shown.some((s) => s.n === o.n));
     if (!missing.length) return;
     void piecesOf(id, slip).then(
-      (leaves) => {
+      async (leaves) => {
         const next: Shown[] = [];
         for (const { n, sealed, keys } of missing) {
           const bytes = openSample(slip, leaves, n, base64UrlDecode(sealed), keys);
@@ -81,14 +98,21 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
           if (!bytes) return onWrong(`${sampleName(samples, n)} is not the one the studio fixed before you chose`);
           const odd = partProblem(slip, n, bytes);
           if (odd) return onWrong(odd);
-          if (samples.type === "application/octet-stream") {
+          if (slip.v === 4) {
+            const got = await showPieces(slip, n, bytes);
+            if (!live) return;
+            if (typeof got === "string") return onWrong(got);
+            const url = URL.createObjectURL(got.bytes);
+            urls.current.push(url);
+            next.push({ n, url, text: null, mediaKind: got.mediaKind });
+          } else if (samples.type === "application/octet-stream") {
             const inspected = inspectRawSample(bytes);
             const url = inspected.blobType ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: inspected.blobType })) : null;
             if (url) urls.current.push(url);
             next.push({ n, url, text: inspected.text, mediaKind: inspected.mediaKind, rawBytes: bytes });
           } else {
             const text = samples.type === "text/plain" ? new TextDecoder().decode(bytes) : null;
-            const url = text === null ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: samples.type })) : null;
+            const url = text === null ? URL.createObjectURL(new Blob([new Uint8Array(samples.type === "audio/mpeg" ? playableMp3(bytes) : bytes)], { type: samples.type })) : null;
             if (url) urls.current.push(url);
             next.push({ n, url, text, mediaKind: samples.type.startsWith("audio/") ? "audio" : text === null ? "image" : null });
           }
@@ -97,12 +121,11 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
         setBig(next.at(-1)!.n);
         setBusy(null);
       },
-      (e: unknown) => {
-        if (!live) return;
-        setError(e instanceof Error ? e.message : String(e));
-        setBusy(null);
-      },
-    );
+    ).catch((e: unknown) => {
+      if (!live) return;
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(null);
+    });
     return () => {
       live = false;
     };
@@ -153,21 +176,21 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
 
   const look = shown.find((s) => s.n === big) ?? null;
   const thing = samples.grid ? "square" : "part";
-  const free = Math.min(PARCEL_FREE_SAMPLES, samples.sizes.length);
+  const free = freeSamples(samples);
   const stateOf = (n: number): SampleState => (shown.some((s) => s.n === n) ? "open" : state.waiting.includes(n) ? "waiting" : busy === n || queue.includes(n) ? "busy" : state.left > 0 ? "free" : "shut");
   return (
     <div data-testid={`samples-${index}`}>
       <p className="mb-2 text-[13px]" data-testid={`samples-left-${index}`}>
-        {state.left === PARCEL_FREE_SAMPLES ? (
+        {state.left === free ? (
           <>
-            The finished work is here, locked. <strong>{samples.grid ? "Tap" : "Open"} any {free} {thing}s</strong> to see them as they are.
+            The finished work is here, locked. <strong>{samples.grid ? "Tap" : "Open"} any {free === 1 ? thing : `${free} ${thing}s`}</strong> to see {free === 1 ? "it as it is" : "them as they are"}.
           </>
         ) : state.left > 0 ? (
           <>
             <strong>{state.left} more</strong> {state.left === 1 ? thing : `${thing}s`} to open. Choose where it matters to you.
           </>
         ) : (
-          `Those were your ${thing}s. The rest opens when you approve.`
+          `${free === 1 ? `That was your ${thing}` : `Those were your ${thing}s`}. The rest opens when you approve.`
         )}
       </p>
       {samples.grid ? (
@@ -207,6 +230,9 @@ export function SamplePicker({ id, slip, samples, label, preview, start, first =
             <pre className="mono max-h-[300px] w-full overflow-auto rounded-lg border border-line bg-white p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-anywhere">{look.text}</pre>
           ) : look.mediaKind === "audio" ? (
             <audio controls src={look.url!} className="w-full" aria-label={sampleName(samples, look.n)} />
+          ) : look.mediaKind === "video" || look.mediaKind === "still" ? (
+            // A single picture of a film has nothing to play.
+            <video key={look.n} controls={look.mediaKind === "video"} playsInline preload="auto" src={look.url!} className="w-full rounded-lg border border-line bg-black" aria-label={sampleName(samples, look.n)} data-testid={`sample-film-${index}`} />
           ) : (
             <img src={look.url!} alt={`${sampleName(samples, look.n)} of ${label}, full size`} className={`rounded-lg border border-line ${samples.grid ? "max-w-[55%] shrink-0" : "w-full"}`} style={samples.grid ? { width: squareBox(samples.grid, look.n).w } : undefined} />
           )}

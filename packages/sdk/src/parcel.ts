@@ -19,6 +19,8 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesEqual, bytesToHex, concatBytes, hexToBytes } from "./bytes.js";
 import { assemblePng, decodeSquare } from "./png.js";
+import { isMp3Clip } from "./mp3.js";
+import { piecesOfRuns, type PartOfFile } from "./pieces.js";
 import { assembleWav, parseWav } from "./wav.js";
 import { assembleZip, isSafeZipEntryPath } from "./zip.js";
 
@@ -32,7 +34,10 @@ export const PARCEL_MAX_SAMPLES_BYTES = 6 * 1024 * 1024;
 export const PARCEL_MAX_SAMPLES = 64;
 /** How many samples a client may open before paying. */
 export const PARCEL_FREE_SAMPLES = 5;
-const MAX_HEAD_BYTES = 16_000;
+/** The same for one delivery. Pages, clips and files can be few, so never more than half of them. */
+export const freeSamples = (s: Pick<ParcelSamples, "grid" | "labels">): number =>
+  s.grid ? PARCEL_FREE_SAMPLES : Math.min(PARCEL_FREE_SAMPLES, Math.max(1, Math.floor(s.labels.length / 2)));
+const MAX_HEAD_BYTES = 64_000;
 const MAX_LABEL = 80;
 /** Two hashes per piece: sealed and open. */
 const LEAF_BYTES = 64;
@@ -55,10 +60,18 @@ export interface ParcelSamples {
   /** What each one is, such as "Page 3"; readable before it is opened. */
   labels: string[];
   sizes: number[];
+  /** Only in a v4 slip, whose samples are pieces of the file itself: which ones, as runs `[first, count, ...]` for each sample. */
+  pieces?: number[][];
 }
 
+/**
+ * How the samples belong to the file. 2: they lie beside it. 3: they are cut
+ * so that the file is made of them. 4: they are pieces of the file as it lies.
+ */
+export type ParcelVersion = 2 | 3 | 4;
+
 export interface ParcelSlip {
-  v: 2 | 3;
+  v: ParcelVersion;
   escrow: string;
   invoice: number;
   milestone: number;
@@ -102,7 +115,9 @@ export interface BadPiece {
 
 const FIELDS = ["v", "escrow", "invoice", "milestone", "name", "type", "size", "file", "key", "pieces", "keyAt", "preview", "previewType", "samples", "link"] as const satisfies readonly (keyof ParcelSlip)[];
 const PREVIEW_TYPES = new Set(["image/webp", "image/jpeg", "image/png"]);
-const SAMPLE_TYPES = new Set([...PREVIEW_TYPES, "text/plain", "audio/wav", "application/octet-stream"]);
+const SAMPLE_TYPES = new Set([...PREVIEW_TYPES, "text/plain", "audio/wav", "audio/mpeg", "application/octet-stream"]);
+/** Kinds whose samples can be pieces of the file. */
+const PIECE_TYPES = new Set(["application/pdf", "video/mp4", "audio/mp4"]);
 const HASH = /^[0-9a-f]{64}$/;
 
 export const sha256HexOf = async (bytes: Uint8Array): Promise<string> => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))));
@@ -112,7 +127,7 @@ export const parcelLinkHash = (secret: string): Promise<string> => sha256HexOf(n
 /** The hash that goes on the ledger: SHA-256 of the slip's fields as JSON, in one fixed order. */
 export function parcelHash(slip: ParcelSlip): Promise<string> {
   const s = slip.samples;
-  const flat = { ...slip, samples: s && [s.grid && [s.grid.cols, s.grid.rows, s.grid.width, s.grid.height], s.type, s.labels, s.sizes] };
+  const flat = { ...slip, samples: s && [s.grid && [s.grid.cols, s.grid.rows, s.grid.width, s.grid.height], s.type, s.labels, s.sizes, ...(s.pieces ? [s.pieces] : [])] };
   return sha256HexOf(new TextEncoder().encode(JSON.stringify(FIELDS.map((f) => [f, flat[f]]))));
 }
 
@@ -120,11 +135,11 @@ export function parcelHash(slip: ParcelSlip): Promise<string> {
 
 const total = (sizes: number[]): number => sizes.reduce((a, b) => a + b, 0);
 const piecesIn = (bytes: number): number => Math.ceil(bytes / PARCEL_PIECE_BYTES);
-const sectionsOf = (slip: Pick<ParcelSlip, "samples" | "size"> & { v?: 2 | 3 }): number[] =>
-  slip.v === 3 ? (slip.samples?.sizes ?? []) : [...(slip.samples?.sizes ?? []), slip.size];
+const sectionsOf = (slip: Pick<ParcelSlip, "samples" | "size"> & { v?: ParcelVersion }): number[] =>
+  slip.v === 4 ? [slip.size] : slip.v === 3 ? (slip.samples?.sizes ?? []) : [...(slip.samples?.sizes ?? []), slip.size];
 
 /** Where every piece lies. A sample and the file start with a new piece, so the key of one says nothing about its neighbour. */
-export function pieceSpans(slip: Pick<ParcelSlip, "samples" | "size"> & { v?: 2 | 3 }): { from: number; to: number }[] {
+export function pieceSpans(slip: Pick<ParcelSlip, "samples" | "size"> & { v?: ParcelVersion }): { from: number; to: number }[] {
   const out: { from: number; to: number }[] = [];
   let at = 0;
   for (const size of sectionsOf(slip)) {
@@ -133,14 +148,18 @@ export function pieceSpans(slip: Pick<ParcelSlip, "samples" | "size"> & { v?: 2 
   return out;
 }
 
-/** The first piece of sample `n` and how many it has. */
-export function samplePieces(slip: Pick<ParcelSlip, "samples" | "size">, n: number): { first: number; count: number; from: number; to: number } {
-  const sizes = slip.samples?.sizes ?? [];
-  if (!(n in sizes)) throw new Error("this delivery has no such sample");
-  const before = sizes.slice(0, n);
-  const from = total(before);
-  return { first: before.reduce((sum, size) => sum + piecesIn(size), 0), count: piecesIn(sizes[n]!), from, to: from + sizes[n]! };
+/** The numbers of the pieces that make sample `n`, and where each lies. */
+export function samplePieces(slip: Pick<ParcelSlip, "samples" | "size"> & { v?: ParcelVersion }, n: number): { piece: number; from: number; to: number }[] {
+  const s = slip.samples;
+  if (!s || !(n in s.sizes)) throw new Error("this delivery has no such sample");
+  const spans = pieceSpans(slip);
+  const first = s.sizes.slice(0, n).reduce((sum, size) => sum + piecesIn(size), 0);
+  const pieces = slip.v === 4 ? piecesOfRuns(s.pieces![n]!) : Array.from({ length: piecesIn(s.sizes[n]!) }, (_, i) => first + i);
+  return pieces.map((piece) => ({ piece, ...spans[piece]! }));
 }
+
+/** The pieces of sample `n`, one after the other, as they lie in the sealed delivery. */
+export const sealedSample = (slip: ParcelSlip, sealed: Uint8Array, n: number): Uint8Array => concatBytes(...samplePieces(slip, n).map(({ from, to }) => sealed.subarray(from, to)));
 
 const numbered = (key: Uint8Array, n: number): Uint8Array => {
   const b = new Uint8Array(36);
@@ -242,6 +261,7 @@ export function partProblem(slip: ParcelSlip, n: number, part: Uint8Array): stri
       return `square ${n + 1} is not a plain picture of the promised size`;
     }
   }
+  if (s.type === "audio/mpeg") return isMp3Clip(part, n === 0, n === s.sizes.length - 1) ? null : `clip ${n + 1} is not a plain part of the promised sound`;
   if (s.type !== "audio/wav") return null;
   const clip = parseWav(part);
   return clip && (clip.suffix.length === 0 || n === s.sizes.length - 1) ? null : `clip ${n + 1} is not a plain part of the promised sound`;
@@ -289,35 +309,47 @@ export async function openParcel(slip: ParcelSlip, leaves: Uint8Array, sealed: U
   const o = await openPieces(slip, leaves, sealed, keyHex, progress);
   if (o.bad) return o;
   const parts = o.sections;
-  if (slip.v === 2) return { file: parts.pop()!, samples: parts, loose: false, bad: null };
+  if (slip.v !== 3) return { file: parts.pop()!, samples: parts, loose: false, bad: null };
   const s = slip.samples!;
   try {
     return { file: assembleParts(s, parts), samples: parts, loose: false, bad: null };
   } catch {
-    const end = s.grid ? ".png" : s.type === "audio/wav" ? ".wav" : "";
+    const end = s.grid ? ".png" : s.type === "audio/wav" ? ".wav" : s.type === "audio/mpeg" ? ".mp3" : "";
     return { file: assembleZip(parts.map((_, n) => `part-${String(n + 1).padStart(2, "0")}${end}`), parts), samples: parts, loose: true, bad: null };
   }
 }
 
 /** The keys of one sample. They open its pieces and no others. */
 export function sampleKeys(slip: ParcelSlip, keyHex: string, n: number): string[] {
-  const { first, count } = samplePieces(slip, n);
   const key = hexToBytes(keyHex);
-  return Array.from({ length: count }, (_, i) => bytesToHex(pieceKey(key, first + i)));
+  return samplePieces(slip, n).map(({ piece }) => bytesToHex(pieceKey(key, piece)));
 }
 
 /** Opens one sample with its keys and compares it with what the ledger names. Null when it is something else. */
 export function openSample(slip: ParcelSlip, leaves: Uint8Array, n: number, sealedPart: Uint8Array, keys: string[]): Uint8Array | null {
-  const { first, count, from, to } = samplePieces(slip, n);
-  if (sealedPart.length !== to - from || keys.length !== count || keys.some((k) => !HASH.test(k))) return null;
+  const pieces = samplePieces(slip, n);
+  if (sealedPart.length !== slip.samples!.sizes[n] || keys.length !== pieces.length || keys.some((k) => !HASH.test(k))) return null;
   const parts: Uint8Array[] = [];
-  for (let i = 0; i < count; i++) {
-    const sealed = sealedPart.subarray(i * PARCEL_PIECE_BYTES, (i + 1) * PARCEL_PIECE_BYTES);
+  let at = 0;
+  for (const [i, { piece, from, to }] of pieces.entries()) {
+    const sealed = sealedPart.subarray(at, (at += to - from));
     const plain = turnPiece(hexToBytes(keys[i]!), sealed);
-    if (!bytesEqual(sha256(sealed), leafHalf(leaves, first + i, 0)) || !bytesEqual(sha256(plain), leafHalf(leaves, first + i, 1))) return null;
+    if (!bytesEqual(sha256(sealed), leafHalf(leaves, piece, 0)) || !bytesEqual(sha256(plain), leafHalf(leaves, piece, 1))) return null;
     parts.push(plain);
   }
   return concatBytes(...parts);
+}
+
+/** The opened pieces of a v4 sample at their places in the file. */
+export function placeSample(slip: ParcelSlip, n: number, opened: Uint8Array): PartOfFile {
+  const bytes = new Uint8Array(slip.size);
+  const open = new Set<number>();
+  let at = 0;
+  for (const { piece, from, to } of samplePieces(slip, n)) {
+    bytes.set(opened.subarray(at, (at += to - from)), from);
+    open.add(piece);
+  }
+  return { bytes, open };
 }
 
 /* Making and checking --------------------------------------------------- */
@@ -325,7 +357,7 @@ export function openSample(slip: ParcelSlip, leaves: Uint8Array, n: number, seal
 const tooMuch = (bytes: number) => new Error(`this file has ${(bytes / 1_048_576).toFixed(1)} MB; up to ${PARCEL_MAX_FILE_BYTES / 1_048_576} MB can be delivered here`);
 
 /** What the parts of a v3 delivery become; null keeps the type of the file. */
-const WHOLE_TYPE: Record<string, string | null> = { "image/png": "image/png", "text/plain": null, "audio/wav": "audio/wav", "application/octet-stream": "application/zip" };
+const WHOLE_TYPE: Record<string, string | null> = { "image/png": "image/png", "text/plain": null, "audio/wav": "audio/wav", "audio/mpeg": "audio/mpeg", "application/octet-stream": "application/zip" };
 
 export async function makeParcel(input: {
   escrow: string;
@@ -344,14 +376,14 @@ export async function makeParcel(input: {
   keyHex?: string;
   /** For the demo's dishonest studio: this piece opens to something else than its leaf says. */
   spoil?: number;
-  /** Explicitly choose slip version; defaults to 3 when `samples.whole` is true, else 2. */
-  v?: 2 | 3;
+  /** Explicitly choose slip version; defaults to 4 when the samples name pieces of the file, to 3 when `samples.whole` is true, else 2. */
+  v?: ParcelVersion;
 }): Promise<Parcel & { keyHex: string }> {
-  const cut = input.samples?.parts.length ? input.samples : null;
-  const v: 2 | 3 = input.v ?? (cut?.whole ? 3 : 2);
+  const cut = input.samples?.labels.length ? input.samples : null;
+  const v: ParcelVersion = input.v ?? (cut?.pieces ? 4 : cut?.whole ? 3 : 2);
   const keyHex = input.keyHex ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = hexToBytes(keyHex);
-  const samples: ParcelSamples | null = cut && { grid: cut.grid, type: cut.type, labels: cut.labels.map((l) => l.slice(0, MAX_LABEL)), sizes: cut.parts.map((p) => p.length) };
+  const samples: ParcelSamples | null = cut && { grid: cut.grid, type: cut.type, labels: cut.labels.map((l) => l.slice(0, MAX_LABEL)), sizes: v === 4 ? cut.pieces!.map((runs) => piecesOfRuns(runs).reduce((sum, p) => sum + Math.min(PARCEL_PIECE_BYTES, input.file.length - p * PARCEL_PIECE_BYTES), 0)) : cut.parts.map((p) => p.length), ...(v === 4 ? { pieces: cut.pieces! } : {}) };
   let deliverable: Uint8Array;
   let open: Uint8Array;
   let fileType = input.type.slice(0, 100) || "application/octet-stream";
@@ -369,7 +401,7 @@ export async function makeParcel(input: {
     if (input.file.length === 0) throw new Error("this file is empty");
     if (input.file.length > PARCEL_MAX_FILE_BYTES) throw tooMuch(input.file.length);
     deliverable = input.file;
-    open = concatBytes(...(cut?.parts ?? []), input.file);
+    open = v === 4 ? input.file : concatBytes(...(cut?.parts ?? []), input.file);
   }
   const spans = pieceSpans({ v, samples, size: deliverable.length });
   const sealed = new Uint8Array(open.length);
@@ -407,8 +439,33 @@ export async function makeParcel(input: {
 
 const count = (n: unknown, max: number) => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= max;
 
-function samplesProblem(s: ParcelSamples | null, v: 2 | 3, fileSize: number, fileType: string): string | null {
-  if (s === null) return v === 3 ? "the delivery slip has wrong samples" : null;
+/** Whether every sample names pieces of the file in rising order, and its size is theirs. */
+function piecesRight(s: ParcelSamples, fileSize: number): boolean {
+  const all = piecesIn(fileSize);
+  const bytes = (p: number) => Math.min(PARCEL_PIECE_BYTES, fileSize - p * PARCEL_PIECE_BYTES);
+  return (
+    Array.isArray(s.pieces) && s.pieces.length === s.sizes.length &&
+    s.pieces.every((runs, n) => {
+      if (!Array.isArray(runs) || runs.length === 0 || runs.length % 2 || !runs.every((x) => Number.isSafeInteger(x) && x >= 0 && x <= all)) return false;
+      let end = 0;
+      let size = 0;
+      for (let i = 0; i < runs.length; i += 2) {
+        const [first, len] = [runs[i]!, runs[i + 1]!];
+        if (first < end || len < 1 || first + len > all) return false;
+        end = first + len;
+        size += len * PARCEL_PIECE_BYTES - (end === all ? PARCEL_PIECE_BYTES - bytes(all - 1) : 0);
+      }
+      return size === s.sizes[n];
+    })
+  );
+}
+
+function samplesProblem(s: ParcelSamples | null, v: ParcelVersion, fileSize: number, fileType: string): string | null {
+  if (s === null) return v === 2 ? null : "the delivery slip has wrong samples";
+  if (v === 4) {
+    const plain = typeof s === "object" && Object.keys(s).length === 5 && s.grid === null && PIECE_TYPES.has(s.type) && Array.isArray(s.sizes) && Array.isArray(s.labels) && count(s.sizes.length, PARCEL_MAX_SAMPLES) && s.labels.length === s.sizes.length && s.labels.every((l) => typeof l === "string" && l.length <= MAX_LABEL);
+    return plain && piecesRight(s, fileSize) ? null : "the delivery slip has wrong samples";
+  }
   const maxBytes = v === 3 ? PARCEL_MAX_FILE_BYTES : PARCEL_MAX_SAMPLES_BYTES;
   const right =
     typeof s === "object" && Object.keys(s).length === 4 && SAMPLE_TYPES.has(s.type) && Array.isArray(s.sizes) && Array.isArray(s.labels) && count(s.sizes.length, PARCEL_MAX_SAMPLES) && s.labels.length === s.sizes.length &&
@@ -419,6 +476,7 @@ function samplesProblem(s: ParcelSamples | null, v: 2 | 3, fileSize: number, fil
   if (v === 3) {
     if (g !== null) return s.type === "image/png" && fileType === "image/png" ? null : "the delivery slip has wrong samples";
     if (s.type === "text/plain") return total(s.sizes) === fileSize ? null : "the delivery slip has wrong samples";
+    if (s.type === "audio/mpeg") return fileType === "audio/mpeg" && total(s.sizes) === fileSize ? null : "the delivery slip has wrong samples";
     if (s.type === "audio/wav") return fileType === "audio/wav" && total(s.sizes) >= fileSize ? null : "the delivery slip has wrong samples";
     if (s.type === "application/octet-stream") {
       const unique = new Set(s.labels);
@@ -434,7 +492,7 @@ function samplesProblem(s: ParcelSamples | null, v: 2 | 3, fileSize: number, fil
 /** Why `value` is not a slip, or null. */
 export function slipProblem(value: unknown): string | null {
   const s = value as ParcelSlip | null;
-  if (!s || typeof s !== "object" || (s.v !== 2 && s.v !== 3)) return "the delivery slip has an unknown version";
+  if (!s || typeof s !== "object" || ![2, 3, 4].includes(s.v)) return "the delivery slip has an unknown version";
   if (Object.keys(s).length !== FIELDS.length || FIELDS.some((f) => !(f in s))) return "the delivery slip has missing or extra fields";
   if (typeof s.escrow !== "string" || !Number.isSafeInteger(s.invoice) || !Number.isSafeInteger(s.milestone) || !count(s.size, PARCEL_MAX_FILE_BYTES) || !["server", "studio"].includes(s.keyAt)) return "the delivery slip has a wrong field";
   if (typeof s.name !== "string" || !s.name || s.name.length > 120 || typeof s.type !== "string" || s.type.length > 100) return "the delivery slip has a wrong file name or type";
@@ -494,6 +552,10 @@ export async function checkParcel(p: Parcel, ledger: OnLedger): Promise<{ proble
       await new Promise((r) => setTimeout(r, 0));
     }
     return { problem: null, opened: { file: null, samples: parts } };
+  }
+  if (slip.v === 3) {
+    const odd = parts.map((part, n) => partProblem(slip, n, part)).find(Boolean);
+    if (odd) return no(odd);
   }
   let file: Uint8Array;
   try {

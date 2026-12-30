@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PARCEL_MAX_FILE_BYTES, makeParcel, packParcel, parcelHash, type Parcel } from "@paidmark/sdk/browser";
+import { PARCEL_MAX_FILE_BYTES, freeSamples, makeParcel, packParcel, parcelHash, type Parcel } from "@paidmark/sdk/browser";
 import { api, type DeliveryHashes } from "../api";
 import { ensureLinkSecret } from "../clientLink";
 import { sha256Hex } from "../fileHash";
@@ -51,8 +51,8 @@ export function DeliverPanel({
   const [pending, setPending] = useState<Pending | null>(() => pendingParcel(escrow, id, index));
   const mine = pending && ledgerHash === pending.hash ? pending : null;
   const tooLarge = !!file && file.size > PARCEL_MAX_FILE_BYTES;
-  /** Squares beside the file are compared with it by the server, which needs the key for that. */
-  const serverCompares = !!samples?.grid && !samples.whole;
+  /** Samples beside the file are compared with it by the server, which needs the key for that. */
+  const serverCompares = !!samples && !samples.whole && !samples.pieces;
 
   const run = async (work: () => Promise<void>) => {
     setError(null);
@@ -214,16 +214,18 @@ export function DeliverPanel({
           ) : (
             <>
               <p className="mt-1 text-[12px] text-ink-soft">
-                {serverCompares
+                {samples?.grid && serverCompares
                   ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. After paying they get your file itself. The server compares the squares with it when it arrives."
                   : samples?.grid
                   ? "Before paying, your client sees this blurred picture and may open five squares of it, wherever they like. After paying, their device puts all squares together into one lossless PNG."
                   : samples?.whole && samples.type === "application/octet-stream"
-                    ? `Before paying, your client may open five of these ${samples.parts.length} files, whichever they like. After paying, their device puts all of them back into one ZIP archive.`
-                    : samples?.whole && samples.type === "audio/wav"
-                      ? `Before paying, your client may play five of these ${samples.parts.length} clips, whichever they like. After paying, their device joins all clips into your WAV file again, byte for byte.`
+                    ? `Before paying, your client may open ${freeSamples(samples)} of these ${samples.labels.length} files, whichever they like. After paying, their device puts all of them back into one ZIP archive.`
+                    : samples?.whole && samples.type.startsWith("audio/")
+                      ? `Before paying, your client may play ${freeSamples(samples)} of these ${samples.labels.length} clips, whichever they like. After paying, their device joins all clips into your file again, byte for byte.`
+                      : samples?.pieces
+                        ? `Before paying, your client may open ${freeSamples(samples)} of these ${samples.labels.length} parts, whichever they like. Each one is shown from the bytes of your file itself, and after paying they get the file as it is.`
                       : samples
-                        ? `Before paying, your client may open five of these ${samples.parts.length} parts, whichever they like. You do not learn in advance which:`
+                        ? `Before paying, your client may open ${freeSamples(samples)} of these ${samples.labels.length} parts, whichever they like. You do not learn in advance which:`
                         : preview
                           ? "Before paying, your client sees this:"
                           : stage === "reading"

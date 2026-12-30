@@ -111,11 +111,16 @@ function writeSizes(prefix: Uint8Array, dataSizeOffset: number, pcmLen: number, 
   return header;
 }
 
-function formatTime(secs: number, step: number): string {
+/** A place in a recording; with steps under two seconds, tenths tell the parts apart. */
+export function formatTime(secs: number, step: number): string {
   const tenths = Math.floor(secs * 10 + 1e-6);
   const s = Math.floor(tenths / 10);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}${step < 2 ? `.${tenths % 10}` : ""}`;
 }
+
+/** "0:05 to 0:10" for each of `n` clips; `at` gives the second at which clip `i` begins. */
+export const clipLabels = (n: number, at: (i: number) => number, step: number): string[] =>
+  Array.from({ length: n }, (_, i) => `${formatTime(at(i), step)} to ${formatTime(at(i + 1), step)}`);
 
 export interface WavCutResult {
   grid: null;

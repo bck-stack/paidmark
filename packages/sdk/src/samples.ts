@@ -5,6 +5,8 @@
  */
 import { strFromU8, strToU8, unzipSync, type Unzipped } from "fflate";
 import { PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES, PARCEL_MAX_SAMPLES_BYTES, type ParcelSamples } from "./parcel.js";
+import { cutMp3 } from "./mp3.js";
+import { cutMovie } from "./pieces.js";
 import { cutWav, isWav } from "./wav.js";
 import { isSafeZipEntryPath } from "./zip.js";
 
@@ -108,7 +110,7 @@ function archiveParts(files: Unzipped): CutSamples | null {
 }
 
 /**
- * Samples of a PCM WAV, a ZIP archive, a text or program, or a Word,
+ * Samples of a PCM WAV, an MP3, an MP4 or MOV film, a ZIP archive, a text or program, or a Word,
  * PowerPoint or Excel document. Null for every other kind, and for a file too
  * short to be cut.
  */
@@ -137,6 +139,8 @@ export function cutFile(file: Uint8Array, name: string): CutSamples | null {
     }
     return archiveParts(files);
   }
+  const real = cutMovie(file) ?? cutMp3(file);
+  if (real) return real;
   const text = TEXT_NAME.test(name) || file.length < 2_000_000 ? asText(file) : null;
   return text === null ? null : cutText(text, "Line", true);
 }

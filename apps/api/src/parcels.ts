@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
-  PARCEL_FREE_SAMPLES, PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES_BYTES, checkParcel, errorMessage, fromE7, openPieces, openSample, parcelHash, sameSamples, sampleKeys, samplePieces, unpackParcel,
+  PARCEL_MAX_FILE_BYTES, PARCEL_MAX_SAMPLES_BYTES, checkParcel, errorMessage, freeSamples, fromE7, openPieces, openSample, parcelHash, sameSamples, sampleKeys, sealedSample, unpackParcel,
   type BadPiece, type LockedSale, type OnLedger, type ParcelSlip,
 } from "@paidmark/sdk";
 import { Box } from "./box.js";
@@ -185,7 +185,7 @@ export class ParcelDesk {
     for (const [k, p] of this.kept) {
       if (k !== but && !p.gone && (by === undefined || p.by === by)) {
         const samples = (p.slip.samples?.sizes ?? []).reduce((a, b) => a + b, 0);
-        n += p.slip.v === 3 ? samples : p.slip.size + samples;
+        n += p.slip.v === 3 ? samples : p.slip.v === 4 ? p.slip.size : p.slip.size + samples;
       }
     }
     return n;
@@ -201,20 +201,22 @@ export class ParcelDesk {
     }
     const { slip } = parcel;
     if (slip?.escrow !== this.o.escrow || slip.invoice !== id || slip.milestone !== idx) throw new HttpError(400, "this delivery belongs to another milestone", "BadParcel");
-    if (slip.v === 2 && slip.keyAt === "studio" && slip.samples?.grid) {
-      throw new HttpError(422, "picture deliveries with a studio key must deliver the squares as the file (v3)", "BadParcel");
+    // Samples beside the file can only be compared by someone who can open both.
+    if (slip.v === 2 && slip.keyAt === "studio" && slip.samples) {
+      throw new HttpError(422, "a delivery whose key stays with the studio needs samples that are parts of the file itself", "BadParcel");
     }
     const checked = await checkParcel(parcel, ledgerOf(await this.onLedger(id, idx)));
     if (checked.problem !== null) throw new HttpError(422, checked.problem, "BadParcel");
     let compared: boolean | null = null;
-    if (slip.v === 3) {
-      compared = checked.opened ? true : null;
+    if (slip.v !== 2) {
+      // The parts are the file, so nothing is left to compare. Unopened squares are looked at by the client's device.
+      compared = checked.opened || slip.v === 4 ? true : null;
     } else if (checked.opened && slip.samples) {
       const { file, samples } = checked.opened;
       const problem = slip.samples.grid ? await squaresProblem(file!, slip.samples.grid, samples) : null;
       if (problem) throw new HttpError(422, problem, "BadParcel");
       compared = slip.samples.grid ? true : sameSamples(file!, slip.name, slip.samples.labels, samples);
-      if (compared === false) throw new HttpError(422, "the samples were not made from the locked file", "BadParcel");
+      if (!compared) throw new HttpError(422, "the samples were not made from the locked file", "BadParcel");
     }
     const key = at(id, idx);
     const known = this.kept.get(key);
@@ -325,11 +327,10 @@ export class ParcelDesk {
       const keys = keysOf(n);
       if (!keys) waiting.push(n);
       else if (sealed) {
-        const { from, to } = samplePieces(d.slip, n);
-        opened.push({ n, sealed: Buffer.from(sealed.subarray(from, to)).toString("base64"), keys });
+        opened.push({ n, sealed: Buffer.from(sealedSample(d.slip, sealed, n)).toString("base64"), keys });
       }
     }
-    return { opened, waiting, left: PARCEL_FREE_SAMPLES - d.picked.length };
+    return { opened, waiting, left: Math.max(0, freeSamples(d.slip.samples) - d.picked.length) };
   }
 
   async view(id: number, secret: string | undefined): Promise<ParcelView[]> {
@@ -359,7 +360,8 @@ export class ParcelDesk {
     const d = await this.mine(id, idx, secret);
     if (!d.slip.samples || n >= d.slip.samples.sizes.length) throw new HttpError(404, "this delivery has no such sample", "NoSample");
     if (!d.picked.includes(n)) {
-      if (d.picked.length >= PARCEL_FREE_SAMPLES) throw new HttpError(409, `you have opened your ${PARCEL_FREE_SAMPLES} samples; the rest opens when you approve`, "SamplesUsed");
+      const free = freeSamples(d.slip.samples);
+      if (d.picked.length >= free) throw new HttpError(409, `you have opened your ${free} samples; the rest opens when you approve`, "SamplesUsed");
       d.picked.push(n);
       await d.save();
     }
@@ -373,8 +375,7 @@ export class ParcelDesk {
     if (!kept.given[n]) {
       const d = (await this.find(id, idx))!;
       const [leaves, sealed] = await Promise.all([d.leaves(), d.sealed()]);
-      const { from, to } = samplePieces(kept.slip, n);
-      if (!openSample(kept.slip, leaves, n, sealed.subarray(from, to), keys)) throw new HttpError(422, "these keys do not open the sample", "WrongKey");
+      if (!openSample(kept.slip, leaves, n, sealedSample(kept.slip, sealed, n), keys)) throw new HttpError(422, "these keys do not open the sample", "WrongKey");
       kept.given[n] = keys;
       await d.save();
     }
