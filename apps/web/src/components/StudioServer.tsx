@@ -23,6 +23,7 @@ const LABEL: Record<string, string> = {
   "invoice.overpayment_returned": "Overpayment returned",
   "invoice.completed": "All paid out",
   "invoice.refunded": "Client refunded",
+  "invoice.caught_up": "Where the invoice stands now",
 };
 
 /** What the last try brought, and when the next one is due. */
@@ -33,7 +34,7 @@ export function tryNote(e: NotifiedEvent, now: number): string {
   const answer = e.lastStatus === null ? "no answer" : `answer ${e.lastStatus}`;
   if (e.stopped || !e.nextAttemptAt) return `${times}, ${answer}, stopped`;
   const wait = Math.max(0, Math.ceil((Date.parse(e.nextAttemptAt) - now) / 1000));
-  const inWords = wait < 90 ? `${wait} s` : `${Math.round(wait / 60)} min`;
+  const inWords = wait < 90 ? `${wait} s` : wait < 5_400 ? `${Math.round(wait / 60)} min` : `${Math.round(wait / 3_600)} h`;
   return `${times}, ${answer}, next in ${inWords}`;
 }
 
@@ -135,7 +136,7 @@ export function StudioServer({
           <li key={e.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-2">
             <span className="flex min-w-0 items-center gap-2">
               <span className="font-semibold">{plain ? (LABEL[e.type] ?? e.type) : <span className="mono text-[12px]">{e.type}</span>}</span>
-              <TxLink hash={e.txHash} label="on Stellar" />
+              {e.txHash && <TxLink hash={e.txHash} label="on Stellar" />}
             </span>
             <span className={`num text-[12px] ${e.deliveredAt ? "text-forest" : "text-brick"}`}>{tryNote(e, now)}</span>
           </li>

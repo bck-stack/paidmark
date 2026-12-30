@@ -84,6 +84,7 @@ export const COPY = {
         "milestone.never_opened": "Key never came, money back",
         "invoice.overpayment_returned": "Overpayment returned",
         "milestone.split": "Milestone split",
+        "invoice.caught_up": "State after a long pause",
       } as Record<string, string>,
     },
   },

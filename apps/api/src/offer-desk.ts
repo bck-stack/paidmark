@@ -6,10 +6,10 @@ import { HttpError, type MilestoneReviewJson } from "./types.js";
 /**
  * Numbers of two people who look for a split, each sealed on the ledger first.
  *
- * Each side hands its number and salt to this desk. When it has both, one
- * transaction opens them together, so nobody sees the other number and then
- * walks away. The desk can read both numbers but cannot change one: the seals
- * on the ledger carry the signatures.
+ * Each side hands its number and salt to this desk once both seals are on the
+ * ledger; an earlier number is refused, so this server does not know one while
+ * the other can still be chosen. When the desk has both, one transaction opens
+ * them together, so nobody sees the other number and then walks away.
  */
 export type OfferSide = "client" | "studio";
 export interface Opening {
@@ -40,6 +40,7 @@ export class OfferDesk {
     if (!seal || seal !== (await offerSeal({ invoice: id, milestone: idx, side, studioBps: opening.studioBps, saltHex: opening.salt }))) {
       throw new HttpError(409, "this is not the offer that is sealed on the ledger", "SealedOfferMismatch");
     }
+    if (!review?.payer_sealed || !review.contractor_sealed) throw new HttpError(409, "keep your number until the other side has sealed one too", "OtherOfferNotSealed");
     const key = `${id}/${idx}/${side}`;
     this.openings.set(key, opening);
     await this.store.put(`offer:${key}`, this.box.shut(Buffer.from(JSON.stringify(opening))));

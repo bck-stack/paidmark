@@ -324,7 +324,7 @@ export interface NotifiedEvent {
   id: string;
   type: string;
   ledger: number;
-  txHash: string;
+  txHash: string | null;
   attempts: number;
   lastStatus: number | null;
   lastError: string | null;

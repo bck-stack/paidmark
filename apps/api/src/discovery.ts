@@ -207,7 +207,7 @@ export function discoveryDocument(origin: string, health: HealthInfo, proofs: Di
     webhooks: {
       ...webhooks.describe(),
       subscribe: "Add webhookUrl (https) to POST /api/invoices/create or /api/invoices/submit-create. The answer carries webhook.signingSecret, once.",
-      delivery: "At least once and in order per invoice, read from the escrow's ledger events, repeated for 72 hours until a 2xx answer. Drop repeats by event id.",
+      delivery: "At least once and in order per invoice, read from the escrow's ledger events, repeated until a 2xx answer, after 72 hours once a day for 30 days. Drop repeats by event id. After more than about 7 days without the API, invoice.caught_up carries the state of the invoice in place of the steps the RPC no longer has.",
       events: `${origin}/api/webhooks/events`,
       verify: `${origin}/api/webhooks/verify`,
       test: `${origin}/api/webhooks/test`,

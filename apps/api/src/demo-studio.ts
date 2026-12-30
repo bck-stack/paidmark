@@ -68,7 +68,7 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
       return 503;
     }
     if (!verifyPayload(Buffer.from(this.secretFor(id), "utf8"), body, signature)) return 401;
-    const event = JSON.parse(body) as { id: string; type: string; data: { invoiceId: number; milestone_index?: number; payout_amount?: string; from?: string } };
+    const event = JSON.parse(body) as { id: string; type: string; data: { invoiceId: number; milestone_index?: number; payout_amount?: string; from?: string; status?: string; milestones?: { milestone_index: number; delivered: boolean }[] } };
     if (event.data.invoiceId !== id) return 400;
     if (d.seen.includes(event.id)) {
       d.repeats++;
@@ -79,8 +79,14 @@ export class DemoStudio<T extends { milestoneIndex: number } = { milestoneIndex:
     const idx = event.data.milestone_index;
     // On disk before the 204: an acknowledged event is never sent again.
     if (event.type === "milestone.delivered" && typeof idx === "number") this.noteDelivered(d, idx);
+    // After a long gap one message stands for all that was missed.
+    const back = event.type === "invoice.caught_up";
+    if (back) {
+      if (event.data.status !== "Draft") d.started = true;
+      for (const m of event.data.milestones ?? []) if (m.delivered) this.noteDelivered(d, m.milestone_index);
+    }
     await this.save(id);
-    if (event.type === "invoice.funded" || event.type === "invoice.reconciled" || event.type === "milestone.released") {
+    if (event.type === "invoice.funded" || event.type === "invoice.reconciled" || event.type === "milestone.released" || (back && d.started)) {
       // The answer does not wait for the transaction. A failed try can be repeated with `deliver`.
       this.deliver(id).catch((e: unknown) => console.warn(`[demo-studio] delivery for invoice #${id} failed: ${e instanceof Error ? e.message : String(e)}`));
     }

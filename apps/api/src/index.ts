@@ -96,6 +96,20 @@ async function main(): Promise<void> {
     store: invoices,
     key: storeKey,
     readEvents: (from) => service.invoiceEvents(from),
+    readState: async (id) => {
+      const { invoice, receipts, milestoneReview } = await service.getInvoice(id);
+      return {
+        status: invoice.status,
+        milestones: (milestoneReview ?? []).map((m) => ({
+          milestone_index: m.milestone_index,
+          delivered: m.delivered_at !== "0",
+          disputed: m.disputed,
+          approved: !!m.awarded_at && m.awarded_at !== "0",
+          released: m.released,
+          payout_amount: receipts.find((r) => r.milestone_index === m.milestone_index)?.payout_amount ?? null,
+        })),
+      };
+    },
     demoUrl: (id) => studioUrl(id),
     notifyChat: (chatId, news) => bot.notify(chatId, news),
   });

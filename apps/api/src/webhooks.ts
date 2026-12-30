@@ -39,6 +39,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "milestone.never_opened",
   "invoice.overpayment_returned",
   "milestone.split",
+  "invoice.caught_up",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];

@@ -11,6 +11,7 @@ import {
   DEMO_STUDIO,
   DeliveryEngine,
   FileStore,
+  DAILY_AFTER_MS,
   GIVE_UP_AFTER_MS,
   HttpStore,
   MemoryStore,
@@ -128,7 +129,103 @@ describe("webhook delivery", () => {
     expect(b.sent.at(-1)!.headers[DELIVERY_ATTEMPT_HEADER]).toBe("1");
   });
 
-  it("stops after three days, and starts again on request", async () => {
+  it("asks once a day after three days, so a studio that was away for two weeks still gets everything", async () => {
+    const b = bench(undefined, [event(100, "invoice_funded"), event(101, "milestone_released", { milestone_index: 0 })]);
+    b.answer.next = { status: 503, error: null };
+    await subscribe(b);
+    b.engine.close();
+    await b.engine.tick();
+    b.clock.now += DAILY_AFTER_MS + 1;
+    await b.engine.tick();
+    const tries = b.sent.length;
+    for (let day = 0; day < 11; day++) {
+      b.clock.now += 24 * 3_600_000 - 1;
+      await b.engine.tick();
+      expect(b.sent).toHaveLength(tries + day);
+      b.clock.now += 1;
+      await b.engine.tick();
+      expect(b.sent).toHaveLength(tries + day + 1);
+    }
+    b.engine.close();
+    b.answer.next = { status: 200, error: null };
+    b.clock.now += 24 * 3_600_000;
+    await b.engine.tick();
+    expect(types(b).slice(-2)).toEqual(["invoice.funded", "milestone.released"]);
+  });
+
+  describe("after a pause that is longer than the RPC keeps events", () => {
+    const state = (status: string, paid: (string | null)[]) => ({
+      status,
+      milestones: paid.map((payout_amount, milestone_index) => ({ milestone_index, delivered: true, disputed: false, approved: payout_amount !== null, released: payout_amount !== null, payout_amount })),
+    });
+    /** A second run against a node whose window begins at `oldest`. */
+    async function wake(ledger: LedgerEvent[], oldest: number, now: ReturnType<typeof state>) {
+      const store = new MemoryStore();
+      const first = bench(store, [event(100, "invoice_created")]);
+      await subscribe(first);
+      first.engine.close();
+      await first.engine.tick();
+      const sent: { type: string; data: Record<string, unknown> }[] = [];
+      const chats: string[] = [];
+      const box = { state: now };
+      const engine = new DeliveryEngine({
+        store,
+        key: KEY,
+        log: () => undefined,
+        readEvents: async (from) => ({ events: ledger.filter((e) => e.ledger >= Math.max(from, oldest)), from: Math.max(from, oldest), scannedTo: 200_000 }),
+        readState: async () => box.state,
+        send: async (_url, _headers, body) => (sent.push(JSON.parse(body)), { status: 200, error: null }),
+        notifyChat: async (_chat, news) => void chats.push(news.type),
+      });
+      await engine.load();
+      return { engine, sent, chats, box, store };
+    }
+
+    it("sends the state of the invoice in place of the lost steps, then goes on event by event", async () => {
+      const ledger = [event(150, "invoice_funded"), event(160, "milestone_released", { milestone_index: 0 })];
+      const b = await wake(ledger, 150_000, state("PartiallyReleased", ["500", null]));
+      await b.engine.tick();
+      expect(b.sent.map((e) => e.type)).toEqual(["invoice.caught_up"]);
+      expect(b.sent[0]!.data).toMatchObject({ invoiceId: 1026, status: "PartiallyReleased", txHash: null, missedAfterLedger: 100, milestones: [{ milestone_index: 0, payout_amount: "500" }, { payout_amount: null }] });
+      await b.engine.tick();
+      expect(b.sent).toHaveLength(1);
+
+      // The first payout was never counted here, and the invoice still ends at the right moment.
+      ledger.push(event(199_999, "milestone_released", { milestone_index: 1 }));
+      b.box.state = state("Completed", ["500", "500"]);
+      await b.engine.tick();
+      expect(b.sent.map((e) => e.type)).toEqual(["invoice.caught_up", "milestone.released", "invoice.completed"]);
+      expect(b.engine.status(1026)!.closed).toBe(true);
+      b.engine.close();
+    });
+
+    it("closes an invoice that ended in the meantime", async () => {
+      for (const [status, end] of [["Completed", "invoice.completed"], ["Refunded", "invoice.refunded"]] as const) {
+        const b = await wake([], 150_000, state(status, ["500", "500"]));
+        await b.engine.tick();
+        expect(b.sent.map((e) => e.type)).toEqual(["invoice.caught_up", end]);
+        expect(b.engine.status(1026)!.closed).toBe(true);
+        b.engine.close();
+      }
+    });
+
+    it("says nothing of the kind when the node still has every ledger", async () => {
+      const b = await wake([event(101, "invoice_funded")], 90, state("Funded", [null, null]));
+      await b.engine.tick();
+      expect(b.sent.map((e) => e.type)).toEqual(["invoice.funded"]);
+      b.engine.close();
+    });
+
+    it("tells the chats too", async () => {
+      const b = await wake([], 150_000, state("Completed", ["500", "500"]));
+      await b.engine.follow({ invoiceId: 1026, chatId: 7, fromLedger: 100, milestones: 2 });
+      b.engine.close();
+      await b.engine.tick();
+      expect(b.chats).toEqual(["invoice.caught_up"]);
+    });
+  });
+
+  it("stops after a month, and starts again on request", async () => {
     const b = bench(undefined, [event(100, "invoice_funded")]);
     b.answer.next = { status: 500, error: null };
     await subscribe(b);

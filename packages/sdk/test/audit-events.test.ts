@@ -17,7 +17,7 @@ describe("readContractEvents", () => {
     ];
     const server = { getHealth: async () => ({ oldestLedger: 500, latestLedger: 26_050 }), getEvents: async (q: unknown) => (calls.push(q), pages[calls.length - 1]) } as never;
     const r = await readContractEvents(server, { filters: [], startLedger: 1_000 });
-    expect(r).toEqual({ events: [{ id: "paid" }], scannedTo: 26_050 });
+    expect(r).toEqual({ events: [{ id: "paid" }], from: 1_000, scannedTo: 26_050 });
     expect(calls).toHaveLength(3);
     expect(calls[0]).toMatchObject({ startLedger: 1_000 });
     expect(calls[2]).toMatchObject({ cursor: at(21_001) });

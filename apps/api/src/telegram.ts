@@ -68,9 +68,11 @@ export const NEWS: Partial<Record<string, string>> = {
   "milestone.split_offered": "One side offered to split a milestone. It counts as soon as the other side names the same part.",
   "milestone.split": "A milestone was split: a part for the contractor, the rest back to the payer.",
   "milestone.awarded": "A milestone was approved. The money is set aside and the key of the file is on its way.",
+  "milestone.opened": "The key of the file is here. Open the invoice now: your device opens the file, checks every piece and settles the payment. A file that is not as promised brings the money back, but only within one hour.",
   "milestone.bad_file": "The opened file was not what the studio promised. The money went back to the payer.",
   "milestone.never_opened": "The key of a file never came. The money went back to the payer.",
   "milestone.released": "A milestone was paid out.",
+  "invoice.caught_up": "This server was away for days and missed some steps. The invoice page shows where it stands now.",
   "invoice.refunded": "The money that was still in escrow went back to the payer.",
 };
 
@@ -689,14 +691,14 @@ export class TelegramBot {
   }
 
   /** News for a chat that follows an invoice. Throws when Telegram refuses it. */
-  async notify(chatId: number, news: { invoiceId: number; type: string; txHash: string }): Promise<void> {
+  async notify(chatId: number, news: { invoiceId: number; type: string; txHash: string | null }): Promise<void> {
     const line = NEWS[news.type];
     if (!this.token || !line) return;
     const replyMarkup = inlineKeyboard([[webApp(`Open Invoice #${news.invoiceId}`, `/?invoice=${news.invoiceId}&tg=1`)]], this.publicOrigin);
     try {
       await this.call("sendMessage", {
         chat_id: chatId,
-        text: `<b>Invoice #${news.invoiceId}</b>\n${line}\n${link(explorerTx(news.txHash), "See it on Stellar")}`,
+        text: `<b>Invoice #${news.invoiceId}</b>\n${line}${news.txHash ? `\n${link(explorerTx(news.txHash), "See it on Stellar")}` : ""}`,
         parse_mode: "HTML",
         link_preview_options: { is_disabled: true },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),

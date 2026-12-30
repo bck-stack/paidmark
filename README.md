@@ -159,7 +159,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (964 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a rate outside the agreed band is refused, whatever two 64-bit prices come in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (969 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a rate outside the agreed band is refused, whatever two 64-bit prices come in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 

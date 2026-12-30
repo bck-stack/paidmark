@@ -7,6 +7,10 @@
  * Three rules make it safe. Check the signature over the raw bytes. Remember
  * the event id, because a message can come twice. Answer 2xx only after the
  * work is on disk, because an acknowledged message is not sent again.
+ *
+ * `invoice.caught_up` comes instead of steps that the ledger's nodes had
+ * already dropped after days without the API. It lists every milestone, so the
+ * paid ones that were missed are handed over then.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -35,7 +39,13 @@ export function createReceiver({ secret, file, handOver }) {
       if (!signatureIsValid(secret, raw, req.headers["x-paidmark-signature-256"])) return res.writeHead(401).end();
       const event = JSON.parse(raw.toString("utf8"));
       if (!done.has(event.id)) {
-        if (event.type === "milestone.released") handOver(event.data.invoiceId, event.data.milestone_index);
+        const { invoiceId, milestone_index, milestones = [] } = event.data;
+        const paid = event.type === "milestone.released" ? [milestone_index] : milestones.filter((m) => Number(m.payout_amount) > 0).map((m) => m.milestone_index);
+        for (const m of paid) {
+          if (done.has(`${invoiceId}/${m}`)) continue;
+          handOver(invoiceId, m);
+          done.add(`${invoiceId}/${m}`);
+        }
         done.add(event.id);
         writeFileSync(`${file}.tmp`, JSON.stringify([...done]));
         renameSync(`${file}.tmp`, file);

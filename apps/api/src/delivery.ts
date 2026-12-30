@@ -17,18 +17,28 @@ import { WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, signPayload, type Webho
  * acknowledged is read again and sent again under the same id. Delivery is
  * therefore at least once, and a receiver drops a repeat by its id. Events of
  * one invoice arrive in order; an unreachable server holds back only its own.
+ *
+ * An RPC keeps events for about 7 days. After a longer pause the engine reads
+ * the invoice itself, which never leaves the ledger, and sends its state as
+ * `invoice.caught_up` in place of the steps that nobody can list any more.
  */
 export const DELIVERY_ATTEMPT_HEADER = "X-Paidmark-Attempt";
 export const DEMO_STUDIO = "demo-studio";
-/** Waits between tries, in ms; the last one repeats until `GIVE_UP_AFTER_MS`. */
+/** Waits between tries, in ms; the last one repeats until `DAILY_AFTER_MS`. */
 export const RETRY_MS = [5_000, 15_000, 45_000, 120_000, 300_000, 900_000, 3_600_000] as const;
 export const DEMO_RETRY_MS = [3_000, 5_000, 8_000, 10_000] as const;
-export const GIVE_UP_AFTER_MS = 72 * 3_600_000;
+export const GIVE_UP_AFTER_MS = 30 * 24 * 3_600_000;
+/** After three days without an answer an endpoint is asked once a day. */
+export const DAILY_AFTER_MS = 72 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 /** Demo invoices are left behind by visitors, so they are watched for a week. A studio's own invoice is watched until it is closed. */
 export const DEMO_WATCH_MS = 7 * 24 * 3_600_000;
 const SEND_TIMEOUT_MS = 8_000;
 /** RPC nodes behind one address are a few ledgers apart, so every scan starts a little before the last one ended. */
 const SCAN_OVERLAP_LEDGERS = 6;
+/** Where the last scan ended, kept over a restart. It is written once in about an hour. */
+const SCAN_KEY = "scan:to";
+const SCAN_NOTE_LEDGERS = 720;
 
 /** One event of the escrow contract as the RPC returned it, decoded. */
 export interface LedgerEvent {
@@ -36,7 +46,8 @@ export interface LedgerEvent {
   id: string;
   ledger: number;
   closedAt: string;
-  txHash: string;
+  /** Null only for the state after a gap, which stands for no single transaction. */
+  txHash: string | null;
   /** Contract event name, for example `milestone_released`. */
   name: string;
   invoiceId: number;
@@ -287,7 +298,7 @@ export interface Delivery {
   id: string;
   type: WebhookEventType;
   ledger: number;
-  txHash: string;
+  txHash: string | null;
   payloadJson: string;
   attempts: number;
   lastStatus: number | null;
@@ -306,6 +317,8 @@ export interface Subscription {
   /** Telegram chats that asked to be told, and since when (ms). */
   chats?: { id: number; since: number }[];
   fromLedger: number;
+  /** Steps of this invoice were missed for good, so its state says when it is finished, not a count. */
+  caughtUp?: true;
   createdAt: number;
   milestones: number;
   releasedCount: number;
@@ -355,6 +368,7 @@ const SUMMARY: Record<string, string> = {
   "milestone.released": "milestone approved and paid out",
   "invoice.completed": "completed, every milestone settled",
   "invoice.refunded": "refunded to the client",
+  "invoice.caught_up": "as it stands now, after steps that could not be read any more",
 };
 
 /** JSON form of a decoded contract value: big integers become strings, bytes become hex. */
@@ -366,19 +380,31 @@ function plain(v: unknown): unknown {
   return v;
 }
 
+/** What `invoice.caught_up` tells: enough to do everything the missed events would have asked for. */
+export interface InvoiceState {
+  status: string;
+  milestones: { milestone_index: number; delivered: boolean; disputed: boolean; approved: boolean; released: boolean; /** What the contractors got, in the token's smallest unit; null before the release. */ payout_amount: string | null }[];
+}
+
 export interface DeliveryEngineOptions {
   store: DeliveryStore;
   /** Signing key of the API; every endpoint gets a secret of its own derived from it. */
   key: Buffer;
-  readEvents: (startLedger: number) => Promise<{ events: LedgerEvent[]; scannedTo: number }>;
+  /** `from` is the ledger the scan really began at; later than asked when the RPC no longer has the rest. */
+  readEvents: (startLedger: number) => Promise<{ events: LedgerEvent[]; from?: number; scannedTo: number }>;
+  /** An invoice as the ledger has it now. */
+  readState?: (invoiceId: number) => Promise<InvoiceState>;
   send?: Send;
   /** Address of the built-in demo studio's receiver for an invoice. */
   demoUrl?: (invoiceId: number) => string;
   /** Tells one chat about a step of an invoice it follows. */
-  notifyChat?: (chatId: number, news: { invoiceId: number; type: WebhookEventType; txHash: string }) => Promise<void>;
+  notifyChat?: (chatId: number, news: { invoiceId: number; type: WebhookEventType; txHash: string | null }) => Promise<void>;
   now?: () => number;
   log?: (line: string) => void;
 }
+
+/** After one of these nothing more happens to an invoice. */
+const ENDS: ReadonlySet<string> = new Set(["invoice.completed", "invoice.refunded"]);
 
 /** Steps a client wants to hear about: work to review, and where the money went. */
 export const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set([
@@ -387,10 +413,12 @@ export const CHAT_NEWS: ReadonlySet<WebhookEventType> = new Set([
   "milestone.split_offered",
   "milestone.split",
   "milestone.awarded",
+  "milestone.opened",
   "milestone.bad_file",
   "milestone.never_opened",
   "milestone.released",
   "invoice.refunded",
+  "invoice.caught_up",
 ]);
 /** Chats per invoice: the client, the studio, and a few people around them. */
 const MAX_CHATS = 5;
@@ -401,6 +429,9 @@ export class DeliveryEngine {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private scannedTo = 0;
+  /** Everything up to this ledger was read, also by an earlier run; 0 when nobody knows. */
+  private seenTo = 0;
+  private notedTo = 0;
   private failedScans = 0;
   private scanning: Promise<void> | null = null;
   private readonly sending = new Set<number>();
@@ -421,6 +452,8 @@ export class DeliveryEngine {
       if (!this.subs.has(s.invoiceId)) this.subs.set(s.invoiceId, s);
     }
     this.scannedTo = 0;
+    const [mark] = await this.o.store.list(SCAN_KEY);
+    this.seenTo = this.notedTo = Number((mark?.value as { ledger?: number } | undefined)?.ledger ?? 0);
     return this.subs.size;
   }
 
@@ -538,9 +571,22 @@ export class DeliveryEngine {
     if (open.length === 0) return;
     const oldest = Math.min(...open.map((s) => s.fromLedger));
     const start = this.scannedTo ? Math.max(oldest, this.scannedTo - SCAN_OVERLAP_LEDGERS) : oldest;
-    const { events, scannedTo } = await this.o.readEvents(start);
+    const { events, from = start, scannedTo } = await this.o.readEvents(start);
     const changed = new Set<Subscription>();
+    // The ledgers after `seenTo` and before `from` were read by nobody, and the RPC has dropped them.
+    const missed = this.seenTo > 0 && from > this.seenTo + 1 ? open.filter((s) => s.fromLedger < from) : [];
+    const states = new Map<number, InvoiceState>();
+    for (const s of missed) if (this.o.readState) states.set(s.invoiceId, await this.o.readState(s.invoiceId));
     const news: [Subscription, LedgerEvent, WebhookEventType][] = [];
+    for (const s of missed) {
+      const state = states.get(s.invoiceId);
+      if (!state) continue;
+      const e: LedgerEvent = { id: `${s.invoiceId}:missed:${from}`, ledger: from, closedAt: new Date(this.now()).toISOString(), txHash: null, name: "", invoiceId: s.invoiceId, data: { ...state, missedAfterLedger: this.seenTo } };
+      if (!this.add(s, e, "invoice.caught_up", e.id)) continue;
+      s.caughtUp = true;
+      changed.add(s);
+      news.push([s, e, "invoice.caught_up"]);
+    }
     for (const e of events) {
       const s = this.subs.get(e.invoiceId);
       const type = EVENT_TYPE[e.name];
@@ -548,15 +594,32 @@ export class DeliveryEngine {
       if (this.add(s, e, type, e.id)) {
         changed.add(s);
         news.push([s, e, type]);
-        if (type === "milestone.released" && ++s.releasedCount >= s.milestones) this.add(s, e, "invoice.completed", `${e.id}:completed`);
+        if (type === "milestone.released" && ++s.releasedCount >= s.milestones && !s.caughtUp) this.add(s, e, "invoice.completed", `${e.id}:completed`);
       }
+    }
+    // After a gap the count is short, so the invoice itself says when it is over.
+    for (const s of changed) {
+      if (!s.caughtUp || !this.o.readState || s.events.some((x) => ENDS.has(x.type))) continue;
+      const { status } = states.get(s.invoiceId) ?? (await this.o.readState(s.invoiceId));
+      const type = status === "Completed" ? "invoice.completed" : status === "Refunded" ? "invoice.refunded" : null;
+      const last = s.events.at(-1)!;
+      if (type) this.add(s, { id: "", ledger: last.ledger, closedAt: new Date(this.now()).toISOString(), txHash: last.txHash, name: "", invoiceId: s.invoiceId, data: {} }, type, `${s.invoiceId}:${type}`);
     }
     // Later than the adds: a crash in between reads the same ledgers again.
     for (const s of changed) await this.save(s);
     this.scannedTo = Math.max(this.scannedTo, scannedTo);
+    this.seenTo = Math.max(this.seenTo, this.scannedTo);
+    if (this.notedTo === 0 || missed.length > 0 || this.seenTo - this.notedTo >= SCAN_NOTE_LEDGERS) {
+      try {
+        await this.o.store.put(SCAN_KEY, { ledger: this.seenTo });
+        this.notedTo = this.seenTo;
+      } catch {
+        // The next scan writes it. An older mark only makes a later gap look longer.
+      }
+    }
     for (const [s, e, type] of news) await this.tellChats(s, e, type);
     for (const s of changed) {
-      if (!s.url && s.events.some((x) => x.type === "invoice.completed" || x.type === "invoice.refunded")) {
+      if (!s.url && s.events.some((x) => ENDS.has(x.type))) {
         // Nobody to answer: the chats have the last news, so the invoice and its chat ids need no more care.
         s.closed = true;
         s.chats = [];
@@ -614,13 +677,13 @@ export class DeliveryEngine {
       if (r.status !== null && r.status >= 200 && r.status < 300) {
         d.deliveredAt = this.now();
         d.nextAttemptAt = null;
-        if (d.type === "invoice.completed" || d.type === "invoice.refunded") s.closed = true;
+        if (ENDS.has(d.type)) s.closed = true;
       } else if (this.now() - d.firstTriedAt > GIVE_UP_AFTER_MS) {
         d.stopped = true;
         d.nextAttemptAt = null;
       } else {
         const waits: readonly number[] = demo ? DEMO_RETRY_MS : RETRY_MS;
-        const wait = waits[Math.min(d.attempts, waits.length) - 1]!;
+        const wait = this.now() - d.firstTriedAt > DAILY_AFTER_MS ? DAY_MS : waits[Math.min(d.attempts, waits.length) - 1]!;
         d.nextAttemptAt = this.now() + wait;
         this.at(wait + 20);
       }

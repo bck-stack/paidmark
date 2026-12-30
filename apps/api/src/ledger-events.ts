@@ -2,8 +2,8 @@ import { readContractEvents, scValToNative, type PaidmarkStellar } from "@paidma
 import type { LedgerEvent } from "./delivery.js";
 
 /** The escrow contract's own events since `startLedger`, decoded. Events without an invoice are left out. */
-export async function readInvoiceEvents(chain: PaidmarkStellar, escrow: string, startLedger: number): Promise<{ events: LedgerEvent[]; scannedTo: number }> {
-  const { events, scannedTo } = await readContractEvents(chain.server, { filters: [{ type: "contract", contractIds: [escrow] }], startLedger });
+export async function readInvoiceEvents(chain: PaidmarkStellar, escrow: string, startLedger: number): Promise<{ events: LedgerEvent[]; from: number; scannedTo: number }> {
+  const { events, from, scannedTo } = await readContractEvents(chain.server, { filters: [{ type: "contract", contractIds: [escrow] }], startLedger });
   const out: LedgerEvent[] = [];
   for (const e of events) {
     const name = scValToNative(e.topic[0]!) as unknown;
@@ -21,5 +21,5 @@ export async function readInvoiceEvents(chain: PaidmarkStellar, escrow: string, 
       data: data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {},
     });
   }
-  return { events: out, scannedTo };
+  return { events: out, from, scannedTo };
 }

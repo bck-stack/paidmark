@@ -855,7 +855,11 @@ describe("LiveService contractor review window", () => {
     await seal(3_000, one);
     // A number that does not fit the seal on the ledger is not taken.
     expect(await codeOf(h.svc.openOffer(1011, 1, "client", 6_000, one))).toBe("SealedOfferMismatch");
-    // The first number opens nothing, and the store does not show it.
+    // Before the other side has sealed one, this server does not want to know the number.
+    expect(await codeOf(h.svc.openOffer(1011, 1, "client", 3_000, one))).toBe("OtherOfferNotSealed");
+    expect(await store.list("")).toEqual([]);
+    review.contractor_sealed = "ee".repeat(32);
+    // With both seals there it waits for the second number, and the store does not show the first.
     expect(await h.svc.openOffer(1011, 1, "client", 3_000, one)).toEqual({ opened: null });
     expect(JSON.stringify(await store.list(""))).not.toMatch(/3000|0707/);
     expect(await h.svc.studioAnswerSeal(1011, 1)).toMatchObject({ settled: false });

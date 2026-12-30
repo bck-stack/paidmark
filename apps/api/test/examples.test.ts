@@ -10,6 +10,7 @@ import { createInvoice } from "../../../examples/create-invoice.mjs";
 import { createReceiver } from "../../../examples/webhook-receiver.mjs";
 import { createApp } from "../src/app.js";
 import { DeliveryEngine, MemoryStore, makeSender, type LedgerEvent } from "../src/delivery.js";
+import { signPayload } from "../src/webhooks.js";
 import { listen, makeService } from "./helpers.js";
 
 const stop: (() => void)[] = [];
@@ -58,6 +59,12 @@ it("the examples work together: issue, pay, lose the studio's server, hand the f
   shut = await start();
   await engine.retry(1026);
   expect(handed).toEqual(["1026/0"]);
+
+  // The state after a long gap names both paid milestones; only the missed one is new.
+  const caughtUp = JSON.stringify({ id: "evt_gap", type: "invoice.caught_up", data: { invoiceId: 1026, milestones: [{ milestone_index: 0, payout_amount: "5" }, { milestone_index: 1, payout_amount: "5" }, { milestone_index: 2, payout_amount: "0" }, { milestone_index: 3, payout_amount: null }] } });
+  const signed = { "X-Paidmark-Signature-256": signPayload(Buffer.from(invoice.signingSecret), caughtUp) };
+  expect((await fetch(`http://127.0.0.1:${port}/`, { method: "POST", headers: signed, body: caughtUp })).status).toBe(204);
+  expect(handed).toEqual(["1026/0", "1026/1"]);
   await shut();
   engine.close();
 });
