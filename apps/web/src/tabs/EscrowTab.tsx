@@ -21,13 +21,13 @@ import { signChallenge, type WalletRecord } from "../wallet";
 const SPLIT_COLORS = ["#047857", "#1D4ED8", "#B45309", "#6B7280", "#111827"];
 
 /**
- * Invoices created by the smoke test, load probes and browser QA runs:
- * references that start with "Smoke" or "Probe" (any case) or "QA" ("QA ...",
- * "QA-12", "qa run").
+ * Invoices created by `paidmark try`, the smoke test, load probes and browser
+ * QA runs: references that start with "Try it:", with "Smoke" or "Probe" (any
+ * case) or "QA" ("QA ...", "QA-12", "qa run").
  */
 export const isAutomatedRun = (reference: string): boolean => {
   const r = reference.trim();
-  return /^(smoke|probe)/i.test(r) || /^QA/.test(r) || /^qa\b/i.test(r);
+  return /^(smoke|probe|try it:)/i.test(r) || /^QA/.test(r) || /^qa\b/i.test(r);
 };
 
 type ListedInvoice = AppState["invoices"][number];

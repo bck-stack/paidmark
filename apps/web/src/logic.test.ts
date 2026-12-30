@@ -80,6 +80,7 @@ describe("invoice list ordering", () => {
     expect(orderInvoices(list, [1001, 1003, 1008], (i) => i.id === "1010" || i.id === "1011").real.map((i) => i.id)).toEqual(["1011", "1010", "1003", "1008", "1001"]);
     expect(isAutomatedRun("QA-12")).toBe(true);
     expect(isAutomatedRun("Probe 3")).toBe(true);
+    expect(isAutomatedRun("Try it: a finished file")).toBe(true);
     expect(isAutomatedRun("Quarterly retainer")).toBe(false);
   });
 });

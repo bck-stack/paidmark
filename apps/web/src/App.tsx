@@ -5,6 +5,7 @@ import { ClientCheckout } from "./ClientCheckout";
 import { WorkView } from "./WorkView";
 import { Brand, HeaderBar, LiveStatsLink, ModeToggle, PAGE_PAD, TelegramLink } from "./components/Header";
 import { NewInvoiceLinks } from "./components/Rails";
+import { CopyButton } from "./components/ui";
 import { RecoveryAlarm } from "./components/RecoveryAlarm";
 import { SelfTest } from "./components/SelfTest";
 import { Telemetry } from "./components/Telemetry";
@@ -246,6 +247,8 @@ function Footer() {
   );
 }
 
+const TRY_COMMAND = `npx -y ${window.location.origin}/paidmark.tgz try`;
+
 /** What stands below the locked work on the first page: one's own invoice, what the contract does, and where to look further. */
 function BelowTheWork({ state, wallet }: { state: AppState | null; wallet: WalletRecord | null }) {
   const { copy, mode } = useMode();
@@ -270,6 +273,13 @@ function BelowTheWork({ state, wallet }: { state: AppState | null; wallet: Walle
             Bill a client of your own
           </a>
           <NewInvoiceLinks state={state} wallet={wallet} />
+          <div className="mt-6 text-[14px]" data-testid="terminal-line">
+            <p className="text-ink-soft">Or sell a file from your terminal, and cheat from both sides. About a minute, no account:</p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <code className="mono min-w-0 break-all rounded-lg border border-line bg-white px-3 py-2 text-[12px]">{TRY_COMMAND}</code>
+              <CopyButton text={TRY_COMMAND} />
+            </div>
+          </div>
         </div>
       </section>
       <div className="mt-12">
