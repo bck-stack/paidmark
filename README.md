@@ -137,7 +137,7 @@ npx -y https://paidmark.onrender.com/paidmark.tgz try
 
 ![A terminal: a file is sold for 19.53 XLM, a false claim is refused by the contract, and a second seller who hides a broken piece loses the sale, with all money back to the client.](docs/images/paidmark-try.webp)
 
-*A real run on Stellar Testnet, 51 seconds shortened.*
+*A real run on Stellar Testnet. It took 51 seconds and is shown faster.*
 
 **The whole app.** Requirements: Node 22+, pnpm 10, and for contracts Rust with the `wasm32v1-none` target plus `stellar` CLI 30.
 
