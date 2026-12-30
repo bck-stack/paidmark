@@ -23,6 +23,10 @@ function renderTab(withWallet: boolean, openPasskeyTab = vi.fn()) {
       action: "create_invoice(#1061)",
       expiresAtLedger: 1,
     }),
+    "POST /api/invoices/1060/fund-demo": (b) =>
+      (b as { pay: string }).pay === "USDC"
+        ? { txHash: TX, tx, muxedAddress: "WRELAYER", fundedStroops: "106300000", lockedRate: "1", topUpTxHash: TX }
+        : { __status: 409, error: "the demo has no test EURC left right now", code: "TestEurcOut" },
     "POST /api/invoices/submit-create": () => ({ invoiceId: 1061, muxedAddress: "WPASSKEY", creator: MY_PASSKEY, txHash: TX, tx, quote: quote() }),
   });
   const onCreated = vi.fn();
@@ -197,6 +201,16 @@ describe("InvoiceTab passkey seller identity", () => {
     expect(screen.getByTestId("cancel-code").textContent).toContain("d".repeat(32));
     expect(calls.some((c) => c.path === "/api/invoices/prepare-create")).toBe(false);
     expect(window.localStorage.getItem("paidmark.cancelCodes")).toContain("1060");
+  });
+
+  it("pays in USDC when the demo has no test euros left, and says so in the result", async () => {
+    const { calls } = renderTab(false);
+    const button = screen.getByTestId("create-invoice") as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByTestId("pay-demo"));
+    expect((await screen.findByTestId("funded-result")).textContent).toContain("10.6300 USDC locked in escrow");
+    expect(calls.filter((c) => c.path.endsWith("/fund-demo")).map((c) => (c.body as { pay: string }).pay)).toEqual(["EURC", "USDC"]);
   });
 });
 

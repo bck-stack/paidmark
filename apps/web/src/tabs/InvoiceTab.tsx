@@ -10,7 +10,7 @@ import { SplitEditor, recipientProblem, type SplitRow } from "../components/Spli
 import { SavingsCalculator } from "../components/SavingsCalculator";
 import { useMode } from "../mode";
 import { rememberIssued } from "../ownInvoices";
-import { payInvoice } from "../payInvoice";
+import { orInUsdc, payInvoice } from "../payInvoice";
 import { AddressLink, Badge, Button, Card, CardHeader, CopyButton, ErrorNote, Field, KV, PayLinkButtons, Segmented, TxLink, inputBase, inputClass } from "../components/ui";
 import { cpu, plainDecimal, usd } from "../format";
 import { SellerSiteSetup } from "../components/SellerSite";
@@ -38,6 +38,8 @@ interface Created {
   webhook?: IssuedWebhook | null;
   quote: FxQuoteJson;
   pay: string;
+  /** The client may pay in USDC instead. */
+  takesUsdc: boolean;
   currency: string;
   amount: string;
   payerMode: "demo" | "wallet";
@@ -123,7 +125,7 @@ function SingleInvoice({
   const escrowId = state?.deployment.contracts.escrow.contractId;
   const [webhookUrl, setWebhookUrl] = useState("");
   const [created, setCreated] = useState<Created | null>(null);
-  const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null } | null>(null);
+  const [funded, setFunded] = useState<{ tx: TxInfo; fundedStroops: string; topUpTxHash?: string | null; pay: string } | null>(null);
 
   const own = wallet?.meta.accountAddress ?? null;
   const splits = useMemo<SplitRow[] | null>(() => {
@@ -237,7 +239,7 @@ function SingleInvoice({
     try {
       const r = await api.createInvoice({ ...invoiceBody(), webhookUrl: webhookUrl.trim() || DEMO_STUDIO });
       ensureLinkSecret(r.invoiceId);
-      setCreated({ ...r, pay, currency, amount: cleanAmount, payerMode, reference, issuedBy: "relayer", creator: state?.apiCreator ?? null });
+      setCreated({ ...r, pay, currency, amount: cleanAmount, payerMode, reference, takesUsdc: either && otherToken === "USDC", issuedBy: "relayer", creator: state?.apiCreator ?? null });
       if (escrowId) rememberIssued(escrowId, r.invoiceId);
       onCreated(r.invoiceId);
     } catch (e) {
@@ -261,7 +263,7 @@ function SingleInvoice({
       const sig = await signChallenge(wallet, hexToBytes(prep.challengeHex32));
       const r = await api.submitCreate({ prepareId: prep.prepareId, webhookUrl: webhookUrl.trim() || DEMO_STUDIO, ...sigDataToJson(sig) });
       ensureLinkSecret(r.invoiceId);
-      setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount: cleanAmount, payerMode, reference, issuedBy: "passkey", creator: r.creator });
+      setCreated({ webhook: r.webhook, invoiceId: r.invoiceId, muxedAddress: r.muxedAddress, txHash: r.txHash, quote: r.quote, pay, currency, amount: cleanAmount, payerMode, reference, takesUsdc: either && otherToken === "USDC", issuedBy: "passkey", creator: r.creator });
       if (escrowId) rememberIssued(escrowId, r.invoiceId);
       onCreated(r.invoiceId);
     } catch (e) {
@@ -276,8 +278,8 @@ function SingleInvoice({
     setBusy("pay");
     setPayError(null);
     try {
-      const r = await api.fundDemo(created.invoiceId);
-      setFunded({ tx: r.tx, fundedStroops: r.fundedStroops, topUpTxHash: r.topUpTxHash });
+      const done = await orInUsdc(created.pay, () => created.takesUsdc, async (pay) => ({ ...(await api.fundDemo(created.invoiceId, pay)), pay }));
+      setFunded({ tx: done.tx, fundedStroops: done.fundedStroops, topUpTxHash: done.topUpTxHash, pay: done.pay });
       onCreated();
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e));
@@ -291,8 +293,8 @@ function SingleInvoice({
     setBusy("pay");
     setPayError(null);
     try {
-      const r = await payInvoice(created.invoiceId, wallet.meta.accountAddress, wallet);
-      setFunded({ tx: r.tx, fundedStroops: r.result.funded_amount });
+      const done = await orInUsdc(created.pay, () => created.takesUsdc, async (pay) => ({ ...(await payInvoice(created.invoiceId, wallet.meta.accountAddress, wallet, undefined, pay)), pay }));
+      setFunded({ tx: done.tx, fundedStroops: done.result.funded_amount, pay: done.pay });
       onCreated();
     } catch (e) {
       setPayError(e instanceof Error ? e.message : String(e));
@@ -655,12 +657,12 @@ function SingleInvoice({
                 <div className="mt-4 rounded-lg border border-forest/25 bg-forest-wash p-3 text-[13px]" data-testid="funded-result">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone="forest">FUNDED</Badge>
-                    <span className="num">{fromE7(funded.fundedStroops, 4)} {created.pay} locked in escrow</span>
+                    <span className="num">{fromE7(funded.fundedStroops, 4)} {funded.pay} locked in escrow</span>
                   </div>
                   <div className="mt-2 divide-y divide-forest/15">
                     <KV k="Funding tx" v={<TxLink hash={funded.tx.txHash} />} />
                     {funded.topUpTxHash && (
-                      <KV k={created.pay === "XLM" ? "Testnet XLM top-up" : plain ? `Test ${created.pay} sent to the payer` : `Testnet ${created.pay} top-up (SAC transfer)`} v={<TxLink hash={funded.topUpTxHash} />} />
+                      <KV k={funded.pay === "XLM" ? "Testnet XLM top-up" : plain ? `Test ${funded.pay} sent to the payer` : `Testnet ${funded.pay} top-up (SAC transfer)`} v={<TxLink hash={funded.topUpTxHash} />} />
                     )}
                     <KV k="Passkey __check_auth CPU" v={cpu(funded.tx.checkAuthCpuInstructions)} />
                     <KV k="Fee paid by payer" v={<span className="font-semibold text-forest">0 XLM (fee bump)</span>} />
