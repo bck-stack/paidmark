@@ -276,7 +276,7 @@ function Preview({ min, since, minPayers, purpose, earners }: { min: bigint | nu
         {min === null ? "Paid at least ..." : sentence({ minUsdE7: min, since, minPayers })}
       </p>
       <p className="mt-2 text-[14px] break-anywhere text-ink-soft">For: {purpose || "..."}</p>
-      <p className="mt-5 border-t border-line pt-4 text-[14px] leading-relaxed text-ink-soft">They will not read your clients, your invoices, your account or the exact sum. The website does not learn the secret behind it either.{earners !== null && earners > 1 ? ` The proof belongs to one of ${earners} incomes counted here, and does not say which. On a test network that number is small.` : ""}</p>
+      <p className="mt-5 border-t border-line pt-4 text-[14px] leading-relaxed text-ink-soft">They will not read your clients, your invoices, your account or the exact sum. The website does not learn the secret behind it either.{earners !== null && earners > 1 ? ` The proof belongs to one of ${earners} incomes counted here, and does not say which.` : ""}</p>
     </div>
   );
 }

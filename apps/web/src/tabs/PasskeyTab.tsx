@@ -34,7 +34,7 @@ const RECOVERY_CHOICES: { id: RecoveryChoice; title: string; plain: string; tech
     id: "helper",
     title: "Paidmark helps me back in",
     plain: "You keep a code. With it, this server asks for a new key on the account; it cannot sign payments directly.",
-    technical: "CAP-71 guardian: a separate API key that can only invoke rotate_passkey (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. Rotation grants future signing power, so this is a Testnet trust model.",
+    technical: "CAP-71 guardian: a separate API key that can only invoke propose_recovery (a direct transfer from it fails with Error(Auth, InvalidAction)) and acts only for the per-account recovery code. The new key waits 2 days, and until then the key in use can call cancel_recovery.",
   },
   { id: "none", title: "No way back in", plain: "Lose the device and you lose the account.", technical: "No guardian: only the current passkey can rotate itself." },
 ];

@@ -46,7 +46,7 @@ One escrow contract, one address per invoice: invoice `1084` on escrow `CDOQ...C
 1. The studio picks a file (up to 8 MB). Its browser renders a blurred preview and cuts parts the client may try: squares of a picture, pages of a PDF, 5-second clips of a recording, frames of a film, passages of a text, program or Word document, slides, rows of a sheet, or the beginning of each file in a ZIP archive.
 2. The parts and the file are cut into pieces of 4 KB. Every piece is sealed with a key of its own, `SHA-256(file key || piece number)`, and SHA-256 in counter mode, so a contract can open it with the hash function it already has.
 3. A Merkle tree holds two hashes per piece, sealed and open. The slip names the file, the key, the root of the tree and the preview, and `mark_milestone_delivered(id, index, SHA-256(slip), { key_hash, pieces_root })` puts it on the ledger, signed with the studio's passkey.
-4. The browser uploads everything. The API opens the file once, compares every piece, and cuts the parts again to see that they come from this very file (not possible for PDF, sound and film; the client's page says so).
+4. The browser uploads everything. The sealed file goes under a second lock first, whose key is in the client's link alone, so the API checks the slip, the key and the list of pieces, and the client's device every piece. Photos, Office documents and large archives go without it: the API opens them once and cuts their parts again to see that they come from this very file.
 5. The client's browser takes the sealed file at once. The client opens up to five parts; the keys of those pieces say nothing about the others.
 6. `release_milestone(id, index, confirm)` carries the client's signature. `confirm` is the hash of a secret that stays on the client's device. The money is set aside: no refund, dispute or offer can take it now.
 7. `open_delivery(id, index, file_key)` publishes the key. Whoever has it may send it: the API, or the studio's own browser when it kept the key.
@@ -129,9 +129,9 @@ Other commands:
 
 ```bash
 pnpm typecheck                     # all TypeScript packages
-pnpm test                          # sdk 289, cli 22, api 406, web 221, income circuit 11 (949 tests; web runs in jsdom, no browser)
+pnpm test                          # sdk 304, cli 22, api 407, web 219, income circuit 11 (963 tests; web runs in jsdom, no browser)
 pnpm test:e2e                      # 30 tests: built API on an ephemeral port vs live Testnet, read-only, 0 XLM
-cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,193 tests in total
+cargo test --workspace             # Rust unit and integration tests, and 10,500 random steps (244); 1,207 tests in total
 stellar contract build             # 6 Soroban Wasm files
 pnpm smoke                         # live Testnet API smoke test, 42 checks (starts the API on a free port; see below)
 pnpm heartbeat                     # 15 read-only live checks appended to deployments/live-runs.json

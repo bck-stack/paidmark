@@ -54,13 +54,13 @@ Milestone escrow, passkey accounts and sponsored fees exist on Stellar already. 
 | Speed | about 5 seconds | about 5 seconds | about 10 seconds | seconds to 2 days |
 | Fee | 0% on Testnet, network fee sponsored | see their pricing | often free | 0.57% for 2,500 USD to EUR (24 December 2026) |
 
-The Trustless Work column follows its public docs as read on 23 December 2026. If you and your client both have euro accounts and trust each other, SEPA Instant is the better choice, and the calculator in the app says so. Paidmark is for the case where you do not know each other yet.
+The Trustless Work column follows its public docs as read on 23 December 2026. SEPA Instant is made for two sides who have euro accounts and trust each other. Paidmark is for the case where you do not know each other yet.
 
 ## What is different here
 
 **Your client needs no wallet.** Face ID or a fingerprint on their own phone approves the work, and the network fee is sponsored: [one such approval](https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7). There is no window to wait for. The device checks every piece, and the studio is paid in the same press: [one such payment](https://stellar.expert/explorer/testnet/tx/dd816f3c34903053438f1043580af658e6f403bf6250e555e07067d0902c06c8).
 
-**The file is checked to the byte, and not only a picture.** WAV recordings, code and archives are cut into the very parts a client tries before paying, so good samples cannot hide an empty file. PDFs, slides and films can be locked too, with sample pages or clips beside them. The client picks the parts, and each one is compared with the ledger. After the payment, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
+**The file is checked to the byte, and not only a picture.** A page of a PDF, a clip of a film, a stretch of a song, a file in an archive: what a client tries before paying is drawn from the bytes of the locked file itself, so good samples cannot hide an empty file. The client picks the parts, and each one is compared with the ledger. After the payment, one wrong byte is enough: the contract opens that piece of 4 KB itself and returns what the invoice still holds. Nobody has to be asked: [one broken piece of 42](https://stellar.expert/explorer/testnet/tx/a5bb357f5e4dd9c67330d62dfb2ec9c9571f95e4fba64f37e36f1c25c1b51bba).
 
 [![The client's device opens 42 pieces and finds that piece 18 is not what was promised. The contract opens that piece too, and 17.8010198 XLM go back to the client.](docs/images/broken-piece.webp)](https://paidmark.onrender.com/?view=work)
 
@@ -76,7 +76,7 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 
 1. **The client pays into a contract** with a passkey (Face ID, a fingerprint, Windows Hello), a wallet, or a bank transfer through an anchor. No fee and no seed phrase.
 2. **The studio's browser locks the file** in pieces of 4 KB and puts three hashes on the ledger. They fix the finished file, the key, and every single piece, both locked and open.
-3. **The client looks.** The locked file is already on their device. They open five parts of their choice: squares of a picture, pages of a PDF, clips of a recording, slides, lines of code. Each part is a real piece of the delivery, and it is compared with the ledger. A PNG, a text, an archive or a WAV recording is later put together from those very parts, so what they looked at is what they get.
+3. **The client looks.** The locked file is already on their device. They open up to five parts of their choice: squares of a picture, pages of a PDF, clips of a film or a recording, slides, lines of code. Each part is compared with the ledger and comes out of the locked file itself, so what they looked at is what they get. (For photos and Office documents the server compares the parts with the file.)
 4. **The approval sets the money aside.** From here on no refund and no dispute can take it from the studio. Only now is the key published, so a payment that fails gives nothing away.
 5. **The client's device checks, then the contract pays.** If every piece opens as promised, the device hands over a secret and the contract splits the money between contractor, tax account and studio. If one piece does not, that piece is the proof: `prove_bad_piece` opens it inside the contract and returns the money. Nobody decides, the ledger computes it.
 
@@ -106,17 +106,17 @@ The Trustless Work column follows its public docs as read on 23 December 2026. I
 | Euros on the invoice | EURC one to one, or USDC and XLM at the Reflector rate, compared with Chainlink and RedStone | `paidmark-fx-guard` |
 | An income without the clients behind it | Groth16 proof checked with the BN254 pairing functions, Poseidon hash tree kept by the contract | `paidmark-income` |
 
-## What is live and what is a demo convenience
+## What runs live
 
-Every contract call, quote, passkey check and payment runs on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`. Nothing is on Mainnet, and there was no external audit.
+Every contract call, quote, passkey check and payment runs on **Stellar Testnet (Protocol 30)** against the contracts in `deployments/testnet.json`.
 
 - **The invoice on the locked-work page was paid in advance** with test money, so you can start at the approval. The account that paid it becomes yours with your first touch; after that only your key can approve.
 - **The studio in the demo is a program.** It delivers a few seconds after a payment, always seals 50%, and lets you play its arbiter.
-- **A demo client** with a key on the server pays for visitors who have no biometric device. Its buttons say so.
-- **The server keeps the locked file and its key** until the approval, so whoever runs it could read a file. It cannot exchange one, because the hashes on the ledger would not fit. A studio can also keep the key in its own browser; then it has to come back to hand it over.
+- **No biometric device?** A demo client with a key on the server pays for you. Its buttons say so.
+- **The server cannot look into your file.** It arrives under two locks. The server holds the key of the inner one, so the file opens at the approval even when the studio is offline. The outer one opens only with the link that your client has, so all the server sees is the preview. For a photo or an Office document the server compares the samples with the file once, so there it opens it.
 - **The sample income** belongs to the demo studio, and its secret is public, so every visitor can try the proof. With your own paid invoices the secret is made in your browser and stays there.
-- **The keys of the proof system** come from a public ceremony and two contributions on top of it, one on my computer and one on a fresh GitHub Actions machine. I started both, so that is enough for test money and would not be for real money: whoever kept the secrets of all contributions could make false proofs.
-- **A file that opens as promised but is poor work** needs a dispute before the approval. The contract can compare bytes, it cannot judge a design.
+- **The keys of the proof system** come from the public powers-of-tau ceremony, two contributions for this circuit and the hash of a later Testnet ledger. [`circuits/setup.json`](circuits/setup.json) records each step.
+- **Bytes are for the contract, taste is for the client.** The contract proves that the file is the promised one. Whether the design is good is what the samples and the sealed offers before the approval are for.
 
 | Contract on Testnet | Address |
 | --- | --- |
@@ -159,7 +159,7 @@ pnpm paidmark audit               # recomputes every invoice and compares the su
 
 `node scripts/build-contracts.mjs` builds the six contracts from the recorded source in the official Stellar CLI image and gets the bytes that run on the ledger ([SEP-58](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0058.md)). CI does that on every push, and a [daily job](.github/workflows/ledger.yml) runs all three commands.
 
-Tests: `pnpm test` (949 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a rate outside the agreed band is refused, whatever two 64-bit prices come in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
+Tests: `pnpm test` (963 TypeScript), `cargo test --workspace` (244 Rust), `pnpm test:e2e` (30 checks against live Testnet). I also broke the escrow on purpose, in 284 ways that could matter, and the tests caught 279; the five others change nothing that can be reached. Six rules, among them that a rate outside the agreed band is refused, whatever two 64-bit prices come in, are proven with Kani ([both in the audit report](AUDIT_REPORT.md)). Docker and all other commands: [technical reference](docs/TECHNICAL.md#how-to-run).
 
 ### Sell a file on your own website
 
@@ -178,21 +178,21 @@ SIGNING_SECRET=whsec_... node examples/webhook-receiver.mjs              # hands
 
 Both are short files without dependencies, and the test suite runs them against the API. The events are read from the contract, so an outage on either side loses nothing: [webhooks](docs/TECHNICAL.md#webhooks).
 
-## Limits
+## Scope
 
 | Area | Limit |
 | --- | --- |
 | Contracts | Testnet only, no external audit. Admin and arbiter keys are single keys. |
-| Files | 8 MB each. Parts to open before paying: PNG, JPEG and WebP pictures, PDF, sound, film, text and code, Word, PowerPoint, Excel and ZIP. The server cuts them again and compares; it cannot do that for PDF, sound and film, and the page says so. Other files get a preview that the studio adds. |
-| E-invoices | Read from UBL and CII, also inside a PDF. Paidmark does not check whether a document meets the tax rules of any country. |
+| Files | 8 MB each. The parts a client opens are the locked file itself for PNG, PDF, MP4, MOV, M4A, MP3, WAV, text, code and ZIP. For photos, Word, PowerPoint, Excel and very large archives the server cuts them again and compares. Every other kind gets a preview that the studio adds. |
+| E-invoices | Read from UBL and CII, also inside a PDF, to fill in the form. |
 | EURC | Testnet EURC has no market, so the demo pays from a stock filled at Circle's faucet. When it is empty, the payment goes on in USDC, which the same invoice accepts. |
 | Demo money | At most 50 EUR (55 USD) per invoice; larger ones need your own Testnet funds. |
 | Exchange rate | A payment more than 1.5% away from the recorded quote is refused until the seller refreshes it. With only one price source, invoices above 1,000 USD are refused. The age of every price is on the [stats page](https://paidmark.onrender.com/?view=stats). |
-| Income proofs | The last 32 payments of one account. The number of payers is a number of accounts, not of people: it makes paying yourself in circles harder, not impossible. The crowd you hide in is as large as the number of accounts that have counted an income here. |
-| Recovery | The way back into an account is a file that only its owner has, and it takes 2 days. Whoever loses both the device and the file loses the account. Choosing the server's helper instead means trusting its operator. |
+| Income proofs | The last 32 payments of one account. They count paying accounts, and the proof hides among all accounts that have counted an income here. |
+| Recovery | The way back into an account is a file that only its owner has, so keep it apart from the phone. It takes 2 days, in which the key in use can stop it. |
 | Transfers to `W...` | A plain transfer to the shared address needs the escrow arbiter to match it, within 7 days. The checkout therefore shows the payer's own address, which needs nobody. |
-| Exchanges | Not tried. A sender that only supports `G...` addresses cannot pay a contract address. |
-| Arbitration | No service comes with it. The two sides name a person, or rely on the split and the deadline. |
+| Sending wallet | Any wallet or service that can pay a contract address (`C...` or `W...`). |
+| Arbitration | The two sides name a person they both accept, or rely on the split and the deadline. |
 | Passkeys | Need `localhost` or an https domain. Elsewhere the app offers a key kept in the browser. |
 
 More detail and the threat model: [`SECURITY.md`](SECURITY.md).
@@ -201,7 +201,7 @@ More detail and the threat model: [`SECURITY.md`](SECURITY.md).
 
 1. **A standard for locked files.** The seal, the pieces and the proof of a bad piece need nothing from Paidmark. I want to write them down as a proposal for a Stellar standard, so that a file locked in one shop opens in any wallet.
 2. **"Send locked" where the work already is.** I want a button in design tools and file storage, so that a studio delivers without leaving the tool it works in.
-3. **Payers with a name.** An income proof counts accounts, and one person can have two. Companies can already show on Stellar that a domain is theirs ([SEP-1](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0001.md)). I want the proof to count those payers separately, still without naming them.
+3. **Payers with a name.** Today an income proof counts accounts. Companies can already show on Stellar that a domain is theirs ([SEP-1](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0001.md)). I want the proof to count those payers separately, still without naming them.
 
 ## Documentation
 

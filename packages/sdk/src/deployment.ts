@@ -81,7 +81,7 @@ export interface Deployment {
     apiSponsor: string;
     /** Escrow arbiter (`PAIDMARK_ARBITER_SECRET`): reconcile, unallocated refunds, dispute resolution. */
     escrowArbiter?: string;
-    /** CAP-71 demo recovery guardian (`PAIDMARK_GUARDIAN_SECRET`): `rotate_passkey` only. */
+    /** CAP-71 demo recovery guardian (`PAIDMARK_GUARDIAN_SECRET`): `propose_recovery` only. */
     recoveryGuardian?: string;
     demoPayerPasskeyAccount: string;
     contractorPasskeyAccount: string;
