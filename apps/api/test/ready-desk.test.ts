@@ -57,12 +57,14 @@ describe("ready desk", () => {
 
   it("lends an abandoned invoice again only while nobody opened a square of it", async () => {
     const untouched = vi.fn(async (id: number) => id !== 1001);
-    const { d, clock } = desk({ untouched });
+    const { d, clock, work } = desk({ untouched });
     await d.fill();
     const first = (await d.lend("paidmark.example"))!;
     const second = (await d.lend("paidmark.example"))!;
     await d.fill();
     clock.at += READY_LOAN_MS + 1;
+    // No new ones from here on, so the turn of the returned ones comes.
+    work.make.mockImplementation(() => new Promise(() => undefined));
     const now = [];
     for (let i = 0; i <= READY_STOCK; i++) now.push(await d.lend("paidmark.example"));
     const ids = now.map((l) => l?.invoiceId);
@@ -81,9 +83,34 @@ describe("ready desk", () => {
     untouched.mockRejectedValueOnce(new Error("no answer")).mockRejectedValueOnce(new Error("no answer"));
     expect((await later.lend("paidmark.example"))!.invoiceId).toBe(1003);
     expect((await later.lend("paidmark.example"))!.invoiceId).toBe(1002);
+    await later.fill();
     const looked = untouched.mock.calls.length;
     await d.lend("paidmark.example");
     expect(untouched).toHaveBeenCalledTimes(looked);
+  });
+
+  it("lends an invoice that nobody had before without asking the ledger, whatever visitors left behind", async () => {
+    const untouched = vi.fn(async (id: number) => id !== 1001);
+    const { d, clock, again } = desk({ untouched });
+    await d.fill();
+    for (let i = 0; i < 3; i++) await d.lend("paidmark.example");
+    await d.fill();
+    clock.at += READY_LOAN_MS + 1;
+    // The ledger is silent: a visitor must not wait for the three that came back.
+    untouched.mockImplementation(() => new Promise(() => undefined));
+    expect((await d.lend("paidmark.example"))!.invoiceId).toBeGreaterThan(1003);
+    // Which ones were opened is found out between the visits, and a restart does not ask again.
+    untouched.mockImplementation(async (id: number) => id !== 1001);
+    const later = again();
+    await later.load();
+    await later.fill();
+    expect(untouched).toHaveBeenCalledWith(1001);
+    untouched.mockClear();
+    const last = again();
+    await last.load();
+    await last.fill();
+    expect(untouched).toHaveBeenCalledWith(1002);
+    expect(untouched).not.toHaveBeenCalledWith(1001);
   });
 
   it("replaces invoices before they get too old, so the desk is full after days without a visitor", async () => {

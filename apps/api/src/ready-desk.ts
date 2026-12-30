@@ -77,6 +77,8 @@ export class ReadyDesk {
   private restUntil = 0;
   /** Entries this run has made or looked at. An older one may come from a server with other keys, which cannot open its file. */
   private readonly known = new Set<number>();
+  /** When `tidy` last asked about an entry. */
+  private readonly looked = new Map<number, number>();
 
   constructor(
     private readonly store: DeliveryStore,
@@ -101,11 +103,36 @@ export class ReadyDesk {
     return !e.takenBy && e.rpId === this.rpId && this.now() - e.madeAt < READY_KEEP_MS && (e.lentAt === null || this.now() - e.lentAt > READY_LOAN_MS);
   }
 
+  /** True while no visitor had it and this run knows it, so nothing has to be asked before it is lent. */
+  private fresh(e: ReadyEntry): boolean {
+    return e.lentAt === null && this.known.has(e.id);
+  }
+
+  /** Takes the invoices off the desk whose samples a visitor opened, so that nobody waits for this question. */
+  private async tidy(): Promise<void> {
+    for (const e of [...this.entries.values()]) {
+      if (!this.free(e) || this.fresh(e) || this.now() - (this.looked.get(e.id) ?? -Infinity) < READY_LOAN_MS) continue;
+      this.looked.set(e.id, this.now());
+      const before = e.lentAt;
+      const untouched = await this.work.untouched(e.id).catch(() => null);
+      // A visitor may have got it in the meantime.
+      if (untouched === null || e.lentAt !== before || e.takenBy) continue;
+      if (untouched) this.known.add(e.id);
+      else await this.retire(e);
+    }
+  }
+
+  /** Off the desk for good, also after a restart. */
+  private async retire(e: ReadyEntry): Promise<void> {
+    e.lentAt = this.now() + READY_KEEP_MS;
+    await this.save(e).catch(() => undefined);
+  }
+
   /** Lends an invoice to a visitor, or null when none is ready. The ticket proves later that it is the same visitor. */
   async lend(rpId: string, kind: ReadyKind = "sound"): Promise<{ invoiceId: number; account: string; ticket: string } | null> {
     try {
       if (rpId !== this.rpId) return null;
-      for (const e of [...this.entries.values()].filter((x) => x.kind === kind && this.free(x)).sort((a, b) => a.madeAt - b.madeAt)) {
+      for (const e of [...this.entries.values()].filter((x) => x.kind === kind && this.free(x)).sort((a, b) => Number(this.fresh(b)) - Number(this.fresh(a)) || a.madeAt - b.madeAt)) {
         const before = e.lentAt;
         // Taken off the desk before the first `await`, so two visitors never get the same one.
         e.lentAt = this.now();
@@ -115,7 +142,8 @@ export class ReadyDesk {
           const untouched = await this.work.untouched(e.id).catch(() => null);
           if (!untouched) {
             // Without an answer it goes back on the desk as it was.
-            e.lentAt = untouched === null ? before : this.now() + READY_KEEP_MS;
+            if (untouched === null) e.lentAt = before;
+            else await this.retire(e);
             continue;
           }
           this.known.add(e.id);
@@ -155,6 +183,7 @@ export class ReadyDesk {
   /** Puts new invoices on the desk until the stock is full. One at a time. */
   fill(): Promise<void> {
     this.filling ??= (async () => {
+      await this.tidy();
       for (let kind = this.missing(); kind && this.now() >= this.restUntil; kind = this.missing()) {
         const seed = randomBytes(16).toString("hex");
         try {
