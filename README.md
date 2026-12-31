@@ -30,6 +30,10 @@ No wallet, no sign-up, no install. Everything uses test money.
 
 You finish the work. Then somebody has to go first. Send the file, and the client can stop answering. Ask for the money first, and the client has to trust you. In a 2025 survey, [48% of Dutch freelancers had clients who paid late](https://nltimes.nl/2025/10/26/nearly-fifth-freelancers-face-financial-problems-due-late-payments) (Knab, 600 answers).
 
+[![A designer holds a locked logo, a client holds the money, and each says: you first. A box comes between them, takes both and checks every piece. The client gets the open file and the designer gets the money.](docs/images/who-goes-first.webp)](https://paidmark.onrender.com/?view=work)
+
+*The idea in nine seconds.*
+
 An escrow answers half of it: the money is there. But the file and the money still change hands in two steps, and three things keep clients away from stablecoins at all: a wallet with a seed phrase, a memo that must not be forgotten, and an invoice in euros that is paid in something else.
 
 ## Why Stellar
