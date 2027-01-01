@@ -10,7 +10,7 @@
 
 <p align="center"><em>A real run on Stellar Testnet, waits shortened: <a href="https://stellar.expert/explorer/testnet/tx/6d6f91fac0ced83307bf335e1e700b9535b6610de1ea7a3bc9f22ae396ff20d7">approval</a>.</em></p>
 
-**[See the locked work](https://paidmark.onrender.com/?view=work)** · [Live app](https://paidmark.onrender.com) · [Check every claim in your own browser](https://paidmark.onrender.com/?view=check) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
+**[See the locked work](https://paidmark.onrender.com/?view=work)** · [Video](https://youtu.be/Dim_PIrngOU) · [Live app](https://paidmark.onrender.com) · [Check every claim in your own browser](https://paidmark.onrender.com/?view=check) · [Telegram bot](https://t.me/paidmark_bot) · [Technical reference](docs/TECHNICAL.md)
 
 ## Try it in one minute
 
